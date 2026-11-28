@@ -1,0 +1,386 @@
+"""
+Unified CLI for 三看·微信红包封面助手 (`uv run scripts/hb.py <command>`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+from . import __version__
+from .image_ops import (
+    PROMPT_STYLE_CHOICES,
+    build_gpt_layered_prompts,
+    diagnose_pendant_violations,
+    export_bubble_pendant,
+    export_cover_pendant,
+    export_static_cover,
+    export_story_image,
+    generate_alignment_guides,
+    prepare_pendant_from_raw,
+    split_layered_shaped_master,
+)
+from .motion_ops import (
+    PENDANT_MOTION_CHOICES,
+    QUICK_VIDEO_PRESET_CHOICES,
+    generate_animated_pendant_zip,
+    pack_external_sequence_frames,
+    render_quick_loop_video_from_static,
+    transcode_video_for_wechat,
+)
+from .preview_ops import (
+    generate_suite_preview_board,
+    render_animated_open_preview_gif,
+    render_animated_open_preview_mp4,
+)
+from .specs import GUIDES_DIR
+from .validator import (
+    package_submission_kit,
+    render_validation_markdown,
+    validate_asset,
+    validate_directory,
+)
+
+
+def _print_json(data: dict | list) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="uv run scripts/hb.py",
+        description="三看·微信红包封面助手｜普通 / 破框异形 / 24fps动态挂件 / 动态视频全形态本地制作与质检工具箱",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"sankan-wx-redcover {__version__}")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    # 1. guides
+    p_guides = sub.add_parser("guides", help="生成 2026 官方像素级安全区与异形挂件禁区对位垫图")
+    p_guides.add_argument("--out-dir", default=str(GUIDES_DIR), help="输出目录")
+
+    # 2. prompts
+    p_prompts = sub.add_parser("prompts", help="生成防 UI 污染的全套 AI 分层提示词（底图/异形挂件/气泡/故事/3秒循环视频）")
+    p_prompts.add_argument("--mascot", required=True, help="主体/角色与动作描述")
+    p_prompts.add_argument("--theme", default="新春招财国潮喜庆", help="节日/品牌主题氛围")
+    p_prompts.add_argument("--colors", default=None, help="色彩搭配方案（省略时按风格范式自动匹配）")
+    p_prompts.add_argument(
+        "--style",
+        choices=list(PROMPT_STYLE_CHOICES),
+        default="standard",
+        help="高视觉冲击构图范式：standard | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼)",
+    )
+    p_prompts.add_argument("--save", help="可选：保存为 Markdown 文件路径")
+
+    # 3. export-cover
+    p_cover = sub.add_parser("export-cover", help="导出合规普通静态封面图 (957x1278, sRGB, <=500KB)")
+    p_cover.add_argument("input", help="输入原图路径")
+    p_cover.add_argument("output", help="输出封面路径 (.jpg 或 .png)")
+    p_cover.add_argument("--center-y", type=float, default=0.5, help="纵向裁切重心 0.0(顶)~1.0(底)，默认 0.5")
+
+    # 4. export-pendant
+    p_pend = sub.add_parser("export-pendant", help="导出合规静态异形挂件（自动清空 2026 官方禁区并压至 <=300KB）")
+    p_pend.add_argument("--type", choices=["cover", "bubble"], default="cover", help="cover(1053x1746) 或 bubble(480x384)")
+    p_pend.add_argument("--feather", type=int, default=0, help="禁区外侧柔和羽化像素（默认 0）")
+    p_pend.add_argument("input", help="输入透明 PNG 路径")
+    p_pend.add_argument("output", help="输出透明 PNG 路径")
+
+    # 4b. prep-pendant
+    p_prep = sub.add_parser(
+        "prep-pendant",
+        help="【通用抠图+防露角排版】从纯黑/纯白/透明 AI 前景图一键生成合规封面挂件(1053x1746)或气泡挂件(480x384)",
+    )
+    p_prep.add_argument("input", help="输入原始前景图路径（支持纯黑底/纯白底/纯色底/透明底 JPG/PNG）")
+    p_prep.add_argument("output", help="输出合规透明 PNG 路径")
+    p_prep.add_argument("--type", choices=["cover", "bubble"], default="cover", help="cover(1053x1746) 或 bubble(480x384)")
+    p_prep.add_argument(
+        "--bg-mode",
+        choices=["auto", "keep", "black", "white", "edge"],
+        default="auto",
+        help="背景抠除模式：auto(自动判别) | black(黑底发光无灰边) | white(白底边缘防误抠) | edge(纯色边缘漫水) | keep(已有透明)",
+    )
+    p_prep.add_argument(
+        "--layout",
+        choices=["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top"],
+        default="auto",
+        help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰)",
+    )
+    p_prep.add_argument("--scale", type=float, default=1.0, help="缩放系数（默认 1.0）")
+    p_prep.add_argument("--dx", type=int, default=0, help="水平微调像素（默认 0）")
+    p_prep.add_argument("--dy", type=int, default=0, help="垂直微调像素（默认 0）")
+    p_prep.add_argument("--feather-top", type=int, default=-1, help="禁区顶边 y=342 上方柔和羽化高度（-1=自动，wings_wrap/three_sided默认44px）")
+
+    # 5. diagnose-pendant
+    p_diag = sub.add_parser("diagnose-pendant", help="扫描异形挂件官方不可编辑禁区越界像素并输出品红标红诊断图")
+    p_diag.add_argument("--type", choices=["cover", "bubble"], default="cover", help="cover 或 bubble")
+    p_diag.add_argument("--diag-out", required=True, help="输出品红标红诊断图 PNG 路径")
+    p_diag.add_argument("--alpha-threshold", type=int, default=1, help="透明度判定阈值（微信官方为 1）")
+    p_diag.add_argument("input", help="待诊断的透明 PNG 路径")
+
+    # 6. split-shaped
+    p_split = sub.add_parser("split-shaped", help="【核心神器】将『背景底图 + 透明破框前景』一键像素对齐拆分为 封面图 + 异形封面挂件")
+    p_split.add_argument("--bg", required=True, help="背景底图路径")
+    p_split.add_argument("--fg", required=True, help="透明底破框主体/顶饰 PNG 路径")
+    p_split.add_argument("--out-dir", required=True, help="输出目录")
+    p_split.add_argument("--prefix", default="shaped", help="输出文件名前缀")
+    p_split.add_argument("--scale", type=float, default=1.0, help="前景缩放比例（默认 1.0）")
+    p_split.add_argument("--dx", type=int, default=0, help="前景水平微调像素")
+    p_split.add_argument("--dy", type=int, default=0, help="前景垂直微调像素")
+
+    # 7. export-story
+    p_story = sub.add_parser("export-story", help="导出合规封面故事静态图 (750x1250, <=300KB)")
+    p_story.add_argument("input", help="输入原图路径")
+    p_story.add_argument("output", help="输出路径 (.jpg 或 .png)")
+
+    # 8. animate-pendant
+    p_anim = sub.add_parser("animate-pendant", help="【零AE门槛】静态透明封面挂件（或 none 纯程序化烟花）一键渲染 24fps 无缝循环动态序列帧 ZIP (<=20MB)")
+    p_anim.add_argument("input", help="输入 1053x1746 透明封面挂件 PNG；`--motion firework_burst` 强烈推荐传 `none` 纯程序化生成")
+    p_anim.add_argument("output", help="输出 .zip 路径")
+    p_anim.add_argument(
+        "--motion",
+        choices=list(PENDANT_MOTION_CHOICES),
+        default="float_sparkle",
+        help="动效模式：float|swing|pulse|float_sparkle|bounce_peek|sparkle_breathe|elastic_swing | wing_flap(非刚体真扇翅) | firework_burst(满宽+三面连续拉丝烟花) | gold_explosion(3D金箔破框大爆发)",
+    )
+    p_anim.add_argument("--frames", type=int, default=48, help="总帧数 (24~72，默认 48 = 2.0s @ 24fps)")
+    p_anim.add_argument("--amp", type=float, default=8.0, help="悬浮/弹跳振幅像素（默认 8）")
+    p_anim.add_argument("--swing-deg", type=float, default=2.5, help="摇摆/歪头基准角度（默认 2.5）")
+    p_anim.add_argument("--static-out", help="可选：同步导出合规静态回退封面挂件 PNG (1053x1746, <=300KB，适合配合 firework_burst + none 一键双出)")
+
+    # 9. pack-sequence
+    p_seq = sub.add_parser("pack-sequence", help="处理 Rive / AE 导出序列帧目录（修边/清禁区/量化/00001.png 重命名打包 ZIP）")
+    p_seq.add_argument("input_dir", help="包含导出 PNG 帧的目录")
+    p_seq.add_argument("output_zip", help="输出 .zip 路径")
+    p_seq.add_argument("--target", choices=["cover_pendant", "cover"], default="cover_pendant")
+    p_seq.add_argument("--fix-rive-1px", action="store_true", help="修复 Rive 导出左侧 1px 偏移")
+
+    # 10. transcode-video
+    p_vid = sub.add_parser("transcode-video", help="将即梦/可灵/AE 原视频一键转码为微信合规 MP4 (H.264 + yuv420p)")
+    p_vid.add_argument("input", help="原始视频路径")
+    p_vid.add_argument("output", help="输出合规 .mp4 路径")
+    p_vid.add_argument("--mode", choices=["cover", "story"], default="cover")
+    p_vid.add_argument("--duration", type=float, help="截取时长秒数")
+    p_vid.add_argument("--mute", action="store_true", help="导出静音视频")
+
+    # 11. quick-video
+    p_qvid = sub.add_parser("quick-video", help="由静态封面图直出 1~3 秒合规无缝循环动态封面 MP4（含 3D 扑面金箔/物理烟花受光/神圣光翼爆发预设）")
+    p_qvid.add_argument("input", help="输入静态封面图路径")
+    p_qvid.add_argument("output", help="输出 .mp4 路径")
+    p_qvid.add_argument(
+        "--preset",
+        choices=list(QUICK_VIDEO_PRESET_CHOICES),
+        default="gold_bokeh",
+        help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线)",
+    )
+    p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (1.0~3.0，默认 2.5)")
+    p_qvid.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+
+    # 12. preview
+    p_prev = sub.add_parser("preview", help="基于 2026 官方真实 UI 遮罩合成多场景预览看板（浅/深色气泡）+ 动态拆红包 GIF / 高清 1080p MP4")
+    p_prev.add_argument("--cover", required=True, help="封面图路径")
+    p_prev.add_argument("--cover-pendant", help="可选：异形封面挂件 PNG 路径")
+    p_prev.add_argument("--bubble-pendant", help="可选：异形气泡挂件 PNG 路径")
+    p_prev.add_argument("--story", help="可选：封面故事图路径")
+    p_prev.add_argument("--sender", help="可选：预览发红包人昵称")
+    p_prev.add_argument("--greeting", help="可选：预览祝福语")
+    p_prev.add_argument("--short-name", help="可选：封面简称 (≤8字)")
+    p_prev.add_argument("--chat-theme", choices=["light", "dark", "both"], default="both", help="聊天气泡浅/深色预览")
+    p_prev.add_argument("--out", required=True, help="输出总览预览图路径")
+    p_prev.add_argument("--gif-out", help="可选：动态拆红包预览 GIF 输出路径")
+    p_prev.add_argument("--mp4-out", help="可选：高清 1080p 实机拆红包动态预览 MP4 输出路径")
+    p_prev.add_argument("--mp4-loops", type=int, default=2, help="高清预览 MP4 循环遍数（1~6，默认 2）")
+    p_prev.add_argument("--mp4-height", type=int, default=1920, help="高清预览 MP4 纵向分辨率（默认 1920 = 1080x1920）")
+    p_prev.add_argument("--cover-video", help="可选：用于动态预览的 MP4 封面视频")
+    p_prev.add_argument("--pendant-zip", help="可选：用于动态预览的 24fps 挂件序列帧 ZIP")
+
+    # 13. validate
+    p_val = sub.add_parser("validate", help="复刻微信官方前后端校验逻辑，扫描单个文件或整个目录（9 种类型全覆）")
+    p_val.add_argument("target", help="待检测的文件路径或目录路径")
+    p_val.add_argument(
+        "--type",
+        choices=[
+            "cover",
+            "cover_video",
+            "cover_seq",
+            "cover_pendant",
+            "cover_pendant_seq",
+            "bubble_pendant",
+            "story_image",
+            "story_video",
+            "logo",
+        ],
+    )
+    p_val.add_argument("--short-name", help="可选：同时校验封面简称字数（≤8字）")
+    p_val.add_argument("--report-out", help="可选：输出 Markdown 体检报告路径")
+
+    # 14. package
+    p_pkg = sub.add_parser("package", help="先过全量硬体检，再打包纯净 dist/ 提审目录与提审操作清单.md")
+    p_pkg.add_argument("--source-dir", required=True, help="已导出的合规素材目录")
+    p_pkg.add_argument("--out-dir", required=True, help="输出纯净提审目录（如 dist/）")
+    p_pkg.add_argument("--account", required=True, help="封面简称（≤8字）")
+    p_pkg.add_argument("--title", help="可选：作品名称（默认同封面简称）")
+    p_pkg.add_argument("--force", action="store_true", help="忽略红灯强行打包（不推荐）")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "guides":
+        _print_json({"generated_guides": generate_alignment_guides(Path(args.out_dir))})
+    elif args.cmd == "prompts":
+        prompts = build_gpt_layered_prompts(args.mascot, args.theme, args.colors, style=args.style)
+        if args.save:
+            md_lines = [f"# 《{args.theme}》微信红包封面全套 AI 提示词（style={args.style}）\n"]
+            for k, v in prompts.items():
+                md_lines.append(f"## {k}\n\n```text\n{v}\n```\n")
+            save_p = Path(args.save)
+            save_p.parent.mkdir(parents=True, exist_ok=True)
+            save_p.write_text("\n".join(md_lines), encoding="utf-8")
+        _print_json(prompts)
+    elif args.cmd == "export-cover":
+        _print_json(export_static_cover(args.input, args.output, centering=(0.5, args.center_y)))
+    elif args.cmd == "export-pendant":
+        fn = export_cover_pendant if args.type == "cover" else export_bubble_pendant
+        _print_json(fn(args.input, args.output, feather_px=args.feather))
+    elif args.cmd == "prep-pendant":
+        _print_json(
+            prepare_pendant_from_raw(
+                args.input,
+                args.output,
+                pendant_type=args.type,
+                bg_mode=args.bg_mode,
+                layout=args.layout,
+                scale=args.scale,
+                dx=args.dx,
+                dy=args.dy,
+                feather_top=args.feather_top,
+            )
+        )
+    elif args.cmd == "diagnose-pendant":
+        res = diagnose_pendant_violations(
+            args.input,
+            pendant_type=args.type,
+            diag_out=args.diag_out,
+            alpha_threshold=args.alpha_threshold,
+        )
+        _print_json(res)
+        return 0 if res["passed"] else 1
+    elif args.cmd == "split-shaped":
+        _print_json(
+            split_layered_shaped_master(
+                args.bg,
+                args.fg,
+                args.out_dir,
+                prefix=args.prefix,
+                fg_scale=args.scale,
+                fg_offset=(args.dx, args.dy),
+            )
+        )
+    elif args.cmd == "export-story":
+        _print_json(export_story_image(args.input, args.output))
+    elif args.cmd == "animate-pendant":
+        _print_json(
+            generate_animated_pendant_zip(
+                args.input,
+                args.output,
+                frames=args.frames,
+                motion=args.motion,
+                amplitude_px=args.amp,
+                swing_deg=args.swing_deg,
+                static_out_path=args.static_out,
+            )
+        )
+    elif args.cmd == "pack-sequence":
+        _print_json(
+            pack_external_sequence_frames(
+                args.input_dir,
+                args.output_zip,
+                target_type=args.target,
+                fix_rive_1px=args.fix_rive_1px,
+            )
+        )
+    elif args.cmd == "transcode-video":
+        _print_json(
+            transcode_video_for_wechat(
+                args.input,
+                args.output,
+                mode=args.mode,
+                duration_sec=args.duration,
+                keep_audio=not args.mute,
+            )
+        )
+    elif args.cmd == "quick-video":
+        _print_json(
+            render_quick_loop_video_from_static(
+                args.input,
+                args.output,
+                duration_sec=args.duration,
+                fps=args.fps,
+                preset=args.preset,
+            )
+        )
+    elif args.cmd == "preview":
+        res = generate_suite_preview_board(
+            cover_path=args.cover,
+            out_board_path=args.out,
+            cover_pendant_path=args.cover_pendant,
+            bubble_pendant_path=args.bubble_pendant,
+            story_path=args.story,
+            sender_name=args.sender,
+            greeting=args.greeting,
+            short_name=args.short_name,
+            chat_theme=args.chat_theme,
+        )
+        if args.gif_out:
+            res["animated_gif"] = render_animated_open_preview_gif(
+                out_gif_path=args.gif_out,
+                cover_path=args.cover,
+                cover_video_path=args.cover_video,
+                pendant_zip_path=args.pendant_zip,
+                static_pendant_path=args.cover_pendant,
+                sender_name=args.sender,
+                greeting=args.greeting,
+            )
+        if args.mp4_out:
+            res["animated_mp4"] = render_animated_open_preview_mp4(
+                out_mp4_path=args.mp4_out,
+                cover_path=args.cover,
+                cover_video_path=args.cover_video,
+                pendant_zip_path=args.pendant_zip,
+                static_pendant_path=args.cover_pendant,
+                sender_name=args.sender,
+                greeting=args.greeting,
+                loops=args.mp4_loops,
+                height=args.mp4_height,
+            )
+        _print_json(res)
+    elif args.cmd == "validate":
+        target = Path(args.target)
+        if target.is_dir():
+            res = validate_directory(target, short_name=args.short_name)
+            if args.report_out:
+                rp = Path(args.report_out)
+                rp.parent.mkdir(parents=True, exist_ok=True)
+                rp.write_text(render_validation_markdown(res), encoding="utf-8")
+            _print_json(res)
+            return 0 if res["all_passed"] else 1
+        if not args.type:
+            sys.exit("检测单个文件时请附加 --type 指定素材类型（例如 --type cover_pendant）")
+        res = validate_asset(target, args.type)
+        _print_json(res)
+        return 0 if res["passed"] else 1
+    elif args.cmd == "package":
+        _print_json(
+            package_submission_kit(
+                source_dir=args.source_dir,
+                out_dir=args.out_dir,
+                account_name=args.account,
+                work_title=args.title,
+                force=args.force,
+            )
+        )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

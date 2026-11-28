@@ -1,0 +1,1567 @@
+"""
+Motion & Video Operations for WeChat Red Packet Covers (V1.2 Explosive Engine):
+1. Zero-AE Programmatic 24fps Transparent Pendant Sequence Generator (`animate-pendant`)
+   - Classic rigid presets: float | swing | pulse | float_sparkle | bounce_peek | sparkle_breathe | elastic_swing
+   - V1.2 Explosive & Non-Rigid presets:
+     * wing_flap: Non-rigid bilinear mesh warp driving natural undulating twin-wing flapping + wingtip stardust
+     * firework_burst: True timeline-evolving full-width + 3-sided continuous silk firework bursts
+     * gold_explosion: 3D outward-erupting golden foil & spark burst paired with elastic hero impact pulse
+2. External Rive / AE Sequence Frame Processor (`pack-sequence`, supports `--fix-rive-1px`)
+3. FFmpeg Compliant Video Transcoder (`transcode-video`)
+4. Quick Static-to-Looping-MP4 Cover Generator (`quick-video`)
+   - Classic subtle presets: gold_bokeh | gold_sweep | firework_glow | breathing_rim
+   - V1.2 High-Impact Explosive presets:
+     * burst_gold: 3D perspective camera-rushing golden foil & coin rain + volumetric god rays + shockwave
+     * firework_blast: Full-screen continuous silky multi-ring fireworks + ambient relighting (rock-steady base)
+     * angel_radiance: High-saturation divine golden god rays + anamorphic flare + swirling sacred feather dust
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from typing import Literal, Optional
+import zipfile
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+from .image_ops import clear_forbidden_rect, load_rgba, quantize_pil_rgba, save_png_under_limit
+from .specs import (
+    COVER_PENDANT_FORBIDDEN_RECT,
+    COVER_PENDANT_SAFE_BYTES,
+    COVER_PENDANT_SEQ_MAX_ZIP_BYTES,
+    COVER_PENDANT_SIZE,
+    COVER_SEQ_MAX_ZIP_BYTES,
+    COVER_SIZE,
+    COVER_VIDEO_SPEC,
+    SEQ_FPS,
+    SEQ_MAX_FRAMES,
+    SEQ_MIN_FRAMES,
+    STORY_VIDEO_SPEC,
+)
+
+PendantMotion = Literal[
+    "float",
+    "swing",
+    "pulse",
+    "float_sparkle",
+    "bounce_peek",
+    "sparkle_breathe",
+    "elastic_swing",
+    "wing_flap",
+    "firework_burst",
+    "gold_explosion",
+]
+PENDANT_MOTION_CHOICES: tuple[str, ...] = (
+    "float",
+    "swing",
+    "pulse",
+    "float_sparkle",
+    "bounce_peek",
+    "sparkle_breathe",
+    "elastic_swing",
+    "wing_flap",
+    "firework_burst",
+    "gold_explosion",
+)
+
+QuickVideoPreset = Literal[
+    "gold_bokeh",
+    "gold_sweep",
+    "firework_glow",
+    "breathing_rim",
+    "burst_gold",
+    "firework_blast",
+    "angel_radiance",
+]
+QUICK_VIDEO_PRESET_CHOICES: tuple[str, ...] = (
+    "gold_bokeh",
+    "gold_sweep",
+    "firework_glow",
+    "breathing_rim",
+    "burst_gold",
+    "firework_blast",
+    "angel_radiance",
+)
+
+
+def _draw_sparkles(
+    canvas: Image.Image,
+    t_norm: float,
+    anchors: list[tuple[int, int, int]],
+    palette: tuple[tuple[int, int, int], ...] = ((255, 240, 175), (255, 218, 128)),
+    soft_halo: bool = True,
+) -> None:
+    """Draw festive 4-point sparkles with soft glow halos in the editable pendant zones."""
+    glow_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0)) if soft_halo else None
+    glow_draw = ImageDraw.Draw(glow_layer) if glow_layer is not None else None
+    star_draw = ImageDraw.Draw(canvas)
+
+    for idx, (cx, cy, max_r) in enumerate(anchors):
+        phase = (t_norm + idx * 0.23) % 1.0
+        strength = 0.5 * (1.0 + math.sin(2.0 * math.pi * phase))
+        pulse = strength**1.5
+        r = int(round(max_r * (0.28 + 0.72 * pulse)))
+        alpha = int(round(40 + 210 * pulse))
+        if r < 2:
+            continue
+        rgb = palette[idx % len(palette)]
+        if glow_draw is not None:
+            hr = int(round(r * 1.45))
+            glow_draw.ellipse(
+                (cx - hr, cy - hr, cx + hr, cy + hr),
+                fill=(rgb[0], rgb[1], rgb[2], int(alpha * 0.38)),
+            )
+        inner = max(1, r // 4)
+        pts = [
+            (cx, cy - r),
+            (cx + inner, cy - inner),
+            (cx + r, cy),
+            (cx + inner, cy + inner),
+            (cx, cy + r),
+            (cx - inner, cy + inner),
+            (cx - r, cy),
+            (cx - inner, cy - inner),
+        ]
+        star_draw.polygon(pts, fill=(rgb[0], rgb[1], rgb[2], alpha))
+        core_r = max(1, r // 5)
+        star_draw.ellipse(
+            (cx - core_r, cy - core_r, cx + core_r, cy + core_r),
+            fill=(255, 255, 245, min(255, alpha + 25)),
+        )
+
+    if glow_layer is not None:
+        glow_blurred = glow_layer.filter(ImageFilter.GaussianBlur(radius=5))
+        combined = Image.alpha_composite(glow_blurred, canvas)
+        canvas.paste(combined)
+
+
+def _composite_clipped(target: Image.Image, src: Image.Image, dest_x: int, dest_y: int) -> None:
+    """Safely alpha-composite src onto target at any (possibly negative) integer offset."""
+    tw, th = target.size
+    sw, sh = src.size
+    src_x0 = max(0, -dest_x)
+    src_y0 = max(0, -dest_y)
+    dst_x0 = max(0, dest_x)
+    dst_y0 = max(0, dest_y)
+    copy_w = min(sw - src_x0, tw - dst_x0)
+    copy_h = min(sh - src_y0, th - dst_y0)
+    if copy_w <= 0 or copy_h <= 0:
+        return
+    if src_x0 == 0 and src_y0 == 0 and copy_w == sw and copy_h == sh:
+        target.alpha_composite(src, dest=(dst_x0, dst_y0))
+    else:
+        cropped = src.crop((src_x0, src_y0, src_x0 + copy_w, src_y0 + copy_h))
+        target.alpha_composite(cropped, dest=(dst_x0, dst_y0))
+
+
+def _render_transformed_pendant(
+    base_img: Image.Image,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+    angle_deg: float = 0.0,
+    dx: float = 0.0,
+    dy: float = 0.0,
+    pivot_x: float = 526.5,
+    pivot_y: float = 340.0,
+) -> Image.Image:
+    """Transform base pendant around (pivot_x, pivot_y) with optional squash/stretch + rotation + shift."""
+    w, h = base_img.size
+    work = base_img
+    cur_px, cur_py = pivot_x, pivot_y
+
+    if abs(scale_x - 1.0) > 1e-4 or abs(scale_y - 1.0) > 1e-4:
+        nw = max(2, int(round(w * scale_x)))
+        nh = max(2, int(round(h * scale_y)))
+        work = work.resize((nw, nh), Image.Resampling.BICUBIC)
+        cur_px = pivot_x * (nw / float(w))
+        cur_py = pivot_y * (nh / float(h))
+
+    if abs(angle_deg) > 1e-3:
+        work = work.rotate(
+            angle_deg,
+            resample=Image.Resampling.BICUBIC,
+            center=(cur_px, cur_py),
+        )
+
+    dest_x = int(round(pivot_x - cur_px + dx))
+    dest_y = int(round(pivot_y - cur_py + dy))
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    _composite_clipped(canvas, work, dest_x, dest_y)
+    return canvas
+
+
+def _bilinear_sample_rgba(src_arr: np.ndarray, map_x: np.ndarray, map_y: np.ndarray) -> np.ndarray:
+    """Fast vectorized bilinear RGBA sampler with transparent out-of-bounds clamping."""
+    h, w, _ = src_arr.shape
+    valid = (map_x >= 0.0) & (map_x <= w - 1.001) & (map_y >= 0.0) & (map_y <= h - 1.001)
+    mx = np.clip(map_x, 0.0, w - 1.001)
+    my = np.clip(map_y, 0.0, h - 1.001)
+
+    x0 = np.floor(mx).astype(np.int32)
+    y0 = np.floor(my).astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+
+    wx = (mx - x0)[:, :, None]
+    wy = (my - y0)[:, :, None]
+
+    c00 = src_arr[y0, x0]
+    c10 = src_arr[y0, x1]
+    c01 = src_arr[y1, x0]
+    c11 = src_arr[y1, x1]
+
+    out = (
+        c00 * (1.0 - wx) * (1.0 - wy)
+        + c10 * wx * (1.0 - wy)
+        + c01 * (1.0 - wx) * wy
+        + c11 * wx * wy
+    )
+    out = np.where(valid[:, :, None], out, 0.0)
+    return out
+
+
+def _warp_wing_flap_frame(
+    base_f: np.ndarray,
+    gx: np.ndarray,
+    gy: np.ndarray,
+    rx: np.ndarray,
+    sign_x: np.ndarray,
+    theta: float,
+    amplitude_px: float,
+) -> Image.Image:
+    """
+    Pure-script non-rigid bilinear mesh warp for realistic twin angel-wing flapping:
+    - Center spine/halo stays anchored while left & right wings undulate with smooth phase lag from root to tip
+    - Subtle 3D foreshortening as wings sweep forward/back + golden luminous shimmer at full wing expansion
+    """
+    # Phase lag from shoulder (rx=0) to outer wingtip (rx=1) creates fluid feather wave motion!
+    flap_amp = max(14.0, amplitude_px * 3.4)
+    phase = np.float32(theta) - np.float32(1.25) * rx
+    wave = np.sin(phase)
+    # Secondary gentle ripple along lower wing feathers
+    vert_weight = np.clip(0.55 + 0.55 * (gy / np.float32(1450.0)), 0.5, 1.15)
+    wing_env = np.power(rx, np.float32(1.38))
+
+    # Inverse displacement: where to sample in source for each destination pixel
+    disp_y = np.float32(flap_amp) * wing_env * vert_weight * wave
+    # Gentle 3D horizontal contraction/expansion during stroke
+    disp_x = sign_x * np.float32(22.0) * np.power(rx, np.float32(1.55)) * np.cos(phase)
+
+    map_x = gx - disp_x
+    map_y = gy - disp_y
+
+    warped = _bilinear_sample_rgba(base_f, map_x, map_y)
+
+    # Dynamic divine golden shimmer pulsing at peak wing spread
+    glow_boost = np.float32(1.0 + 0.16 * max(0.0, math.sin(theta)))
+    warped[:, :, 0] = np.clip(warped[:, :, 0] * glow_boost, 0.0, 255.0)
+    warped[:, :, 1] = np.clip(warped[:, :, 1] * (np.float32(1.0) + (glow_boost - np.float32(1.0)) * np.float32(0.86)), 0.0, 255.0)
+    warped[:, :, 2] = np.clip(warped[:, :, 2] * (np.float32(1.0) + (glow_boost - np.float32(1.0)) * np.float32(0.45)), 0.0, 255.0)
+
+    return Image.fromarray(np.clip(warped + 0.5, 0, 255).astype(np.uint8), mode="RGBA")
+
+
+def _stamp_rgba_glow_dot(
+    buf: np.ndarray,
+    cx: float,
+    cy: float,
+    radius: float,
+    rgb: tuple[float, float, float],
+    alpha_peak: float,
+) -> None:
+    """Additive-screen stamp a luminous particle directly into RGBA float32 (H, W, 4) pendant buffer."""
+    if alpha_peak <= 0.02 or radius < 1.2:
+        return
+    h, w, _ = buf.shape
+    pad = int(math.ceil(radius * 2.1))
+    x0 = max(0, int(cx) - pad)
+    x1 = min(w, int(cx) + pad + 1)
+    y0 = max(0, int(cy) - pad)
+    y1 = min(h, int(cy) + pad + 1)
+    if x0 >= x1 or y0 >= y1:
+        return
+    xs = np.arange(x0, x1, dtype=np.float32) - np.float32(cx)
+    ys = np.arange(y0, y1, dtype=np.float32) - np.float32(cy)
+    dist2 = xs[None, :] ** 2 + ys[:, None] ** 2
+    sigma2 = np.float32((radius * 0.58) ** 2)
+    w_fall = np.exp(-dist2 / (2.0 * sigma2))
+    a_add = np.clip(w_fall * np.float32(alpha_peak), 0.0, 1.0)
+
+    # Blend brightly into transparent RGBA canvas
+    dst_a = buf[y0:y1, x0:x1, 3]
+    out_a = 1.0 - (1.0 - dst_a) * (1.0 - a_add)
+    for ch in range(3):
+        buf[y0:y1, x0:x1, ch] = np.maximum(buf[y0:y1, x0:x1, ch], np.float32(rgb[ch]) * np.clip(w_fall * 1.45, 0.0, 1.0))
+    buf[y0:y1, x0:x1, 3] = out_a
+
+
+def _draw_rotated_foil(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    w_len: float,
+    h_len: float,
+    angle: float,
+    flip_cos: float,
+    color_rgba: tuple[int, int, int, int],
+) -> None:
+    """Draw a 3D tumbling metallic gold foil shard polygon."""
+    eff_h = max(1.5, h_len * (0.22 + 0.78 * abs(flip_cos)))
+    ca, sa = math.cos(angle), math.sin(angle)
+    hw, hh = w_len * 0.5, eff_h * 0.5
+    corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+    pts = [(cx + px * ca - py * sa, cy + px * sa + py * ca) for px, py in corners]
+    draw.polygon(pts, fill=color_rgba)
+
+
+def _rgb01_to_u8(col: tuple[float, float, float], gain: float = 1.0, white_mix: float = 0.0) -> tuple[int, int, int]:
+    """Scale float RGB color in [0,1], optionally mixing toward incandescent white, to 8-bit tuple."""
+    r = (col[0] * (1.0 - white_mix) + white_mix) * gain
+    g = (col[1] * (1.0 - white_mix) + white_mix) * gain
+    b = (col[2] * (1.0 - white_mix) + white_mix) * gain
+    return (
+        int(max(0, min(255, round(r * 255.0)))),
+        int(max(0, min(255, round(g * 255.0)))),
+        int(max(0, min(255, round(b * 255.0)))),
+    )
+
+
+def _render_silk_fireworks_hdr(
+    w: int,
+    h: int,
+    bursts: list[dict],
+    t: float,
+    gravity_scale: float = 1.0,
+    line_scale: float = 1.0,
+    extra_streams: Optional[list[dict]] = None,
+    seed: int = 7788,
+) -> np.ndarray:
+    """
+    Cinema-grade continuous silk-filament firework renderer (pure Pillow + NumPy, zero beaded dots!):
+    - Draws connected 6-segment parabolic willow arcs with smooth tail-to-tip taper & luminance ramp
+    - Optional double-ring chrysanthemum inner pistil cores + crackling strobe tips
+    - Separates crisp white-hot filament core from deeply saturated blurred neon aura for photographic bloom
+    Returns float32 HDR RGB array (H, W, 3) typically in [0.0, 2.2].
+    """
+    core_img = Image.new("RGB", (w, h), (0, 0, 0))
+    halo_img = Image.new("RGB", (w, h), (0, 0, 0))
+    core_draw = ImageDraw.Draw(core_img)
+    halo_draw = ImageDraw.Draw(halo_img)
+
+    rng = np.random.default_rng(seed)
+    prepped: list[dict] = []
+    for b in bursts:
+        n = int(b["n"])
+        angs = np.linspace(0.0, 2.0 * math.pi, n, endpoint=False) + rng.uniform(-0.065, 0.065, n)
+        scales = rng.uniform(0.46, 1.14, n)
+        twks = rng.uniform(0.0, 2.0 * math.pi, n)
+        dur = float(b.get("dur", 0.88))
+        lt = (t - float(b["t0"])) % 1.0
+        if lt > dur:
+            # Optional pre-ignition rising rocket comet right before detonation!
+            rise_win = float(b.get("launch_dur", 0.0))
+            if rise_win > 0.0 and lt > (1.0 - rise_win):
+                rp = (lt - (1.0 - rise_win)) / rise_win
+                rx0, ry0 = float(b["cx"]), float(b["cy"]) + float(b.get("launch_h", 190.0))
+                ry_cur = ry0 - (ry0 - float(b["cy"])) * (1.0 - (1.0 - rp) ** 1.6)
+                ry_tail = ry0 - (ry0 - float(b["cy"])) * (1.0 - (1.0 - max(0.0, rp - 0.28)) ** 1.6)
+                rgain = math.sin(math.pi * rp) ** 0.65
+                halo_draw.line([(rx0, ry_tail), (rx0, ry_cur)], fill=_rgb01_to_u8(b["ca"], rgain * 0.95), width=max(2, int(round(4 * line_scale))))
+                core_draw.line([(rx0, ry_tail), (rx0, ry_cur)], fill=_rgb01_to_u8(b["ca"], rgain, white_mix=0.65), width=max(1, int(round(2 * line_scale))))
+            continue
+
+        prog = lt / dur
+        rise = min(1.0, prog / 0.075)
+        fade = rise * ((1.0 - prog) ** 0.72)
+        if fade < 0.025:
+            continue
+
+        pistil_angs = None
+        pistil_scales = None
+        if b.get("pistil"):
+            pn = int(b.get("pistil_n", max(18, n // 2)))
+            pistil_angs = np.linspace(0.0, 2.0 * math.pi, pn, endpoint=False) + rng.uniform(-0.08, 0.08, pn)
+            pistil_scales = rng.uniform(0.32, 0.56, pn)
+
+        prepped.append(
+            {
+                "b": b,
+                "prog": prog,
+                "fade": fade,
+                "angs": angs,
+                "scales": scales,
+                "twks": twks,
+                "pistil_angs": pistil_angs,
+                "pistil_scales": pistil_scales,
+            }
+        )
+
+    # Sort dimmest/oldest bursts first so bright active filaments always layer cleanly on top
+    prepped.sort(key=lambda item: item["fade"])
+
+    n_segs = 6
+    w_halo_tail = max(2, int(round(2.4 * line_scale)))
+    w_halo_head = max(3, int(round(4.6 * line_scale)))
+    w_core_tail = max(1, int(round(1.1 * line_scale)))
+    w_core_head = max(2, int(round(2.2 * line_scale)))
+
+    def _draw_ring(
+        cx: float,
+        cy: float,
+        rmax_base: float,
+        angs: np.ndarray,
+        scales: np.ndarray,
+        twks: np.ndarray,
+        ca: tuple[float, float, float],
+        cb: tuple[float, float, float],
+        prog: float,
+        fade: float,
+        grav: float,
+        trail_len: float,
+        is_pistil: bool = False,
+    ) -> None:
+        span = min(prog, trail_len * (0.65 + 0.50 * (1.0 - prog)))
+        if span < 0.008:
+            return
+        # Collect tips to draw after all continuous silk strokes so burning heads stay super crisp
+        tips: list[tuple[float, float, tuple[float, float, float], float, bool]] = []
+        for si in range(len(angs)):
+            ang = float(angs[si])
+            cos_a = math.cos(ang)
+            sin_a = math.sin(ang)
+            rmax = rmax_base * float(scales[si])
+            twk = 0.72 + 0.28 * math.sin(prog * 26.0 + float(twks[si]))
+            col = ca if (si % 2 == 0) else cb
+
+            pts: list[tuple[float, float]] = []
+            for k in range(n_segs + 1):
+                frac = k / float(n_segs)
+                tp = max(0.0, prog - span * (1.0 - frac))
+                ease = 1.0 - (1.0 - tp) ** (2.55 if is_pistil else 2.85)
+                px = cx + cos_a * rmax * ease
+                py = cy + sin_a * rmax * ease + grav * (tp**2.15)
+                pts.append((px, py))
+
+            for k in range(n_segs):
+                frac = (k + 1) / float(n_segs)
+                seg_gain = fade * twk * (0.14 + 0.86 * (frac**1.35))
+                if seg_gain < 0.03:
+                    continue
+                p0, p1 = pts[k], pts[k + 1]
+                hw = w_halo_tail if k < 3 else w_halo_head
+                cw = w_core_tail if k < 4 else w_core_head
+                if is_pistil:
+                    hw = max(2, hw - 1)
+                    cw = max(1, cw - 1)
+                halo_draw.line([p0, p1], fill=_rgb01_to_u8(col, min(1.0, seg_gain * 1.15)), width=hw)
+                core_draw.line([p0, p1], fill=_rgb01_to_u8(col, min(1.0, seg_gain * 1.12), white_mix=0.30 + 0.45 * frac), width=cw)
+
+            # Crackling glitter strobe near end of arc
+            crackle = (prog > 0.46) and (si % 3 == 0) and (math.sin(prog * 44.0 + float(twks[si])) > 0.45)
+            tips.append((pts[-1][0], pts[-1][1], col, fade * twk, crackle))
+
+        tip_r_h = max(2.4, 4.0 * line_scale) * (0.78 if is_pistil else 1.0)
+        tip_r_c = max(1.4, 2.2 * line_scale) * (0.78 if is_pistil else 1.0)
+        for tx, ty, col, gain, crackle in tips:
+            if gain < 0.05:
+                continue
+            r_h = tip_r_h * (1.35 if crackle else 1.0)
+            r_c = tip_r_c * (1.30 if crackle else 1.0)
+            halo_draw.ellipse((tx - r_h, ty - r_h, tx + r_h, ty + r_h), fill=_rgb01_to_u8(col, min(1.0, gain * 1.25), white_mix=0.25))
+            core_draw.ellipse((tx - r_c, ty - r_c, tx + r_c, ty + r_c), fill=_rgb01_to_u8(col, min(1.0, gain * 1.35), white_mix=0.88))
+            if crackle:
+                arm = 6.0 * line_scale
+                c_col = _rgb01_to_u8(col, min(1.0, gain * 1.35), white_mix=0.92)
+                core_draw.line([(tx - arm, ty), (tx + arm, ty)], fill=c_col, width=1)
+                core_draw.line([(tx, ty - arm), (tx, ty + arm)], fill=c_col, width=1)
+
+    for item in prepped:
+        b = item["b"]
+        cx, cy = float(b["cx"]), float(b["cy"])
+        rmax_base = float(b["r"])
+        prog = item["prog"]
+        fade = item["fade"]
+        grav = float(b.get("gravity", 112.0)) * gravity_scale
+
+        # Outer continuous willow/chrysanthemum silk ring
+        _draw_ring(
+            cx,
+            cy,
+            rmax_base,
+            item["angs"],
+            item["scales"],
+            item["twks"],
+            b["ca"],
+            b["cb"],
+            prog,
+            fade,
+            grav,
+            trail_len=float(b.get("trail_len", 0.30)),
+            is_pistil=False,
+        )
+
+        # Inner high-contrast pistil core ring
+        if item["pistil_angs"] is not None:
+            p_twks = item["twks"][: len(item["pistil_angs"])]
+            p_col = b["pistil"]
+            _draw_ring(
+                cx,
+                cy,
+                rmax_base,
+                item["pistil_angs"],
+                item["pistil_scales"],
+                p_twks,
+                p_col,
+                (1.0, 0.96, 0.80),
+                prog,
+                fade,
+                grav * 0.65,
+                trail_len=0.24,
+                is_pistil=True,
+            )
+
+        # Bright detonation star flash right at ignition (prog < 0.24)
+        if prog < 0.24:
+            fl = (1.0 - prog / 0.24) ** 1.45
+            fr = (14.0 + prog * 75.0) * line_scale
+            halo_draw.ellipse((cx - fr, cy - fr, cx + fr, cy + fr), fill=_rgb01_to_u8(b["ca"], fl * 0.92, white_mix=0.45))
+            cr = fr * 0.42
+            core_draw.ellipse((cx - cr, cy - cr, cx + cr, cy + cr), fill=_rgb01_to_u8((1.0, 0.98, 0.92), fl))
+            arm = fr * 1.45
+            core_draw.line([(cx - arm, cy), (cx + arm, cy)], fill=_rgb01_to_u8(b["ca"], fl * 0.9, white_mix=0.8), width=2)
+            core_draw.line([(cx, cy - arm), (cx, cy + arm)], fill=_rgb01_to_u8(b["ca"], fl * 0.9, white_mix=0.8), width=2)
+
+    # Optional extra continuous cascading silk waterfall streams (used on left/right pendant side wings!)
+    if extra_streams:
+        for st in extra_streams:
+            lt = (t + float(st["ph"])) % 1.0
+            fade = math.sin(math.pi * lt) ** 0.70
+            if fade < 0.04:
+                continue
+            bx = float(st["x"])
+            ys = float(st["y"])
+            flen = float(st["fall"])
+            drift = float(st["drift"])
+            col = st["col"]
+            span = min(lt, 0.22)
+            pts_w: list[tuple[float, float]] = []
+            for k in range(6):
+                tp = max(0.0, lt - span * (1.0 - k / 5.0))
+                px = bx + drift * (tp**1.35)
+                py = ys + flen * (tp**1.55)
+                pts_w.append((px, py))
+            for k in range(5):
+                frac = (k + 1) / 5.0
+                gain = fade * (0.15 + 0.85 * (frac**1.3))
+                halo_draw.line([pts_w[k], pts_w[k + 1]], fill=_rgb01_to_u8(col, gain), width=max(2, int(round(3.6 * line_scale))))
+                core_draw.line([pts_w[k], pts_w[k + 1]], fill=_rgb01_to_u8(col, gain, white_mix=0.35 + 0.45 * frac), width=max(1, int(round(1.8 * line_scale))))
+            tx, ty = pts_w[-1]
+            r_t = max(1.8, 2.5 * line_scale)
+            core_draw.ellipse((tx - r_t, ty - r_t, tx + r_t, ty + r_t), fill=_rgb01_to_u8(col, min(1.0, fade * 1.25), white_mix=0.90))
+
+    # Fast cinema-grade two-tier luminous bloom (tight crisp halo + wide neon atmosphere)
+    half_w, half_h = max(2, w // 2), max(2, h // 2)
+    wide_halo = (
+        halo_img.resize((half_w, half_h), Image.Resampling.BILINEAR)
+        .filter(ImageFilter.GaussianBlur(radius=3.6 * line_scale))
+        .resize((w, h), Image.Resampling.BILINEAR)
+    )
+    tight_halo = halo_img.filter(ImageFilter.GaussianBlur(radius=1.5 * line_scale))
+
+    core_f = np.asarray(core_img, dtype=np.float32) / 255.0
+    tight_f = np.asarray(tight_halo, dtype=np.float32) / 255.0
+    wide_f = np.asarray(wide_halo, dtype=np.float32) / 255.0
+    return core_f * np.float32(1.08) + tight_f * np.float32(0.58) + wide_f * np.float32(0.95)
+
+
+def _hdr_emissive_to_rgba(hdr: np.ndarray) -> Image.Image:
+    """
+    Convert additive HDR light buffer (H, W, 3) to vivid unmultiplied RGBA with ZERO muddy dark halo:
+    - Outer glow preserves full neon color saturation while smoothly fading alpha
+    - High-energy overlapping cores naturally push toward incandescent white
+    """
+    lum = np.max(hdr, axis=2)
+    alpha = np.clip(np.power(np.clip(lum * np.float32(1.18), 0.0, 1.0), np.float32(0.84)), 0.0, 1.0)
+    alpha = np.where(alpha < np.float32(0.025), np.float32(0.0), alpha)
+
+    safe_lum = np.maximum(lum, np.float32(1e-4))[:, :, None]
+    norm_rgb = np.where(lum[:, :, None] > np.float32(1e-4), hdr / safe_lum, np.float32(0.0))
+    hot = np.clip((lum - np.float32(0.86)) * np.float32(0.68), 0.0, 0.90)[:, :, None]
+    rgb = np.clip(norm_rgb * (np.float32(1.0) - hot) + hot, 0.0, 1.0)
+
+    rgba = np.empty((hdr.shape[0], hdr.shape[1], 4), dtype=np.uint8)
+    rgba[:, :, :3] = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    rgba[:, :, 3] = np.clip(alpha * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
+
+
+def _render_pendant_firework_burst_layer(t: float) -> Image.Image:
+    """
+    Render cinema-grade continuous silky glowing fireworks spanning FULL TOP WIDTH + BOTH CORNERS + LEFT/RIGHT SIDE WINGS:
+    - 10 staggered double-ring chrysanthemum/willow bursts explicitly blanketing both top card corners (48,115) & (1005,115),
+      the full top crown, AND both left/right side margins (zero empty side gaps, zero base scaling!)
+    - 64 continuous golden/cyan/magenta willow waterfall streams cascading down both outer side edges
+    - Smooth soft alpha feather right along the official forbidden-rect border so streaks melt cleanly without a hard cut line.
+    """
+    w, h = COVER_PENDANT_SIZE
+
+    bursts = [
+        # Far-left & far-right corner hero blasts (explicitly blanket both top corners & spill into side wings!)
+        {"cx": 86.0, "cy": 134.0, "t0": 0.00, "r": 220.0, "ca": (0.28, 0.92, 1.00), "cb": (1.00, 0.86, 0.34), "pistil": (1.00, 0.92, 0.52), "n": 46, "gravity": 102.0},
+        {"cx": 967.0, "cy": 134.0, "t0": 0.08, "r": 220.0, "ca": (1.00, 0.84, 0.32), "cb": (0.96, 0.38, 1.00), "pistil": (0.36, 0.94, 1.00), "n": 46, "gravity": 102.0},
+        # Center grand crown chrysanthemum
+        {"cx": 526.0, "cy": 144.0, "t0": 0.16, "r": 265.0, "ca": (1.00, 0.88, 0.36), "cb": (0.32, 0.92, 1.00), "pistil": (0.98, 0.44, 1.00), "n": 54, "gravity": 110.0},
+        # Upper-left & upper-right bridge bursts (ensure lush seamless crown from x=0 to x=1053 on EVERY frame!)
+        {"cx": 292.0, "cy": 118.0, "t0": 0.28, "r": 225.0, "ca": (0.98, 0.40, 1.00), "cb": (1.00, 0.90, 0.42), "pistil": (0.42, 0.94, 1.00), "n": 46, "gravity": 98.0},
+        {"cx": 760.0, "cy": 118.0, "t0": 0.38, "r": 225.0, "ca": (0.34, 0.94, 1.00), "cb": (1.00, 0.56, 0.24), "pistil": (1.00, 0.90, 0.48), "n": 46, "gravity": 98.0},
+        # Second-wave top-center + corner bursts offset by ~0.5 cycle so top canopy is NEVER empty!
+        {"cx": 152.0, "cy": 176.0, "t0": 0.50, "r": 195.0, "ca": (1.00, 0.90, 0.44), "cb": (0.96, 0.42, 0.92), "n": 40, "gravity": 95.0},
+        {"cx": 900.0, "cy": 176.0, "t0": 0.58, "r": 195.0, "ca": (0.36, 0.94, 1.00), "cb": (1.00, 0.86, 0.36), "n": 40, "gravity": 95.0},
+        {"cx": 526.0, "cy": 122.0, "t0": 0.68, "r": 235.0, "ca": (0.36, 0.94, 1.00), "cb": (0.98, 0.44, 1.00), "pistil": (1.00, 0.90, 0.46), "n": 48, "gravity": 100.0},
+        {"cx": 335.0, "cy": 146.0, "t0": 0.78, "r": 195.0, "ca": (1.00, 0.86, 0.38), "cb": (0.40, 0.94, 1.00), "n": 38, "gravity": 95.0},
+        {"cx": 718.0, "cy": 146.0, "t0": 0.88, "r": 195.0, "ca": (1.00, 0.50, 0.78), "cb": (1.00, 0.90, 0.44), "n": 38, "gravity": 95.0},
+        # Side-wing outer bursts exploding off the left (x=0..96) & right (x=957..1053) borders!
+        {"cx": 58.0, "cy": 385.0, "t0": 0.24, "r": 158.0, "ca": (1.00, 0.86, 0.38), "cb": (0.36, 0.94, 1.00), "n": 34, "gravity": 115.0},
+        {"cx": 995.0, "cy": 385.0, "t0": 0.74, "r": 158.0, "ca": (0.96, 0.42, 1.00), "cb": (1.00, 0.88, 0.40), "n": 34, "gravity": 115.0},
+        {"cx": 52.0, "cy": 760.0, "t0": 0.82, "r": 142.0, "ca": (0.36, 0.94, 1.00), "cb": (0.96, 0.46, 1.00), "n": 30, "gravity": 112.0},
+        {"cx": 1001.0, "cy": 760.0, "t0": 0.42, "r": 142.0, "ca": (1.00, 0.88, 0.40), "cb": (1.00, 0.52, 0.24), "n": 30, "gravity": 112.0},
+    ]
+
+    # Continuous cascading willow waterfall silk ribbons down both left & right editable wings
+    rng_w = np.random.default_rng(9941)
+    streams: list[dict] = []
+    for side in (-1, 1):
+        for k in range(32):
+            bx = (12.0 + float(rng_w.uniform(0.0, 74.0))) if side == -1 else (967.0 + float(rng_w.uniform(0.0, 74.0)))
+            col = (1.00, 0.88, 0.38) if k % 3 == 0 else ((0.34, 0.94, 1.00) if k % 3 == 1 else (0.96, 0.42, 1.00))
+            streams.append(
+                {
+                    "x": bx,
+                    "y": 115.0 + float(rng_w.uniform(0.0, 920.0)),
+                    "fall": 280.0 + float(rng_w.uniform(0.0, 320.0)),
+                    "drift": side * float(rng_w.uniform(10.0, 34.0)),
+                    "ph": float(rng_w.random()),
+                    "col": col,
+                }
+            )
+
+    hdr = _render_silk_fireworks_hdr(w, h, bursts, t, gravity_scale=1.0, line_scale=1.05, extra_streams=streams, seed=7788)
+    rgba_img = _hdr_emissive_to_rgba(hdr)
+
+    # Softly feather right along the official forbidden center box so streaks melt naturally into the cover sky
+    arr = np.array(rgba_img, dtype=np.float32)
+    fx0, fy0, fx1, fy1 = (
+        COVER_PENDANT_FORBIDDEN_RECT.x,
+        COVER_PENDANT_FORBIDDEN_RECT.y,
+        COVER_PENDANT_FORBIDDEN_RECT.right,
+        COVER_PENDANT_FORBIDDEN_RECT.bottom,
+    )
+    fade_top = 46
+    ramp_top = (np.linspace(1.0, 0.0, fade_top, dtype=np.float32)[:, None]) ** 1.35
+    arr[fy0 - fade_top : fy0, fx0:fx1, 3] *= ramp_top
+
+    fade_side = 18
+    ramp_l = (np.linspace(1.0, 0.0, fade_side, dtype=np.float32)[None, :]) ** 1.3
+    ramp_r = (np.linspace(0.0, 1.0, fade_side, dtype=np.float32)[None, :]) ** 1.3
+    arr[fy0:fy1, fx0 - fade_side : fx0, 3] *= ramp_l
+    arr[fy0:fy1, fx1 : fx1 + fade_side, 3] *= ramp_r
+
+    arr[fy0:fy1, fx0:fx1, :] = 0.0
+    return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8), mode="RGBA")
+
+
+def _render_pendant_gold_explosion_layer(t: float) -> Image.Image:
+    """Render 3D outward-erupting golden foil shards + sparkling rays bursting out of top & side editable zones."""
+    w, h = COVER_PENDANT_SIZE
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+
+    rng = np.random.default_rng(202705)
+    n_shards = 64
+    angs = rng.uniform(-math.pi * 1.04, math.pi * 0.04, n_shards)
+    speeds = rng.uniform(140.0, 440.0, n_shards)
+    phases = rng.random(n_shards)
+    sizes = rng.uniform(11.0, 26.0, n_shards)
+    spins = rng.uniform(-5.0, 5.0, n_shards)
+    flips = rng.uniform(4.0, 12.0, n_shards)
+
+    palette = [
+        (255, 226, 118),
+        (255, 200, 62),
+        (255, 246, 196),
+        (255, 168, 48),
+    ]
+
+    for k in range(n_shards):
+        lt = (t + float(phases[k])) % 1.0
+        # Fast burst out from center top edge (526, 210) with gravity arc
+        ease = 1.0 - (1.0 - lt) ** 2.2
+        dist = float(speeds[k]) * ease
+        cx = 526.0 + math.cos(float(angs[k])) * dist
+        cy = 220.0 + math.sin(float(angs[k])) * (dist * 0.68) + 82.0 * (lt**2)
+        if cy > 336.0 and 96.0 < cx < 957.0:
+            continue
+        fade = math.sin(math.pi * lt) ** 0.65
+        alpha = int(min(255, 250 * fade))
+        if alpha < 12:
+            continue
+        sz = float(sizes[k]) * (0.55 + 0.75 * ease)
+        ang = float(angs[k]) + lt * float(spins[k]) * math.pi
+        flip_c = math.cos(lt * float(flips[k]) * math.pi)
+        rgb = palette[k % len(palette)]
+        # Bright specular glint flash when foil turns face-on
+        if abs(flip_c) > 0.85:
+            rgb = (255, 252, 228)
+        _draw_rotated_foil(draw, cx, cy, sz, sz * 0.56, ang, flip_c, (rgb[0], rgb[1], rgb[2], alpha))
+
+    return layer
+
+
+def generate_animated_pendant_zip(
+    pendant_png_path: Optional[Path | str],
+    out_zip_path: Path | str,
+    frames: int = 48,
+    motion: PendantMotion = "float_sparkle",
+    amplitude_px: float = 8.0,
+    swing_deg: float = 2.5,
+    quantize_colors: int = 192,
+    static_out_path: Optional[Path | str] = None,
+) -> dict:
+    """
+    Render a 100% seamless loop of 24fps transparent PNG sequence frames (default 48 frames = 2.0s)
+    from a single static transparent cover pendant PNG (1053x1746) OR pure procedural canvas (`none`/`procedural`
+    for `firework_burst`), strictly clearing the forbidden center rectangle (96, 342, 861, 1308) on EVERY frame.
+    Optionally exports a matching <=300KB static fallback cover_pendant PNG via `static_out_path`.
+    """
+    if not (SEQ_MIN_FRAMES <= frames <= SEQ_MAX_FRAMES):
+        raise ValueError(f"微信官方要求序列帧张数在 {SEQ_MIN_FRAMES}~{SEQ_MAX_FRAMES} 张之间（当前: {frames}）。")
+    if motion not in PENDANT_MOTION_CHOICES:
+        raise ValueError(f"未知动效模式: {motion}，可选: {', '.join(PENDANT_MOTION_CHOICES)}")
+
+    is_procedural_input = (
+        pendant_png_path is None
+        or str(pendant_png_path).strip().lower() in ("", "none", "procedural", "auto")
+    )
+    warning_msg: Optional[str] = None
+    if is_procedural_input:
+        if motion != "firework_burst":
+            raise ValueError(f"仅 `--motion firework_burst` 支持无底图纯程序化输入 `none`，当前模式 `{motion}` 需要传入 1053×1746 透明封面挂件 PNG。")
+        base_img = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+    else:
+        base_img = load_rgba(pendant_png_path)
+        if base_img.size != COVER_PENDANT_SIZE:
+            base_img = base_img.resize(COVER_PENDANT_SIZE, Image.Resampling.LANCZOS)
+        if motion == "firework_burst" and base_img.getbbox() is not None:
+            warning_msg = (
+                "提示：`firework_burst` 已内置满宽顶角+左右双侧连续拉丝烟花；若输入图本身带有静态顶部弧形烟花，"
+                "建议直接传 `none` 作为输入（并配 `--static-out` 导出静态回退挂件），避免静态与动态烟花重叠。"
+            )
+
+    base_img, _ = clear_forbidden_rect(base_img, COVER_PENDANT_FORBIDDEN_RECT)
+    bbox = base_img.getbbox() or (0, 0, COVER_PENDANT_SIZE[0], 342)
+    pivot_x = (bbox[0] + bbox[2]) / 2.0
+    pivot_y = (bbox[1] + bbox[3]) / 2.0
+    rim_pivot_y = float(min(max(bbox[3], 180), COVER_PENDANT_FORBIDDEN_RECT.y))
+
+    # Precompute mesh grids if wing_flap is requested
+    wing_precomp = None
+    if motion == "wing_flap":
+        base_f = np.asarray(base_img, dtype=np.float32)
+        w, h = COVER_PENDANT_SIZE
+        gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        cx = np.float32(w * 0.5)
+        rx = np.abs(gx - cx) / cx
+        sign_x = np.sign(gx - cx).astype(np.float32)
+        wing_precomp = (base_f, gx, gy, rx, sign_x)
+
+    sparkle_anchors = [
+        (145, 92, 16),
+        (902, 102, 15),
+        (255, 48, 12),
+        (795, 54, 13),
+        (526, 36, 14),
+    ]
+    rich_sparkle_anchors = [
+        (110, 76, 17),
+        (225, 44, 13),
+        (372, 34, 11),
+        (526, 28, 15),
+        (685, 36, 12),
+        (828, 48, 14),
+        (942, 84, 17),
+        (56, 225, 13),
+        (996, 232, 13),
+    ]
+    wing_tip_sparkles = [
+        (46, 210, 18),
+        (1006, 210, 18),
+        (36, 520, 16),
+        (1016, 520, 16),
+        (44, 880, 15),
+        (1008, 880, 15),
+        (526, 36, 20),
+        (310, 62, 14),
+        (742, 62, 14),
+        (58, 1180, 14),
+        (994, 1180, 14),
+    ]
+
+    out_zip = Path(out_zip_path)
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+
+    def _render_and_pack(color_budget: int) -> int:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_path = Path(tmpdir)
+            frame_files: list[Path] = []
+
+            for i in range(frames):
+                t = i / float(frames)
+                theta = 2.0 * math.pi * t
+                frame = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+
+                if motion in ("float", "float_sparkle"):
+                    dy = int(round(amplitude_px * math.sin(theta)))
+                    _composite_clipped(frame, base_img, 0, max(-bbox[1], dy))
+                    if motion == "float_sparkle":
+                        _draw_sparkles(frame, t, sparkle_anchors, soft_halo=True)
+                elif motion == "swing":
+                    angle = swing_deg * math.sin(theta)
+                    rotated = base_img.rotate(
+                        angle,
+                        resample=Image.Resampling.BICUBIC,
+                        center=(pivot_x, pivot_y),
+                    )
+                    frame.alpha_composite(rotated)
+                elif motion == "pulse":
+                    scale = 1.0 + 0.025 * math.sin(theta)
+                    frame = _render_transformed_pendant(
+                        base_img,
+                        scale_x=scale,
+                        scale_y=scale,
+                        pivot_x=pivot_x,
+                        pivot_y=pivot_y,
+                    )
+                elif motion == "bounce_peek":
+                    bounce = math.sin(theta) - 0.28 * math.sin(2.0 * theta)
+                    dy = -amplitude_px * 1.15 * bounce
+                    sy = 1.0 + 0.036 * bounce
+                    sx = 1.0 - 0.018 * bounce
+                    angle = (swing_deg * 1.35) * math.sin(theta + 0.35)
+                    frame = _render_transformed_pendant(
+                        base_img,
+                        scale_x=sx,
+                        scale_y=sy,
+                        angle_deg=angle,
+                        dy=max(-float(bbox[1]), dy),
+                        pivot_x=pivot_x,
+                        pivot_y=rim_pivot_y,
+                    )
+                    _draw_sparkles(
+                        frame,
+                        t,
+                        sparkle_anchors,
+                        palette=((255, 242, 182), (255, 210, 145)),
+                        soft_halo=True,
+                    )
+                elif motion == "sparkle_breathe":
+                    breath = math.sin(theta) + 0.22 * math.cos(2.0 * theta)
+                    scale = 1.0 + 0.032 * breath
+                    dy = amplitude_px * 0.55 * math.sin(theta)
+                    frame = _render_transformed_pendant(
+                        base_img,
+                        scale_x=scale,
+                        scale_y=scale,
+                        dy=max(-float(bbox[1]), dy),
+                        pivot_x=pivot_x,
+                        pivot_y=rim_pivot_y,
+                    )
+                    _draw_sparkles(
+                        frame,
+                        t,
+                        rich_sparkle_anchors,
+                        palette=((255, 244, 195), (255, 214, 118), (235, 246, 255)),
+                        soft_halo=True,
+                    )
+                elif motion == "elastic_swing":
+                    elastic = math.sin(theta) + 0.24 * math.sin(3.0 * theta)
+                    angle = (swing_deg * 1.55) * elastic
+                    dy = amplitude_px * 0.65 * math.cos(2.0 * theta)
+                    scale = 1.0 + 0.018 * math.sin(2.0 * theta)
+                    frame = _render_transformed_pendant(
+                        base_img,
+                        scale_x=scale,
+                        scale_y=scale,
+                        angle_deg=angle,
+                        dy=max(-float(bbox[1]), dy),
+                        pivot_x=pivot_x,
+                        pivot_y=rim_pivot_y,
+                    )
+                    _draw_sparkles(
+                        frame,
+                        t,
+                        rich_sparkle_anchors,
+                        palette=((255, 224, 130), (140, 232, 255), (255, 166, 226)),
+                        soft_halo=True,
+                    )
+                elif motion == "wing_flap":
+                    assert wing_precomp is not None
+                    base_f, gx, gy, rx, sign_x = wing_precomp
+                    frame = _warp_wing_flap_frame(base_f, gx, gy, rx, sign_x, theta, amplitude_px)
+                    _draw_sparkles(
+                        frame,
+                        t,
+                        wing_tip_sparkles,
+                        palette=((255, 242, 175), (255, 206, 84), (255, 255, 242)),
+                        soft_halo=True,
+                    )
+                elif motion == "firework_burst":
+                    # True physical full-width + 3-sided cascading fireworks (ZERO base-image scaling bounce!)
+                    fw_layer = _render_pendant_firework_burst_layer(t)
+                    frame = Image.alpha_composite(base_img, fw_layer)
+                elif motion == "gold_explosion":
+                    # 3D outward-erupting golden foil burst behind + elastic impact bounce on hero pendant!
+                    burst_layer = _render_pendant_gold_explosion_layer(t)
+                    imp = math.sin(theta) - 0.30 * math.sin(2.0 * theta)
+                    sy = 1.0 + 0.042 * imp
+                    sx = 1.0 - 0.022 * imp
+                    dy = -amplitude_px * 1.15 * imp
+                    ang = (swing_deg * 1.2) * math.sin(theta + 0.25)
+                    hero = _render_transformed_pendant(
+                        base_img,
+                        scale_x=sx,
+                        scale_y=sy,
+                        angle_deg=ang,
+                        dy=max(-float(bbox[1]), dy),
+                        pivot_x=pivot_x,
+                        pivot_y=rim_pivot_y,
+                    )
+                    frame = Image.alpha_composite(burst_layer, hero)
+                    _draw_sparkles(
+                        frame,
+                        t,
+                        rich_sparkle_anchors,
+                        palette=((255, 244, 185), (255, 208, 86)),
+                        soft_halo=True,
+                    )
+
+                # Hard guarantee: clear official forbidden center box on EVERY single frame
+                frame, _ = clear_forbidden_rect(frame, COVER_PENDANT_FORBIDDEN_RECT)
+                q_frame, _ = quantize_pil_rgba(
+                    frame,
+                    max_colors=color_budget,
+                    min_quality=45,
+                    max_quality=92,
+                    dithering=0.5,
+                )
+                fpath = tmp_path / f"{i + 1:05d}.png"
+                q_frame.save(fpath, format="PNG", optimize=True, compress_level=9)
+                frame_files.append(fpath)
+
+            with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+                for fp in frame_files:
+                    zf.write(fp, arcname=fp.name)
+
+        return out_zip.stat().st_size
+
+    used_colors = quantize_colors
+    zip_bytes = _render_and_pack(used_colors)
+    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES and used_colors > 112:
+        used_colors = 112
+        zip_bytes = _render_and_pack(used_colors)
+    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES and used_colors > 64:
+        used_colors = 64
+        zip_bytes = _render_and_pack(used_colors)
+    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES:
+        raise ValueError(
+            f"动态挂件序列帧 ZIP 大小 ({zip_bytes / 1024 / 1024:.2f} MB) 超过微信 20MB 限制，请减少帧数或颜色数。"
+        )
+
+    res = {
+        "path": str(out_zip),
+        "frames": frames,
+        "fps": SEQ_FPS,
+        "duration_sec": round(frames / SEQ_FPS, 2),
+        "motion": motion,
+        "procedural_base": is_procedural_input,
+        "quantize_colors": used_colors,
+        "zip_bytes": zip_bytes,
+        "size_mb": round(zip_bytes / 1024 / 1024, 2),
+    }
+    if static_out_path:
+        if motion == "firework_burst":
+            peak_frame = Image.alpha_composite(base_img, _render_pendant_firework_burst_layer(0.32))
+        else:
+            peak_frame = base_img.copy()
+        peak_frame, _ = clear_forbidden_rect(peak_frame, COVER_PENDANT_FORBIDDEN_RECT)
+        res["static_pendant"] = save_png_under_limit(
+            peak_frame, Path(static_out_path), max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True
+        )
+    if warning_msg:
+        res["warning"] = warning_msg
+    return res
+
+
+def pack_external_sequence_frames(
+    input_dir: Path | str,
+    out_zip_path: Path | str,
+    target_type: Literal["cover_pendant", "cover"] = "cover_pendant",
+    fix_rive_1px: bool = False,
+    quantize_colors: int = 224,
+) -> dict:
+    """Process PNG frames exported from Rive or After Effects into a compliant WeChat ZIP."""
+    in_dir = Path(input_dir)
+    pngs = sorted(
+        [p for p in in_dir.iterdir() if p.suffix.lower() == ".png"],
+        key=lambda p: (
+            int("".join(ch for ch in p.stem if ch.isdigit()) or "0"),
+            p.name,
+        ),
+    )
+    if not (SEQ_MIN_FRAMES <= len(pngs) <= SEQ_MAX_FRAMES):
+        raise ValueError(
+            f"检测到 {len(pngs)} 张 PNG，微信官方要求序列帧张数必须在 {SEQ_MIN_FRAMES}~{SEQ_MAX_FRAMES} 张之间。"
+        )
+
+    target_size = COVER_PENDANT_SIZE if target_type == "cover_pendant" else COVER_SIZE
+    max_zip_bytes = (
+        COVER_PENDANT_SEQ_MAX_ZIP_BYTES if target_type == "cover_pendant" else COVER_SEQ_MAX_ZIP_BYTES
+    )
+
+    out_zip = Path(out_zip_path)
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        for idx, src_p in enumerate(pngs):
+            im = load_rgba(src_p)
+            if fix_rive_1px and im.width > 2:
+                im = im.crop((1, 0, im.width, im.height))
+            if im.size != target_size:
+                im = im.resize(target_size, Image.Resampling.LANCZOS)
+            if target_type == "cover_pendant":
+                im, _ = clear_forbidden_rect(im, COVER_PENDANT_FORBIDDEN_RECT)
+            q_im, _ = quantize_pil_rgba(im, max_colors=quantize_colors, min_quality=50, max_quality=95, dithering=0.5)
+            q_im.save(tmp_path / f"{idx + 1:05d}.png", format="PNG", optimize=True, compress_level=9)
+
+        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+            for fp in sorted(tmp_path.glob("*.png")):
+                zf.write(fp, arcname=fp.name)
+
+    zip_bytes = out_zip.stat().st_size
+    if zip_bytes > max_zip_bytes:
+        raise ValueError(f"ZIP 体积 ({zip_bytes} bytes) 超过上限 ({max_zip_bytes} bytes)。")
+
+    return {
+        "path": str(out_zip),
+        "frames": len(pngs),
+        "target_type": target_type,
+        "fix_rive_1px": fix_rive_1px,
+        "zip_bytes": zip_bytes,
+        "size_mb": round(zip_bytes / 1024 / 1024, 2),
+    }
+
+
+def transcode_video_for_wechat(
+    input_video_path: Path | str,
+    out_mp4_path: Path | str,
+    mode: Literal["cover", "story"] = "cover",
+    duration_sec: Optional[float] = None,
+    keep_audio: bool = True,
+) -> dict:
+    """Transcode AI/AE video to strict WeChat specs (H.264, yuv420p, <=3000k / <=1600k)."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("未找到 ffmpeg，请先安装（macOS: brew install ffmpeg；Windows: winget install Gyan.FFmpeg）")
+
+    spec = COVER_VIDEO_SPEC if mode == "cover" else STORY_VIDEO_SPEC
+    tw, th = spec["recommended_size"]
+    max_dur = spec["max_duration"]
+    clip_dur = min(duration_sec, max_dur) if duration_sec else max_dur
+    if mode == "cover":
+        clip_dur = max(spec["min_duration"], clip_dur)
+
+    target_kbps = spec["target_bitrate_kbps"]
+    max_kbps = spec["max_bitrate_kbps"] - (160 if keep_audio else 50)
+
+    out_mp4 = Path(out_mp4_path)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    vf = (
+        f"scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
+        f"crop={tw}:{th},fps=24,format=yuv420p"
+    )
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        str(input_video_path),
+        "-t",
+        f"{clip_dur:.2f}",
+        "-vf",
+        vf,
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-pix_fmt",
+        "yuv420p",
+        "-color_range",
+        "tv",
+        "-b:v",
+        f"{target_kbps}k",
+        "-maxrate",
+        f"{max_kbps}k",
+        "-bufsize",
+        f"{max_kbps * 2}k",
+    ]
+    if keep_audio:
+        cmd += ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]
+    else:
+        cmd += ["-an"]
+
+    cmd += ["-movflags", "+faststart", str(out_mp4)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg 转码失败:\n{proc.stderr[-1000:]}")
+
+    return {
+        "path": str(out_mp4),
+        "mode": mode,
+        "resolution": f"{tw}x{th}",
+        "bytes": out_mp4.stat().st_size,
+        "size_kb": round(out_mp4.stat().st_size / 1024, 1),
+    }
+
+
+def _screen_blend(base_rgb: np.ndarray, fx_rgb: np.ndarray) -> np.ndarray:
+    """Screen blend float32 RGB arrays in range [0, 1] without harsh clipping."""
+    fx = np.clip(fx_rgb, 0.0, 1.0)
+    return 1.0 - (1.0 - base_rgb) * (1.0 - fx)
+
+
+def _add_soft_dot(
+    fx: np.ndarray,
+    cx: float,
+    cy: float,
+    radius: float,
+    color_rgb01: tuple[float, float, float],
+    intensity: float,
+) -> None:
+    """Stamp a smooth radial glow dot directly into float32 (H, W, 3) fx buffer."""
+    if intensity <= 0.01 or radius < 1.0:
+        return
+    h, w, _ = fx.shape
+    pad = int(math.ceil(radius * 2.1))
+    x0 = max(0, int(cx) - pad)
+    x1 = min(w, int(cx) + pad + 1)
+    y0 = max(0, int(cy) - pad)
+    y1 = min(h, int(cy) + pad + 1)
+    if x0 >= x1 or y0 >= y1:
+        return
+    xs = np.arange(x0, x1, dtype=np.float32) - np.float32(cx)
+    ys = np.arange(y0, y1, dtype=np.float32) - np.float32(cy)
+    dist2 = xs[None, :] ** 2 + ys[:, None] ** 2
+    sigma2 = np.float32((radius * 0.60) ** 2)
+    falloff = np.exp(-dist2 / (2.0 * sigma2)) * np.float32(intensity)
+    fx[y0:y1, x0:x1, 0] += falloff * np.float32(color_rgb01[0])
+    fx[y0:y1, x0:x1, 1] += falloff * np.float32(color_rgb01[1])
+    fx[y0:y1, x0:x1, 2] += falloff * np.float32(color_rgb01[2])
+
+
+def _add_star_glint(
+    fx: np.ndarray,
+    cx: float,
+    cy: float,
+    arm_len: float,
+    color_rgb01: tuple[float, float, float],
+    intensity: float,
+) -> None:
+    """Stamp a crisp 4-point star glint with soft core into float32 (H, W, 3) fx buffer."""
+    if intensity <= 0.02 or arm_len < 3.0:
+        return
+    h, w, _ = fx.shape
+    pad = int(math.ceil(arm_len * 1.15))
+    x0 = max(0, int(cx) - pad)
+    x1 = min(w, int(cx) + pad + 1)
+    y0 = max(0, int(cy) - pad)
+    y1 = min(h, int(cy) + pad + 1)
+    if x0 >= x1 or y0 >= y1:
+        return
+    xs = np.abs(np.arange(x0, x1, dtype=np.float32) - np.float32(cx))[None, :]
+    ys = np.abs(np.arange(y0, y1, dtype=np.float32) - np.float32(cy))[:, None]
+    arm_h = np.exp(-xs / np.float32(arm_len * 0.36)) * np.exp(-(ys**2) / np.float32(3.2))
+    arm_v = np.exp(-ys / np.float32(arm_len * 0.36)) * np.exp(-(xs**2) / np.float32(3.2))
+    core = np.exp(-(xs**2 + ys**2) / np.float32((arm_len * 0.20) ** 2))
+    glint = np.clip((arm_h + arm_v) * 0.85 + core * 0.7, 0.0, 1.2) * np.float32(intensity)
+    fx[y0:y1, x0:x1, 0] += glint * np.float32(color_rgb01[0])
+    fx[y0:y1, x0:x1, 1] += glint * np.float32(color_rgb01[1])
+    fx[y0:y1, x0:x1, 2] += glint * np.float32(color_rgb01[2])
+
+
+def _micro_zoom_shake_base(base_img: Image.Image, scale: float, dx: int, dy: int) -> np.ndarray:
+    """Subtle camera impact zoom/shake returning float32 [0,1] RGB array at (tw, th)."""
+    tw, th = base_img.size
+    if abs(scale - 1.0) < 1e-4 and dx == 0 and dy == 0:
+        return np.asarray(base_img, dtype=np.float32) / 255.0
+    nw = max(tw, int(round(tw * scale)))
+    nh = max(th, int(round(th * scale)))
+    scaled = base_img.resize((nw, nh), Image.Resampling.BILINEAR)
+    x0 = max(0, min(nw - tw, (nw - tw) // 2 + dx))
+    y0 = max(0, min(nh - th, (nh - th) // 2 + dy))
+    cropped = scaled.crop((x0, y0, x0 + tw, y0 + th))
+    return np.asarray(cropped, dtype=np.float32) / 255.0
+
+
+def render_quick_loop_video_from_static(
+    cover_image_path: Path | str,
+    out_mp4_path: Path | str,
+    duration_sec: float = 2.5,
+    fps: int = 24,
+    preset: QuickVideoPreset = "gold_bokeh",
+) -> dict:
+    """
+    Render a compliant 1~3s seamless-loop MP4 cover from a static cover image.
+    Presets:
+      - gold_bokeh / gold_sweep / firework_glow / breathing_rim (classic smooth loops)
+      - burst_gold: 3D perspective rushing golden foil & coin explosion + volumetric god rays + shockwave
+      - firework_blast: full-screen continuous silky multi-ring fireworks + ambient relighting (rock-steady base)
+      - angel_radiance: high-saturation divine golden god rays + anamorphic flare + swirling sacred golden dust
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("未找到 ffmpeg，请先安装后再生成视频。")
+    if preset not in QUICK_VIDEO_PRESET_CHOICES:
+        raise ValueError(f"未知动态预设: {preset}，可选: {', '.join(QUICK_VIDEO_PRESET_CHOICES)}")
+    if not (1.0 <= duration_sec <= 3.0):
+        raise ValueError(f"微信动态封面时长需在 1.0~3.0 秒之间（当前: {duration_sec}s）。")
+    if not (12 <= fps <= 30):
+        raise ValueError(f"微信动态封面帧率需在 12~30fps 之间（当前: {fps}fps）。")
+
+    tw, th = COVER_VIDEO_SPEC["recommended_size"]
+    base_rgb = load_rgba(cover_image_path).resize((tw, th), Image.Resampling.LANCZOS).convert("RGB")
+    base_f = np.asarray(base_rgb, dtype=np.float32) / 255.0
+    luma = 0.299 * base_f[:, :, 0] + 0.587 * base_f[:, :, 1] + 0.114 * base_f[:, :, 2]
+
+    nx = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :]
+    ny = np.linspace(0.0, 1.0, th, dtype=np.float32)[:, None]
+
+    total_frames = int(round(duration_sec * fps))
+    rng = np.random.default_rng(42)
+
+    n_particles = 34 if preset != "gold_bokeh" else 28
+    px = rng.uniform(55.0, tw - 55.0, size=n_particles)
+    py_start = rng.uniform(0.0, float(th), size=n_particles)
+    pr = rng.uniform(5.0, 18.0, size=n_particles)
+    p_phase = rng.random(size=n_particles)
+    p_speed = rng.choice([1.0, 2.0], size=n_particles, p=[0.7, 0.3])
+
+    diag_coord = nx * np.float32(0.84) + ny * np.float32(0.54)
+    shimmer_gain = np.clip((luma - 0.12) * 1.45, 0.22, 1.0).astype(np.float32)
+
+    edge_dist = np.minimum(np.minimum(nx, 1.0 - nx), np.minimum(ny, 1.0 - ny))
+    rim_band = np.exp(-((edge_dist / np.float32(0.068)) ** 2))
+    outer_hot = np.exp(-((edge_dist / np.float32(0.022)) ** 2))
+    ang_grid = np.arctan2(ny - np.float32(0.5), nx - np.float32(0.5))
+
+    # Polar grid centered at golden hero center (0.5, 0.56) for god rays & shockwaves
+    dx_c = nx - np.float32(0.5)
+    dy_c = (ny - np.float32(0.56)) * np.float32(th / float(tw))
+    r_c = np.sqrt(dx_c**2 + dy_c**2) + np.float32(1e-5)
+    ang_c = np.arctan2(dy_c, dx_c)
+
+    # 3D perspective camera-rushing gold foil / coin burst particles (140 particles!)
+    rng3d = np.random.default_rng(202799)
+    n_3d = 140
+    p3_ang = rng3d.uniform(0.0, 2.0 * math.pi, n_3d)
+    p3_rad = rng3d.uniform(0.14, 0.92, n_3d)
+    p3_phase = rng3d.random(n_3d)
+    p3_size = rng3d.uniform(7.0, 19.0, n_3d)
+    p3_spin = rng3d.uniform(-4.5, 4.5, n_3d)
+    p3_flip = rng3d.uniform(4.0, 10.0, n_3d)
+
+    # Full-screen continuous silk firework_blast clusters (11 overlapping double-ring bursts filling the ENTIRE sky!)
+    fw_spec = (
+        [
+            {"cx": tw * 0.20, "cy": th * 0.27, "t0": 0.00, "r": 210.0, "ca": (1.00, 0.86, 0.42), "cb": (1.00, 0.56, 0.24), "n": 26},
+            {"cx": tw * 0.81, "cy": th * 0.24, "t0": 0.34, "r": 225.0, "ca": (0.48, 0.92, 1.00), "cb": (0.88, 0.58, 1.00), "n": 28},
+            {"cx": tw * 0.78, "cy": th * 0.62, "t0": 0.67, "r": 185.0, "ca": (1.00, 0.90, 0.52), "cb": (1.00, 0.48, 0.74), "n": 24},
+        ]
+        if preset == "firework_glow"
+        else [
+            {"cx": tw * 0.14, "cy": th * 0.14, "t0": 0.00, "r": 295.0, "ca": (1.00, 0.88, 0.34), "cb": (1.00, 0.50, 0.18), "pistil": (0.36, 0.94, 1.00), "n": 50, "launch_dur": 0.11, "launch_h": 170.0},
+            {"cx": tw * 0.86, "cy": th * 0.15, "t0": 0.09, "r": 305.0, "ca": (0.30, 0.94, 1.00), "cb": (0.96, 0.36, 1.00), "pistil": (1.00, 0.88, 0.42), "n": 52, "launch_dur": 0.11, "launch_h": 175.0},
+            {"cx": tw * 0.50, "cy": th * 0.12, "t0": 0.18, "r": 280.0, "ca": (1.00, 0.92, 0.44), "cb": (0.98, 0.42, 0.82), "pistil": (0.42, 0.94, 1.00), "n": 48},
+            {"cx": tw * 0.13, "cy": th * 0.37, "t0": 0.27, "r": 290.0, "ca": (0.36, 0.94, 1.00), "cb": (1.00, 0.86, 0.36), "pistil": (0.98, 0.42, 1.00), "n": 48, "launch_dur": 0.10, "launch_h": 160.0},
+            {"cx": tw * 0.87, "cy": th * 0.36, "t0": 0.36, "r": 300.0, "ca": (0.96, 0.40, 1.00), "cb": (1.00, 0.86, 0.34), "pistil": (0.34, 0.94, 1.00), "n": 50, "launch_dur": 0.10, "launch_h": 160.0},
+            {"cx": tw * 0.34, "cy": th * 0.24, "t0": 0.45, "r": 265.0, "ca": (1.00, 0.90, 0.44), "cb": (0.38, 0.92, 1.00), "n": 44},
+            {"cx": tw * 0.67, "cy": th * 0.25, "t0": 0.54, "r": 265.0, "ca": (1.00, 0.48, 0.78), "cb": (1.00, 0.88, 0.38), "n": 44},
+            {"cx": tw * 0.16, "cy": th * 0.63, "t0": 0.63, "r": 265.0, "ca": (1.00, 0.88, 0.38), "cb": (1.00, 0.48, 0.22), "pistil": (0.40, 0.94, 1.00), "n": 44},
+            {"cx": tw * 0.84, "cy": th * 0.62, "t0": 0.72, "r": 270.0, "ca": (0.34, 0.94, 1.00), "cb": (0.94, 0.42, 1.00), "pistil": (1.00, 0.90, 0.44), "n": 44},
+            {"cx": tw * 0.24, "cy": th * 0.81, "t0": 0.81, "r": 235.0, "ca": (0.98, 0.44, 0.96), "cb": (1.00, 0.90, 0.46), "n": 38},
+            {"cx": tw * 0.76, "cy": th * 0.80, "t0": 0.90, "r": 235.0, "ca": (1.00, 0.88, 0.40), "cb": (0.38, 0.94, 1.00), "n": 38},
+        ]
+    )
+
+    glint_pts = [
+        (tw * 0.22, th * 0.36, 28.0, 0.12),
+        (tw * 0.78, th * 0.40, 32.0, 0.37),
+        (tw * 0.32, th * 0.54, 24.0, 0.58),
+        (tw * 0.71, th * 0.58, 26.0, 0.81),
+        (tw * 0.50, th * 0.32, 30.0, 0.24),
+        (tw * 0.18, th * 0.68, 22.0, 0.66),
+    ]
+
+    out_mp4 = Path(out_mp4_path)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        for i in range(total_frames):
+            t = i / float(total_frames)
+            theta = 2.0 * math.pi * t
+            frame_base = base_f
+            fx = np.zeros_like(base_f)
+            foil_overlay: Optional[Image.Image] = None
+
+            if preset == "gold_bokeh":
+                for k in range(n_particles):
+                    local_t = (t + float(p_phase[k])) % 1.0
+                    y = (py_start[k] - local_t * 240.0) % th
+                    x = px[k] + 16.0 * math.sin(2.0 * math.pi * local_t)
+                    alpha = 0.68 * math.sin(math.pi * local_t)
+                    _add_soft_dot(fx, x, y, float(pr[k]), (1.0, 0.91, 0.62), alpha)
+
+            elif preset == "gold_sweep":
+                pos = -0.35 + t * 2.08
+                beam_core = np.exp(-(((diag_coord - np.float32(pos)) / np.float32(0.085)) ** 2))
+                beam_wide = np.exp(-(((diag_coord - np.float32(pos - 0.04)) / np.float32(0.22)) ** 2))
+                pos2 = -0.35 + ((t + 0.5) % 1.0) * 2.08
+                beam2 = np.exp(-(((diag_coord - np.float32(pos2)) / np.float32(0.14)) ** 2)) * np.float32(0.32)
+
+                sweep_field = (beam_core * np.float32(0.55) + beam_wide * np.float32(0.24) + beam2) * shimmer_gain
+                fx[:, :, 0] += sweep_field * np.float32(1.00)
+                fx[:, :, 1] += sweep_field * np.float32(0.84)
+                fx[:, :, 2] += sweep_field * np.float32(0.42)
+
+                for k in range(n_particles):
+                    local_t = (t * float(p_speed[k]) + float(p_phase[k])) % 1.0
+                    y = (py_start[k] - local_t * 260.0) % th
+                    x = px[k] + 18.0 * math.sin(2.0 * math.pi * local_t)
+                    alpha = 0.72 * (math.sin(math.pi * local_t) ** 1.2)
+                    col = (1.0, 0.90, 0.54) if k % 3 != 0 else (1.0, 0.97, 0.82)
+                    _add_soft_dot(fx, x, y, float(pr[k]) * 0.9, col, alpha)
+                for gx_p, gy_p, glen, gphase in glint_pts:
+                    gt = (t + gphase) % 1.0
+                    g_strength = max(0.0, math.sin(math.pi * gt)) ** 2.4
+                    _add_star_glint(fx, gx_p, gy_p, glen * (0.6 + 0.5 * g_strength), (1.0, 0.94, 0.70), g_strength * 0.95)
+
+            elif preset == "firework_glow":
+                amb = np.float32(0.06 + 0.04 * math.sin(theta))
+                corner_glow = np.exp(-((nx - np.float32(0.2)) ** 2 + (ny - np.float32(0.27)) ** 2) / np.float32(0.12))
+                corner_glow2 = np.exp(-((nx - np.float32(0.8)) ** 2 + (ny - np.float32(0.24)) ** 2) / np.float32(0.12))
+                fx[:, :, 0] += corner_glow * amb * np.float32(1.0) + corner_glow2 * amb * np.float32(0.45)
+                fx[:, :, 1] += corner_glow * amb * np.float32(0.75) + corner_glow2 * amb * np.float32(0.85)
+                fx[:, :, 2] += corner_glow * amb * np.float32(0.35) + corner_glow2 * amb * np.float32(1.0)
+                fx += _render_silk_fireworks_hdr(tw, th, fw_spec, t, gravity_scale=0.55, line_scale=0.78, seed=2027) * np.float32(0.72)
+
+            elif preset == "breathing_rim":
+                sweep1 = np.float32(0.5) + np.float32(0.5) * np.cos(ang_grid - np.float32(theta))
+                sweep2 = np.float32(0.5) + np.float32(0.5) * np.cos(ang_grid - np.float32(theta + math.pi))
+                breath = np.float32(0.70 + 0.30 * math.sin(theta))
+                rim_a = (rim_band * np.float32(0.42) + outer_hot * np.float32(0.52)) * (sweep1**1.8) * breath
+                rim_b = (rim_band * np.float32(0.36) + outer_hot * np.float32(0.44)) * (sweep2**1.8) * breath
+
+                fx[:, :, 0] += rim_a * np.float32(1.00) + rim_b * np.float32(0.40)
+                fx[:, :, 1] += rim_a * np.float32(0.80) + rim_b * np.float32(0.88)
+                fx[:, :, 2] += rim_a * np.float32(0.36) + rim_b * np.float32(1.00)
+
+                for k in range(24):
+                    local_t = (t + float(p_phase[k])) % 1.0
+                    y = (py_start[k] - local_t * 210.0) % th
+                    x = px[k] + 12.0 * math.sin(2.0 * math.pi * local_t)
+                    alpha = 0.55 * math.sin(math.pi * local_t)
+                    col = (1.0, 0.90, 0.58) if k % 3 != 0 else (0.62, 0.92, 1.0)
+                    _add_soft_dot(fx, x, y, float(pr[k]) * 0.72, col, alpha)
+
+            elif preset == "burst_gold":
+                # Locked rock-steady base image (ZERO trembling/zoom!), pure 3D rushing gold explosion + volumetric rays!
+                frame_base = base_f
+
+                # 1. Rotating volumetric golden god rays radiating from hero center
+                rays = np.power(
+                    np.clip(0.5 + 0.5 * np.cos(ang_c * np.float32(14.0) - np.float32(theta)), 0.0, 1.0),
+                    np.float32(3.2),
+                )
+                ray_mask = np.exp(-((r_c / np.float32(0.88)) ** 2)) * np.clip(r_c * np.float32(3.0), 0.0, 1.0)
+                ray_str = rays * ray_mask * np.float32(0.24 + 0.12 * math.sin(theta))
+                fx[:, :, 0] += ray_str * np.float32(1.00)
+                fx[:, :, 1] += ray_str * np.float32(0.78)
+                fx[:, :, 2] += ray_str * np.float32(0.28)
+
+                # 2. Expanding golden energy shockwave ring twice per loop
+                for w_off in (0.0, 0.5):
+                    wt = (t + w_off) % 1.0
+                    ring_r = np.float32(0.06 + wt * 0.88)
+                    ring_band = np.exp(-(((r_c - ring_r) / np.float32(0.032)) ** 2)) * np.float32((1.0 - wt) * 0.48)
+                    fx[:, :, 0] += ring_band * np.float32(1.00)
+                    fx[:, :, 1] += ring_band * np.float32(0.84)
+                    fx[:, :, 2] += ring_band * np.float32(0.36)
+
+                # 3. 140 3D perspective rushing golden foil shards + glowing bokeh flying toward camera!
+                foil_overlay = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+                f_draw = ImageDraw.Draw(foil_overlay)
+                foil_cols = [(255, 224, 96), (255, 192, 42), (255, 248, 198), (255, 162, 34)]
+                for k in range(n_3d):
+                    lt = (t + float(p3_phase[k])) % 1.0
+                    z = 1.05 - 0.91 * (lt**1.35)
+                    proj = 0.58 / max(0.12, z)
+                    sx = tw * 0.5 + math.cos(float(p3_ang[k])) * float(p3_rad[k]) * tw * 0.34 * proj
+                    sy = th * 0.54 + math.sin(float(p3_ang[k])) * float(p3_rad[k]) * th * 0.28 * proj + 35.0 * (lt**2)
+                    if sx < -40 or sx > tw + 40 or sy < -40 or sy > th + 40:
+                        continue
+                    fade = min(1.0, lt * 4.5) * min(1.0, (1.0 - lt) * 4.5)
+                    sz = float(p3_size[k]) * (0.45 + 0.95 * (1.0 / max(0.22, z)))
+                    if k % 3 == 0:
+                        _add_soft_dot(fx, sx, sy, sz * 0.72, (1.0, 0.88, 0.45), fade * 0.82)
+                    else:
+                        ang = float(p3_ang[k]) + lt * float(p3_spin[k]) * math.pi
+                        fc = math.cos(lt * float(p3_flip[k]) * math.pi)
+                        col = (255, 254, 232) if abs(fc) > 0.86 else foil_cols[k % len(foil_cols)]
+                        alp = int(min(255, 245 * fade))
+                        _draw_rotated_foil(f_draw, sx, sy, sz, sz * 0.52, ang, fc, (col[0], col[1], col[2], alp))
+
+            elif preset == "firework_blast":
+                # Rock-steady locked camera (ZERO shake, ZERO scale bounce!) + FULL-SCREEN 11-cluster continuous silk fireworks!
+                frame_base = base_f
+                relight_rgb = np.zeros_like(base_f)
+
+                for b in fw_spec:
+                    dur = float(b.get("dur", 0.88))
+                    lt = (t - float(b["t0"])) % 1.0
+                    if lt > dur:
+                        continue
+                    prog = lt / dur
+                    # Smooth subject highlight relighting (preserves deep velvet night-sky contrast, zero camera shake!)
+                    if prog < 0.30:
+                        flash = (1.0 - prog / 0.30) ** 1.55
+                        bx_n, by_n = float(b["cx"]) / tw, float(b["cy"]) / th
+                        light_fall = np.exp(-((nx - np.float32(bx_n)) ** 2 + (ny - np.float32(by_n)) ** 2) / np.float32(0.22))
+                        lit = light_fall * np.float32(flash * 0.28) * np.power(shimmer_gain, np.float32(1.8))
+                        relight_rgb[:, :, 0] += lit * np.float32(b["ca"][0])
+                        relight_rgb[:, :, 1] += lit * np.float32(b["ca"][1])
+                        relight_rgb[:, :, 2] += lit * np.float32(b["ca"][2])
+
+                fx += _render_silk_fireworks_hdr(tw, th, fw_spec, t, gravity_scale=0.95, line_scale=0.86, seed=2027)
+
+                # Soft falling embers & shimmering stardust across the whole night sky
+                for k in range(38):
+                    local_t = (t + float(p3_phase[k])) % 1.0
+                    ex = (float(p3_ang[k]) / (2.0 * math.pi)) * tw
+                    ey = (float(p3_rad[k]) * th + local_t * 210.0) % th
+                    efade = math.sin(math.pi * local_t) ** 0.8
+                    ecol = (1.0, 0.88, 0.42) if k % 3 == 0 else ((0.36, 0.94, 1.0) if k % 3 == 1 else (0.96, 0.44, 1.0))
+                    _add_soft_dot(fx, ex, ey, 3.6, ecol, efade * 0.62)
+
+                fx += relight_rgb
+
+            elif preset == "angel_radiance":
+                # Rock-steady locked camera (ZERO scale pulse!) + high-saturation divine rotating god rays & sacred dust
+                frame_base = base_f
+
+                # 1. Dual counter-rotating volumetric golden god rays
+                r1 = np.power(np.clip(0.5 + 0.5 * np.cos(ang_c * np.float32(16.0) - np.float32(theta)), 0.0, 1.0), np.float32(3.4))
+                r2 = np.power(np.clip(0.5 + 0.5 * np.cos(ang_c * np.float32(10.0) + np.float32(theta)), 0.0, 1.0), np.float32(2.6))
+                rad_env = np.exp(-((r_c / np.float32(0.92)) ** 2))
+                god_rays = (r1 * np.float32(0.34) + r2 * np.float32(0.20)) * rad_env * np.float32(0.82 + 0.24 * math.sin(theta))
+                fx[:, :, 0] += god_rays * np.float32(1.00)
+                fx[:, :, 1] += god_rays * np.float32(0.76)
+                fx[:, :, 2] += god_rays * np.float32(0.22)
+
+                # 2. High-saturation warm gold specular bloom on bright golden areas of cover
+                gold_pulse = np.float32(0.18 + 0.16 * (0.5 + 0.5 * math.sin(theta))) * np.power(shimmer_gain, np.float32(1.6))
+                fx[:, :, 0] += gold_pulse * np.float32(1.00)
+                fx[:, :, 1] += gold_pulse * np.float32(0.78)
+                fx[:, :, 2] += gold_pulse * np.float32(0.24)
+
+                # 3. Sweeping cinematic anamorphic golden lens flare across upper-mid hero zone
+                flare_strength = max(0.0, math.sin(theta)) ** 2.2
+                if flare_strength > 0.02:
+                    fy_band = np.exp(-(((ny - np.float32(0.46)) / np.float32(0.018)) ** 2))
+                    fx_band = np.exp(-(((nx - np.float32(0.50)) / np.float32(0.46)) ** 2))
+                    flare = fy_band * fx_band * np.float32(flare_strength * 0.72)
+                    fx[:, :, 0] += flare * np.float32(1.00)
+                    fx[:, :, 1] += flare * np.float32(0.90)
+                    fx[:, :, 2] += flare * np.float32(0.56)
+
+                # 4. 96 swirling sacred golden dust & rushing divine sparks + crisp star glints
+                for k in range(96):
+                    lt = (t + float(p3_phase[k])) % 1.0
+                    z = 1.0 - 0.80 * (lt**1.2)
+                    proj = 0.54 / max(0.18, z)
+                    swirl = float(p3_ang[k]) + lt * 0.85
+                    sx = tw * 0.5 + math.cos(swirl) * float(p3_rad[k]) * tw * 0.36 * proj
+                    sy = th * 0.62 + math.sin(swirl) * float(p3_rad[k]) * th * 0.28 * proj - lt * 240.0
+                    if sx < -30 or sx > tw + 30 or sy < -30 or sy > th + 30:
+                        continue
+                    fade = math.sin(math.pi * lt) ** 0.75
+                    rad = float(p3_size[k]) * (0.45 + 0.55 / max(0.25, z))
+                    col = (1.0, 0.88, 0.40) if k % 3 != 0 else (1.0, 0.98, 0.84)
+                    _add_soft_dot(fx, sx, sy, rad * 0.68, col, fade * 0.86)
+
+                for gx_p, gy_p, glen, gphase in glint_pts:
+                    gt = (t + gphase) % 1.0
+                    gs = max(0.0, math.sin(math.pi * gt)) ** 2.0
+                    _add_star_glint(fx, gx_p, gy_p, glen * (0.8 + 0.7 * gs), (1.0, 0.94, 0.62), gs * 1.05)
+
+            blended = _screen_blend(frame_base, fx)
+            out_u8 = np.clip(blended * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            frame_pil = Image.fromarray(out_u8, mode="RGB")
+            if foil_overlay is not None:
+                frame_pil = Image.alpha_composite(frame_pil.convert("RGBA"), foil_overlay).convert("RGB")
+            frame_pil.save(tmp_path / f"{i + 1:05d}.jpg", format="JPEG", quality=94)
+
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            str(fps),
+            "-i",
+            str(tmp_path / "%05d.jpg"),
+            "-vf",
+            "scale=in_range=jpeg:out_range=tv,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-b:v",
+            "2150k",
+            "-maxrate",
+            "2500k",
+            "-bufsize",
+            "3600k",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
+
+    return {
+        "path": str(out_mp4),
+        "preset": preset,
+        "frames": total_frames,
+        "fps": fps,
+        "duration_sec": duration_sec,
+        "bytes": out_mp4.stat().st_size,
+        "size_kb": round(out_mp4.stat().st_size / 1024, 1),
+    }

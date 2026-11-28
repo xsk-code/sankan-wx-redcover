@@ -1,0 +1,426 @@
+"""
+Strict Pre-Upload Validator (replicating cover.weixin.qq.com frontend + backend rules),
+Markdown Audit Report Renderer, and Clean Submission Kit Packager (`package`).
+"""
+
+from __future__ import annotations
+
+from io import BytesIO
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from typing import Literal, Optional
+import zipfile
+
+import numpy as np
+from PIL import Image, ImageCms
+
+from .image_ops import check_pendant_clipping_defect, check_pendant_corner_coverage
+from .specs import (
+    BRAND_NAME_MAX_CHARS,
+    BUBBLE_PENDANT_FORBIDDEN_RECT,
+    BUBBLE_PENDANT_MAX_BYTES,
+    BUBBLE_PENDANT_SIZE,
+    COVER_MAX_BYTES,
+    COVER_PENDANT_FORBIDDEN_RECT,
+    COVER_PENDANT_MAX_BYTES,
+    COVER_PENDANT_SEQ_MAX_ZIP_BYTES,
+    COVER_PENDANT_SIZE,
+    COVER_SEQ_MAX_ZIP_BYTES,
+    COVER_SIZE,
+    COVER_VIDEO_SPEC,
+    LOGO_MAX_BYTES,
+    LOGO_MAX_SIZE,
+    SEQ_MAX_FRAMES,
+    SEQ_MIN_FRAMES,
+    STORY_IMAGE_MAX_BYTES,
+    STORY_IMAGE_SIZE,
+    STORY_VIDEO_SPEC,
+    Rect,
+)
+
+AssetType = Literal[
+    "cover",
+    "cover_video",
+    "cover_seq",
+    "cover_pendant",
+    "cover_pendant_seq",
+    "bubble_pendant",
+    "story_image",
+    "story_video",
+    "logo",
+]
+
+
+def _count_forbidden_violations(img: Image.Image, rect: Rect) -> int:
+    arr = np.array(img.convert("RGBA"), dtype=np.uint8)
+    alpha_sub = arr[rect.y : rect.bottom, rect.x : rect.right, 3]
+    return int(np.count_nonzero(alpha_sub > 1))
+
+
+def _check_srgb(im: Image.Image) -> tuple[bool, str]:
+    icc_raw = im.info.get("icc_profile")
+    if not icc_raw:
+        return (im.mode in ("RGB", "RGBA", "P")), f"{im.mode}（无内嵌ICC，按sRGB兼容）"
+    try:
+        profile = ImageCms.ImageCmsProfile(BytesIO(icc_raw))
+        desc = (ImageCms.getProfileDescription(profile) or "").strip()
+        if "srgb" in desc.lower() or "iec61966" in desc.lower():
+            return True, f"sRGB ({desc})"
+        return False, f"非 sRGB 配置 ({desc or 'Unknown'})"
+    except Exception:
+        return False, "无法解析 ICC 配置"
+
+
+def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
+    """Validate a single upload file against 100% of official WeChat platform constraints."""
+    p = Path(file_path)
+    errors: list[str] = []
+    warnings: list[str] = []
+    meta: dict = {"file": str(p), "asset_type": asset_type}
+
+    if not p.is_file():
+        return {"passed": False, "errors": [f"文件不存在: {p}"], "warnings": [], "meta": meta}
+
+    fsize = p.stat().st_size
+    meta["bytes"] = fsize
+    meta["size_kb"] = round(fsize / 1024, 2)
+
+    if asset_type == "cover":
+        if p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            errors.append(f"封面图格式必须为 PNG/JPG/JPEG，当前: {p.suffix}")
+        if fsize > COVER_MAX_BYTES:
+            errors.append(f"封面图大小 ({meta['size_kb']} KB) 超过 500 KB 上限")
+        with Image.open(p) as im:
+            meta["dimensions"] = f"{im.width}x{im.height}"
+            ok_srgb, srgb_desc = _check_srgb(im)
+            meta["color_space"] = srgb_desc
+            if not ok_srgb:
+                errors.append(f"色彩空间异常：{srgb_desc}，请重新导出为 sRGB")
+            if im.size != COVER_SIZE:
+                errors.append(f"封面图尺寸应为 957x1278，当前: {im.width}x{im.height}")
+
+    elif asset_type in ("cover_pendant", "bubble_pendant"):
+        expected_size = COVER_PENDANT_SIZE if asset_type == "cover_pendant" else BUBBLE_PENDANT_SIZE
+        max_b = COVER_PENDANT_MAX_BYTES if asset_type == "cover_pendant" else BUBBLE_PENDANT_MAX_BYTES
+        forb = COVER_PENDANT_FORBIDDEN_RECT if asset_type == "cover_pendant" else BUBBLE_PENDANT_FORBIDDEN_RECT
+
+        if p.suffix.lower() != ".png":
+            errors.append(f"挂件必须为透明 PNG 格式，当前: {p.suffix}")
+        if fsize > max_b:
+            errors.append(f"挂件大小 ({meta['size_kb']} KB) 超过 300 KB 上限")
+        with Image.open(p) as im:
+            meta["dimensions"] = f"{im.width}x{im.height}"
+            if im.size != expected_size:
+                errors.append(f"挂件尺寸必须严格为 {expected_size[0]}x{expected_size[1]}，当前: {im.width}x{im.height}")
+            else:
+                bad_px = _count_forbidden_violations(im, forb)
+                meta["forbidden_violation_pixels"] = bad_px
+                if bad_px > 0:
+                    errors.append(
+                        f"挂件不可编辑禁区 {forb.box} 内检测到 {bad_px} 个非透明像素 (Alpha > 1)，上传后台将直接报错！"
+                    )
+                full_alpha = np.array(im.convert("RGBA"))[:, :, 3]
+                if int(np.count_nonzero(full_alpha > 10)) == 0:
+                    warnings.append("挂件整张图完全透明，没有任何可见装饰元素。")
+                else:
+                    ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
+                    clip_chk = check_pendant_clipping_defect(im, pendant_type=ptype_short)
+                    meta["edge_cliff_pct"] = clip_chk["edge_cliff_pct"]
+                    if clip_chk["error"]:
+                        errors.append(clip_chk["error"])
+                    elif clip_chk["warning"]:
+                        warnings.append(clip_chk["warning"])
+                    if asset_type == "cover_pendant":
+                        cc = check_pendant_corner_coverage(im)
+                        meta["corner_coverage_pct"] = [cc["left_corner_pct"], cc["right_corner_pct"]]
+                        if cc["bare_corner_warning"]:
+                            warnings.append(cc["bare_corner_warning"])
+
+    elif asset_type in ("cover_seq", "cover_pendant_seq"):
+        expected_size = COVER_PENDANT_SIZE if asset_type == "cover_pendant_seq" else COVER_SIZE
+        max_zip = COVER_PENDANT_SEQ_MAX_ZIP_BYTES if asset_type == "cover_pendant_seq" else COVER_SEQ_MAX_ZIP_BYTES
+        if p.suffix.lower() != ".zip":
+            errors.append("动态序列帧必须打包为 .zip 格式")
+        if fsize > max_zip:
+            errors.append(f"序列帧 ZIP 大小 ({fsize / 1024 / 1024:.2f} MB) 超过上限 ({max_zip // 1024 // 1024} MB)")
+        if zipfile.is_zipfile(p):
+            with zipfile.ZipFile(p, "r") as zf:
+                names = sorted([n for n in zf.namelist() if not n.startswith("__MACOSX") and not n.endswith("/")])
+                meta["frame_count"] = len(names)
+                if not (SEQ_MIN_FRAMES <= len(names) <= SEQ_MAX_FRAMES):
+                    errors.append(f"序列帧张数必须在 {SEQ_MIN_FRAMES}~{SEQ_MAX_FRAMES} 张之间，当前: {len(names)}")
+                expected_names = [f"{i + 1:05d}.png" for i in range(len(names))]
+                if [Path(n).name for n in names] != expected_names:
+                    errors.append(
+                        f"序列帧命名必须为 00001.png~{len(names):05d}.png（当前首尾: {names[:2]} .. {names[-2:]}）"
+                    )
+                if any("/" in n for n in names):
+                    warnings.append("建议将 PNG 直接打包在 ZIP 根目录，避免嵌套子文件夹。")
+                total_bad_frames = 0
+                for n in names:
+                    with zf.open(n) as fp:
+                        with Image.open(fp) as fim:
+                            if fim.size != expected_size:
+                                errors.append(f"帧 {n} 尺寸异常: {fim.size} != {expected_size}")
+                                break
+                            if asset_type == "cover_pendant_seq":
+                                if _count_forbidden_violations(fim, COVER_PENDANT_FORBIDDEN_RECT) > 0:
+                                    total_bad_frames += 1
+                if total_bad_frames > 0:
+                    errors.append(f"动态挂件共有 {total_bad_frames} 帧侵入了中央不可编辑禁区！")
+        else:
+            errors.append("无效的 ZIP 压缩文件")
+
+    elif asset_type in ("cover_video", "story_video"):
+        spec = COVER_VIDEO_SPEC if asset_type == "cover_video" else STORY_VIDEO_SPEC
+        if p.suffix.lower() != ".mp4":
+            errors.append("动态视频必须为 .mp4 格式")
+        if fsize > spec["max_bytes"]:
+            errors.append(f"视频文件超过 {spec['max_bytes'] // 1024 // 1024} MB 上限")
+
+        ffprobe_bin = shutil.which("ffprobe")
+        if ffprobe_bin:
+            proc = subprocess.run(
+                [
+                    ffprobe_bin,
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name,pix_fmt,width,height,r_frame_rate,bit_rate:format=duration,bit_rate",
+                    "-of",
+                    "json",
+                    str(p),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode == 0:
+                info = json.loads(proc.stdout)
+                streams = info.get("streams", [])
+                fmt = info.get("format", {})
+                if not streams:
+                    errors.append("MP4 中未检测到视频流")
+                else:
+                    st = streams[0]
+                    codec = st.get("codec_name", "")
+                    pix_fmt = st.get("pix_fmt", "")
+                    w, h = int(st.get("width", 0)), int(st.get("height", 0))
+                    dur = float(fmt.get("duration") or 0.0)
+                    br_bps = int(fmt.get("bit_rate") or st.get("bit_rate") or 0)
+                    br_kbps = round(br_bps / 1000.0, 1)
+                    fps_str = st.get("r_frame_rate", "0/1")
+                    num, den = (fps_str.split("/") + ["1"])[:2]
+                    fps = round(float(num) / max(1.0, float(den)), 2)
+
+                    meta.update(
+                        {
+                            "codec": codec,
+                            "pix_fmt": pix_fmt,
+                            "dimensions": f"{w}x{h}",
+                            "duration_sec": round(dur, 2),
+                            "bitrate_kbps": br_kbps,
+                            "fps": fps,
+                        }
+                    )
+                    if codec != "h264":
+                        errors.append(f"视频编码必须为 H.264 (h264)，当前: {codec}")
+                    if pix_fmt != "yuv420p":
+                        errors.append(f"YUV 像素格式必须为 yuv420p，当前: {pix_fmt}")
+                    if br_kbps > spec["max_bitrate_kbps"]:
+                        errors.append(f"视频总码率 ({br_kbps} kbps) 超过官方上限 ({spec['max_bitrate_kbps']} kbps)")
+                    if asset_type == "cover_video":
+                        if not (0.95 <= dur <= 3.08):
+                            errors.append(f"动态封面时长应在 1~3 秒之间，当前: {dur:.2f}s")
+                        if fps > 30.1:
+                            errors.append(f"动态封面帧率需 ≤30fps，当前: {fps}fps")
+                        if w >= 2160 or h >= 3840:
+                            errors.append(f"动态封面分辨率需低于 4K (2160x3840)，当前: {w}x{h}")
+                    else:
+                        if dur > 15.1:
+                            errors.append(f"封面故事视频时长需 ≤15 秒，当前: {dur:.2f}s")
+                        if w < 720:
+                            errors.append(f"封面故事视频宽度需 ≥720px，当前: {w}px")
+        else:
+            warnings.append("未找到 ffprobe，跳过视频编码与码率深度检查。")
+
+    elif asset_type == "story_image":
+        if fsize > STORY_IMAGE_MAX_BYTES:
+            errors.append(f"封面故事图片大小 ({meta['size_kb']} KB) 超过 300 KB 上限")
+        with Image.open(p) as im:
+            meta["dimensions"] = f"{im.width}x{im.height}"
+            if im.size != STORY_IMAGE_SIZE:
+                errors.append(f"封面故事图片尺寸应为 750x1250，当前: {im.width}x{im.height}")
+
+    elif asset_type == "logo":
+        if fsize > LOGO_MAX_BYTES:
+            errors.append(f"品牌 Logo 超过 100 KB 上限 ({meta['size_kb']} KB)")
+        with Image.open(p) as im:
+            meta["dimensions"] = f"{im.width}x{im.height}"
+            if im.width > LOGO_MAX_SIZE[0] or im.height > LOGO_MAX_SIZE[1]:
+                errors.append(f"品牌 Logo 尺寸需 ≤200x200，当前: {im.width}x{im.height}")
+
+    return {"passed": len(errors) == 0, "errors": errors, "warnings": warnings, "meta": meta}
+
+
+def validate_directory(bundle_dir: Path | str, short_name: Optional[str] = None) -> dict:
+    """Auto-detect and validate all standard red packet cover files inside a directory."""
+    bdir = Path(bundle_dir)
+    results = []
+    mapping: list[tuple[str, AssetType]] = [
+        ("*cover.jpg", "cover"),
+        ("*cover.jpeg", "cover"),
+        ("*cover.png", "cover"),
+        ("*主封面*.jpg", "cover"),
+        ("*主封面*.png", "cover"),
+        ("*cover_video*.mp4", "cover_video"),
+        ("*封面视频*.mp4", "cover_video"),
+        ("*cover_seq*.zip", "cover_seq"),
+        ("*cover_pendant.png", "cover_pendant"),
+        ("*封面挂件*.png", "cover_pendant"),
+        ("*pendant_seq*.zip", "cover_pendant_seq"),
+        ("*挂件序列帧*.zip", "cover_pendant_seq"),
+        ("*bubble_pendant.png", "bubble_pendant"),
+        ("*气泡挂件*.png", "bubble_pendant"),
+        ("*story*.jpg", "story_image"),
+        ("*story*.png", "story_image"),
+        ("*封面故事*.jpg", "story_image"),
+        ("*story_video*.mp4", "story_video"),
+        ("*logo*.png", "logo"),
+        ("*Logo*.png", "logo"),
+    ]
+    seen = set()
+    for pattern, atype in mapping:
+        for p in sorted(bdir.glob(pattern)):
+            if atype == "cover" and ("pendant" in p.name or "挂件" in p.name or "preview" in p.name.lower()):
+                continue
+            if p in seen:
+                continue
+            seen.add(p)
+            results.append(validate_asset(p, atype))
+
+    if short_name is not None:
+        blen = len(short_name.strip())
+        ok = 1 <= blen <= BRAND_NAME_MAX_CHARS
+        results.append(
+            {
+                "passed": ok,
+                "errors": [] if ok else [f"封面简称「{short_name}」共 {blen} 字，超过 {BRAND_NAME_MAX_CHARS} 字上限"],
+                "warnings": [],
+                "meta": {"file": f"简称：{short_name}", "asset_type": "brand_short_name", "length": blen},
+            }
+        )
+
+    all_passed = len(results) > 0 and all(r["passed"] for r in results)
+    return {"bundle_dir": str(bdir), "total_checked": len(results), "all_passed": all_passed, "results": results}
+
+
+def render_validation_markdown(report: dict) -> str:
+    """Render directory validation report as clean Markdown table."""
+    lines = [
+        "# 微信红包封面提审前硬性体检报告",
+        "",
+        f"- **检测目录**：`{report['bundle_dir']}`",
+        f"- **综合结论**：{'🟢 全部通过（可进入提审打包）' if report['all_passed'] else '🔴 存在阻断项（须先修复）'}",
+        f"- **检测项数**：{report['total_checked']} 项",
+        "",
+        "| 文件 / 项目 | 模块类型 | 结论 | 规格摘要 | 错误 / 提醒 |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for r in report["results"]:
+        m = r["meta"]
+        name = Path(m["file"]).name if "/" in m["file"] else m["file"]
+        badge = "🟢 PASS" if r["passed"] else "🔴 FAIL"
+        parts = []
+        if "dimensions" in m:
+            parts.append(str(m["dimensions"]))
+        if "size_kb" in m:
+            parts.append(f"{m['size_kb']} KB")
+        if "frame_count" in m:
+            parts.append(f"{m['frame_count']} 帧")
+        if "duration_sec" in m:
+            parts.append(f"{m['duration_sec']}s / {m.get('bitrate_kbps', '?')} kbps")
+        if "forbidden_violation_pixels" in m:
+            parts.append(f"禁区越界 {m['forbidden_violation_pixels']}px")
+        if "length" in m:
+            parts.append(f"{m['length']} 字")
+        summary = " · ".join(parts) or "—"
+        msgs = "; ".join(r["errors"] + r["warnings"]) or "—"
+        lines.append(f"| `{name}` | `{m['asset_type']}` | {badge} | {summary} | {msgs} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def package_submission_kit(
+    source_dir: Path | str,
+    out_dir: Path | str,
+    account_name: str,
+    work_title: Optional[str] = None,
+    force: bool = False,
+) -> dict:
+    """Gate-enforced packager: validates source_dir, copies clean assets into dist/, generates checklist."""
+    report = validate_directory(source_dir, short_name=account_name)
+    if not report["all_passed"] and not force:
+        failed = [r for r in report["results"] if not r["passed"]]
+        raise ValueError("提审前硬体检未通过，已阻断打包：\n" + json.dumps(failed, ensure_ascii=False, indent=2))
+
+    dst_root = Path(out_dir)
+    dst_root.mkdir(parents=True, exist_ok=True)
+    title_label = (work_title or account_name).strip()
+
+    label_map = {
+        "cover": ("01_主封面_957x1278", "封面图（静态）"),
+        "cover_video": ("01_主封面视频_MP4", "封面图（动态视频）"),
+        "cover_seq": ("01_主封面序列帧_ZIP", "封面图（动态序列帧）"),
+        "cover_pendant": ("02_封面挂件_1053x1746", "封面挂件（静态异形）"),
+        "cover_pendant_seq": ("02_封面挂件动态序列帧_ZIP", "封面挂件（24fps 动态异形）"),
+        "bubble_pendant": ("03_气泡挂件_480x384", "气泡挂件（聊天气泡异形）"),
+        "story_image": ("04_封面故事_750x1250", "封面故事（图片）"),
+        "story_video": ("04_封面故事视频_MP4", "封面故事（视频）"),
+        "logo": ("05_品牌Logo", "品牌 Logo"),
+    }
+
+    copied: list[tuple[str, str]] = []
+    for r in report["results"]:
+        atype = r["meta"]["asset_type"]
+        if atype == "brand_short_name":
+            continue
+        src_p = Path(r["meta"]["file"])
+        prefix, cn_label = label_map.get(atype, (src_p.stem, atype))
+        dst_p = dst_root / f"{prefix}{src_p.suffix.lower()}"
+        shutil.copy2(src_p, dst_p)
+        copied.append((cn_label, dst_p.name))
+
+    checklist = [
+        f"# 提审操作清单 · {title_label}",
+        "",
+        f"- **封面简称**：`{account_name}`",
+        "- **开放平台地址**：`https://cover.weixin.qq.com/`（上传动态素材建议使用 Chrome / Edge）",
+        "",
+        "## 待上传文件对照表（纯净素材，不含预览 UI）",
+        "",
+        "| 平台模块 | 本目录对应文件 |",
+        "| :--- | :--- |",
+    ]
+    for cn_label, fname in copied:
+        checklist.append(f"| {cn_label} | `{fname}` |")
+    checklist.extend(
+        [
+            "",
+            "## 提交前真机复核",
+            "1. 按上表顺序拖入本目录中的纯净素材，切勿误传 `preview/` 目录下的模拟预览图。",
+            "2. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边。",
+            "3. 确认顶部白色昵称/祝福语清晰可读，圆形「开」字按钮不遮挡主角五官或核心细节，再按平台页面提示提交审核。",
+            "",
+        ]
+    )
+    (dst_root / "提审操作清单.md").write_text("\n".join(checklist), encoding="utf-8")
+
+    return {
+        "out_dir": str(dst_root),
+        "uploaded_files": [f for _, f in copied],
+        "checklist": str(dst_root / "提审操作清单.md"),
+    }

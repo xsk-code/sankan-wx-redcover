@@ -1,0 +1,32 @@
+name: Bug 反馈 (Bug Report)
+description: 反馈脚本报错、预览错位、抠图异常或校验误判问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 请简明说明遇到了什么问题，以及预期结果。
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现命令与报错日志
+      description: 粘贴完整的 `hb.py` 命令与终端输出（请先脱敏个人路径与隐私信息）。
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      placeholder: 例如：macOS 15 / Windows 11 / Ubuntu 24.04，Python 3.12，ffmpeg 7.x
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 诊断图或预览截图（可选）
+      description: 如涉及破框/禁区/气泡边缘问题，可附上 `diagnose-pendant` 或 `suite_board.png` 截图。

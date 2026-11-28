@@ -1,0 +1,17 @@
+name: 新功能 / 新动效提案 (Feature Request)
+description: 提议新的纯脚本动效预设、Prompt 风格范式或工作流增强
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 功能 / 动效设想
+      description: 描述想新增的效果或能力，以及适用场景。
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: 参考案例或预期命令行用法（可选）
+      description: 例如希望新增 `--motion` / `--preset` / `--style` 参数及预期视觉表现。

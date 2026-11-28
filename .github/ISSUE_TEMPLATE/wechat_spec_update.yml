@@ -1,0 +1,25 @@
+name: 微信官方规范变更上报 (WeChat Spec Update)
+description: 当微信红包封面开放平台更新尺寸、禁区坐标、码率或审核规则时提交
+title: "[Spec]: "
+labels: ["spec-update"]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 受影响的素材模块
+      options:
+        - 主封面（静态图 / 动态视频 / 序列帧）
+        - 封面挂件（静态 PNG / 24fps 动态 ZIP）
+        - 气泡挂件（静态 PNG）
+        - 封面故事（图片 / 视频）
+        - 提审资质 / 平台上传规则
+        - 客户端 UI 遮罩布局变化
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 变更详情与官方依据
+      description: 请说明新旧规格差异，并附上官方文档说明或开放平台前端报错提示截图/文案。
+    validations:
+      required: true

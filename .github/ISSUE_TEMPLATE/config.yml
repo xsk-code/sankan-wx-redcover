@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 查看完整 Skill 使用文档 (SKILL.md)
+    url: https://github.com/xsk-code/sankan-wx-redcover/blob/main/SKILL.md
+    about: 命令用法、工作流与视觉验收清单请先查阅 SKILL.md
+  - name: 查看 2026 微信红包封面规范 (wechat-spec.md)
+    url: https://github.com/xsk-code/sankan-wx-redcover/blob/main/references/wechat-spec.md
+    about: 像素尺寸、文件大小、禁区坐标与视频编码要求
