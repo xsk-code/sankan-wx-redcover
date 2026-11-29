@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-11-29
+
+围绕「玄门有鲤扭蛋机」实战创作沉淀，拆分落地 **两大独立核心更新点**：
+
+### 更新点一：通用 3D 立体质感/光效升级与独立主体整机弹性动效（2D 流程完全隔离不受影响）
+- **纯蓝/绿幕光学抠图（`chroma_blue` / `chroma_green`）**：`cutout_solid_background` 与 `prep-pendant` 新增高保真色键抠图，采用边界漫水填充保护主体内部高光 + 仅边缘带光学去溢色（despill），并在 `auto` 模式下自动识别纯蓝/绿棚拍背景。
+- **通用 3D 实时立体光效与整机弹性动效引擎（`living-cover` + `quick-video --preset studio_3d_sweep`）**：适用于一切 3D 题材（潮玩盲盒、产品礼盒、金属玉雕、赛博机甲、装置机台）：
+  - `living-cover` 支持 `wiggle_bounce` / `float_breath` / `excited_shimmy` / `swing_hop` 弹性动效，并注入**实时 3D 定向轮廓光（`--lighting warm_gold|studio_rim|cyber_neon|dreamy_halo|none`）、亮度加权表面扫光、前景遮挡式背后体积光与 2.5D 背景景深视差**，支持 `--static-out` 同步导出第 0 帧端正对齐的静态封面；
+  - `quick-video` 新增 `studio_3d_sweep` 预设，支持单图 3D 封面一键补充棚拍扫光与双侧轮廓泛光。
+- **通用 3D 棚拍范式 & 三点布光词库（`studio_3d` / `dreamy_3d`）**：新增 `prompts --style studio_3d` 与通用 3D 五大材质光追词库，沉淀「三点布光公式 + 3D 防翻车五条铁律」（显式标注仅 3D 风格适用，2D 客户流程零侵入）。
+
+### 更新点二：封面故事原创零版权配乐/卡点音效与微信音频合规链路
+- **零版权原创故事配乐与帧级卡点合成器（`story-audio`）**：内置纯 NumPy 物理建模/泛音合成器（`guofeng_lucky` / `festive_pop` / `cinematic_chime`），支持 `--beats-every-frames` / `--bpm` 精准帧级卡点滴答与 `--pop-at` 开盒爆音，按移动端外放响度（`-14 dBFS RMS`）母带处理并自动混入故事视频。
+- **微信 44.1 kHz AAC-LC 无损混流与码率护栏（`mux-audio`）**：支持任意外部配乐（`.wav/.mp3/.m4a`）无损复制视频流混入故事 MP4，强制导出微信最稳的 **`44.1 kHz` 立体声 `AAC-LC` + `-movflags +faststart` + `-brand mp42`**，并自动预算控制总码率 `≤ 1600 kbps`；`transcode-video` 同步升级为 `cover` 默认静音、`story` 默认保留 `44.1 kHz` 音轨。
+- **音视频全流硬体检与实机音频避坑清单（`validate` / `package`）**：`ffprobe` 升级检测音频流，`cover_video` 含音轨触发冗余警告，`story_video` 校验 `AAC` 编码与 `44.1 kHz` 采样率；提审清单自动附加「关闭物理静音键下拉点小喇叭」及「先发视频号再『从视频号添加』绑定（最稳有声方案）」实机指南。
+
 ## [1.2.0] - 2026-11-28
 
 ### Added

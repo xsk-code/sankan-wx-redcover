@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 import zipfile
 
 import numpy as np
@@ -450,6 +451,184 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(c_vid, 0, f"Living video validation failed: {r_vid}")
             self.assertFalse(r_vid["meta"].get("has_audio", False))
 
+    def test_story_audio_synth_mux_and_validate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. Zero-dependency standalone WAV synthesis
+            wav_44 = tmp / "story_44k.wav"
+            c_wav, r_wav = _run_cli(
+                [
+                    "story-audio",
+                    "none",
+                    str(wav_44),
+                    "--style",
+                    "guofeng_lucky",
+                    "--duration",
+                    "2.5",
+                    "--beats-every-frames",
+                    "7",
+                    "--pop-at",
+                    "0.6",
+                ]
+            )
+            self.assertEqual(c_wav, 0)
+            self.assertTrue(wav_44.is_file())
+            self.assertGreater(r_wav["beat_count"], 0)
+            with wave.open(str(wav_44), "rb") as wf:
+                self.assertEqual(wf.getnchannels(), 2)
+                self.assertEqual(wf.getframerate(), 44100)
+                self.assertGreater(wf.getnframes(), 44100 * 2)
+
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if not ffmpeg_bin:
+                return
+
+            # 2. Synthesize silent 2.5s 750x1250 story MP4, then run story-audio mux + validate
+            silent_story = tmp / "silent_story.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=#8A1C24:s=750x1250:r=24:d=2.5",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-b:v",
+                    "900k",
+                    str(silent_story),
+                ],
+                capture_output=True,
+                check=True,
+            )
+
+            muxed_story = tmp / "muxed_story.mp4"
+            preview_m4a = tmp / "preview.m4a"
+            c_sa, r_sa = _run_cli(
+                [
+                    "story-audio",
+                    str(silent_story),
+                    str(muxed_story),
+                    "--style",
+                    "festive_pop",
+                    "--beats-every-frames",
+                    "7",
+                    "--pop-at",
+                    "0.5",
+                    "--audio-out",
+                    str(preview_m4a),
+                ]
+            )
+            self.assertEqual(c_sa, 0)
+            self.assertTrue(muxed_story.is_file())
+            self.assertTrue(preview_m4a.is_file())
+
+            c_val, r_val = _run_cli(["validate", str(muxed_story), "--type", "story_video"])
+            self.assertEqual(c_val, 0, f"Story video validation failed: {r_val}")
+            self.assertTrue(r_val["passed"])
+            self.assertEqual(r_val["warnings"], [])
+            self.assertTrue(r_val["meta"]["has_audio"])
+            self.assertEqual(r_val["meta"]["audio_codec"], "aac")
+            self.assertEqual(r_val["meta"]["audio_sample_rate"], 44100)
+            self.assertLessEqual(r_val["meta"]["bitrate_kbps"], 1600)
+
+            # 3. Verify mux-audio resamples 48kHz audio cleanly to 44.1kHz
+            wav_48 = tmp / "tone_48k.wav"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=523.25:sample_rate=48000:duration=2.5",
+                    "-ac",
+                    "2",
+                    str(wav_48),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            remux_44 = tmp / "remux_44.mp4"
+            c_mx, _ = _run_cli(
+                [
+                    "mux-audio",
+                    "--video",
+                    str(silent_story),
+                    "--audio",
+                    str(wav_48),
+                    "--out",
+                    str(remux_44),
+                ]
+            )
+            self.assertEqual(c_mx, 0)
+            _, r_mxv = _run_cli(["validate", str(remux_44), "--type", "story_video"])
+            self.assertEqual(r_mxv["meta"]["audio_sample_rate"], 44100)
+            self.assertEqual(r_mxv["warnings"], [])
+
+            # 4. Verify 48kHz story_video triggers compatibility warning, and cover_video with audio triggers warning
+            story_48 = tmp / "story_48k.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(silent_story),
+                    "-i",
+                    str(wav_48),
+                    "-c:v",
+                    "copy",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-ar",
+                    "48000",
+                    "-shortest",
+                    str(story_48),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            _, r_48 = _run_cli(["validate", str(story_48), "--type", "story_video"])
+            self.assertTrue(r_48["passed"])
+            self.assertTrue(any("44100" in w for w in r_48["warnings"]))
+
+            cover_with_audio = tmp / "cover_audio.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=#8A1C24:s=1080x1440:r=24:d=1.5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=44100:duration=1.5",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-b:v",
+                    "900k",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "96k",
+                    "-shortest",
+                    str(cover_with_audio),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            _, r_ca = _run_cli(["validate", str(cover_with_audio), "--type", "cover_video"])
+            self.assertTrue(r_ca["passed"])
+            self.assertTrue(any("强制静音" in w for w in r_ca["warnings"]))
 
 
 if __name__ == "__main__":

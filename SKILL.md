@@ -5,7 +5,7 @@ description: 三看·微信红包封面助手。用于设计、工程化处理�
 
 # 三看·微信红包封面助手
 
-> 作者：三看玩点AI ｜ 版本：V1.2.0（普通静态 / 破框异形 / 24fps 真动态物理爆炸挂件 / 动态视频全形态版）
+> 作者：三看玩点AI ｜ 版本：V1.3.0（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事全形态版）
 
 本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置从 2026 官方设计模板与前端上传校验逻辑拆解出的 **1:1 真实客户端 UI 遮罩与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到过审交付包的全闭环。
 
@@ -16,8 +16,30 @@ description: 三看·微信红包封面助手。用于设计、工程化处理�
 1. **上传原图与预览图严格物理隔离**：任何叠加微信红底弧线、「开」按钮、气泡外框的预览图只允许写入 `preview/`，**绝对禁止**放入待上传 `dist/` 目录。
 2. **不锁死单一画图/视频模型**：无论用户使用 GPT Image、Gemini、即梦、Midjourney、可灵、Rive、AE 还是手绘原图，均可从对应阶段直接切入。
 3. **先过门禁再交付**：打包提审前必须通过 `uv run scripts/hb.py validate <素材目录> --short-name <简称>`（`all_passed: true`）；存在任意错误项时阻断打包并给出修复命令。
-4. **零配置运行约定**：`scripts/hb.py` 内置 PEP 723 依赖声明（仅需 `pillow` + `numpy`，动效视频需本机装有 `ffmpeg`）。优先用 `uv run scripts/hb.py ...`；若未装 `uv`，则 `pip install -r requirements.txt && python3 scripts/hb.py ...`。
-5. **2D 与 3D 路径互不干扰**：`studio_3d`、`dreamy_3d` 与 `living-cover` 仅用于显式需要「3D 立体质感 / 整机弹性扭摆」的风格；常规 2D 扁平/工笔/插画/像素/剪纸封面仍走标准流程，画风不受任何影响。
+4. **2D 与 3D 路径互不干扰**：`dreamy_3d` 与 `living-cover` 仅用于显式需要「3D 立体质感 / 整机弹性扭摆」的风格；常规 2D 扁平/工笔/插画/像素/剪纸封面仍走标准流程，画风不受任何影响。
+
+---
+
+## 前置依赖与工具准备（按需预装）
+
+| 依赖 / 工具 | 必须程度 | 用途说明（哪些功能会用到） | 缺省表现 / 替代方案 |
+| :--- | :---: | :--- | :--- |
+| **Python `>= 3.9`** | 必需 | 运行 `scripts/hb.py` 与 `toolkit/` 全部本地能力 | 系统无 Python 时需先安装 |
+| **`uv`**（推荐） | 推荐 | 自动读取 `scripts/hb.py` 内联 PEP 723 声明并安装 `pillow>=10.0.0` + `numpy>=1.24.0`，零手动配虚拟环境 | 未装 `uv` 时可执行 `pip install -r requirements.txt` 后用 `python3 scripts/hb.py` |
+| **`ffmpeg`（含自带 `ffprobe`）** | 音视频必需 | **需要用到**：`quick-video`、`living-cover`、`transcode-video`、`story-audio` 混流至 MP4 / 导出 `.m4a`、`mux-audio`、`preview --mp4-out`、`validate` 校验 MP4 视频/音轨流<br>**无需安装**：静态封面/挂件/故事图、24fps 动态挂件 ZIP（`animate-pendant`/`pack-sequence`）、静态看板与 GIF 预览、`story-audio` 导出纯 `.wav` | 未装时所有静态图、挂件 ZIP 与 `.wav` 纯音频合成仍可正常使用；视频导出与混流命令会提示先安装 `ffmpeg` |
+| **中文字体** | 看板必需 | `guides` 安全区垫图与 `preview` 实机看板中文字渲染 | macOS / Windows 系统自带；Linux 建议预装 `fonts-noto-cjk` |
+| **`imagequant`**（可选） | 可选 | `export-pendant` / `animate-pendant` 高质量 PNG 调色板量化 | 未装时自动平滑回退到 Pillow 内置 `FASTOCTREE`，无需编译环境 |
+
+```bash
+# 一键预装（按操作系统选一条）
+brew install uv ffmpeg                              # macOS
+winget install astral-sh.uv Gyan.FFmpeg             # Windows
+sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
+
+# 安装后快速自检
+uv --version && ffmpeg -version | head -n 1 && ffprobe -version | head -n 1
+```
+
 ---
 
 ## 五段式标准工作流
@@ -111,7 +133,7 @@ uv run scripts/hb.py animate-pendant none \
 # 处理 Rive / AE 导出序列帧目录（可选 --fix-rive-1px 修复左侧 1px 偏移）
 uv run scripts/hb.py pack-sequence <序列帧目录> <工作目录>/build/my_pendant_seq.zip --target cover_pendant --fix-rive-1px
 
-# 可灵 / 即梦原视频一键转微信合规 MP4（H.264 / yuv420p / 24fps / ≤3000kbps / 1~3s）
+# 可灵 / 即梦原视频一键转微信合规 MP4（H.264 / yuv420p / 24fps；cover 默认静音，story 默认保留 44.1kHz AAC-LC 音轨）
 uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover
 
 # 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动）
@@ -134,7 +156,24 @@ uv run scripts/hb.py living-cover \
 ```
 - 内置自动蓝/绿幕光学去背（仅边缘去溢色保护内部高亮）、**实时 3D 定向轮廓光与材质扫光**、**前景物理遮挡的背后体积光**、**2.5D 背景景深视差**、动态接触阴影，第 0 帧严格端正居中。
 
-#### 3.4 官方 1:1 真实 UI 多景看板 + 动态拆红包 GIF / 高清 1080p MP4 预览
+#### 3.4 更新点二：封面故事原创零版权配乐与卡点音效（`story-audio` / `mux-audio`）
+- **依赖说明**：内置配乐合成器基于纯 `NumPy` + Python 标准库实现，**无需安装任何 DAW、音源包或额外第三方音频库**；直接导出 `.wav` 零系统依赖，仅在**把音频混流进故事 `.mp4` 或导出 `.m4a` 试听**时需要本机预装 **`ffmpeg`**。
+- **规则差异**：微信**主封面视频**拆红包页强制静音（保持无音轨）；**封面故事视频**支持有声播放，但须使用**无版权/原创配乐**、总码率 `≤ 1600 kbps`、推荐 **`44.1 kHz` 立体声 `AAC-LC` + `mp42` 封装**。
+```bash
+# 方式 1：零版权纯合成轻快配乐 + 帧级精准卡点音效，并无损混入故事 MP4（自动按视频时长对齐 & 预算压控总码率）
+# --style: guofeng_lucky(轻快国风五声古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃)
+uv run scripts/hb.py story-audio <工作目录>/build/my_story_video.mp4 <工作目录>/build/my_story_video.mp4 \
+  --style guofeng_lucky --beats-every-frames 7 --pop-at 1.833 \
+  --audio-out <工作目录>/preview/story_audio_preview.m4a
+
+# 方式 2：若已有外部无版权配乐/音效（.wav/.mp3/.m4a），一键无损画面混流并重采样为微信最稳 44.1kHz AAC-LC
+uv run scripts/hb.py mux-audio \
+  --video <工作目录>/build/my_story_video.mp4 \
+  --audio <外部配乐.wav> \
+  --out <工作目录>/build/my_story_video.mp4
+```
+
+#### 3.5 官方 1:1 真实 UI 多景看板 + 动态拆红包 GIF / 高清 1080p MP4 预览
 ```bash
 uv run scripts/hb.py preview \
   --cover <工作目录>/build/my_cover.jpg \
@@ -157,7 +196,8 @@ uv run scripts/hb.py preview \
   3. **深浅气泡完整无残缺**：必须核验 `suite_board.png` 中的**「气泡挂件放大特写」**（或直接读 `my_bubble_pendant.png`），确认角色双耳/全脸完整无平直切边残缺、浅/深双底边缘干净无白边杂点或未去背矩形块；
   4. **零露方角 / 零静态弧形假烟花**：宽幅/双翼/三面挂件必须完全包覆卡片左上 `(48,115)` 与右上 `(1005,115)` 两顶角（`validate` 若报顶角预警须用 `prep-pendant --layout wings_wrap` 修复）；烟花款必须用 `animate-pendant none --motion firework_burst` 铺满顶部全宽与左右两侧；
   5. **零重复双主角 & 零硬切黑线 & 零白角**：顶部破框挂件已有主角头时，主封面不可重复画同一张主角大头；双翼/外框在 `y=342` 禁区前须自然羽化过渡，无生硬水平截断线；裁切或生成满幅底图时四角严禁残留原图白角；
-  6. **动效底图稳固 & 3D 独立主体无蓝绿边**：对 `live_open_1080p.mp4` 抽 2–3 帧检查，粒子模式底图主体须稳固不抖动缩放，`living-cover` 整机扭动时主体边缘干净无蓝/绿溢色，外框发光粒子清晰通透无发白成块。
+  6. **动效底图稳固 & 3D 独立主体无蓝绿边**：对 `live_open_1080p.mp4` 抽 2–3 帧检查，粒子模式底图主体须稳固不抖动缩放，`living-cover` 整机扭动时主体边缘干净无蓝/绿溢色，外框发光粒子清晰通透无发白成块；
+  7. **封面故事音频与实机播放核验**：有声故事 MP4 须通过 `validate` 确认 `AAC 44.1kHz` 且总码率 `≤1600 kbps`；实机扫码无声时按 [submission-checklist.md](references/submission-checklist.md) 核查手机物理静音键、下拉全屏小喇叭与「先发视频号再从视频号添加」最稳链路。
 
 ---
 

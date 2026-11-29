@@ -10,6 +10,11 @@ from pathlib import Path
 import sys
 
 from . import __version__
+from .audio_ops import (
+    AUDIO_STYLE_CHOICES,
+    generate_story_audio,
+    mux_audio_to_story_video,
+)
 from .image_ops import (
     PROMPT_STYLE_CHOICES,
     build_gpt_layered_prompts,
@@ -164,7 +169,8 @@ def main(argv: list[str] | None = None) -> int:
     p_vid.add_argument("output", help="输出合规 .mp4 路径")
     p_vid.add_argument("--mode", choices=["cover", "story"], default="cover")
     p_vid.add_argument("--duration", type=float, help="截取时长秒数")
-    p_vid.add_argument("--mute", action="store_true", help="导出静音视频")
+    p_vid.add_argument("--mute", action="store_true", help="强制导出静音视频（cover 模式默认静音）")
+    p_vid.add_argument("--keep-audio", action="store_true", help="强制保留 44.1kHz AAC-LC 音轨（story 模式默认保留）")
 
     # 11. quick-video
     p_qvid = sub.add_parser("quick-video", help="由静态封面图直出 1~3 秒合规无缝循环动态封面 MP4（含 3D 扑面金箔/物理烟花受光/神圣光翼爆发预设）")
@@ -211,6 +217,33 @@ def main(argv: list[str] | None = None) -> int:
     p_living.add_argument("--no-stardust", action="store_true", help="关闭前景升腾金粉星尘")
     p_living.add_argument("--static-out", help="可选：同步导出第 0 帧端正对齐的 957x1278 静态主封面 JPG")
 
+    # 11c. story-audio
+    p_saud = sub.add_parser("story-audio", help="【更新点二】零版权原创封面故事轻快配乐 + 帧级卡点音效合成（可选自动混流至故事 MP4）")
+    p_saud.add_argument("input", nargs="?", default="none", help="故事视频 MP4 路径；填 `none` 则直接导出独立音频 (.wav/.m4a)")
+    p_saud.add_argument("output", help="输出路径（带音轨的 .mp4，或独立 .wav/.m4a）")
+    p_saud.add_argument(
+        "--style",
+        choices=list(AUDIO_STYLE_CHOICES),
+        default="guofeng_lucky",
+        help="配乐风格：guofeng_lucky(轻快国风五声古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃)",
+    )
+    p_saud.add_argument("--duration", type=float, default=12.0, help="独立导出时的时长秒数 (1.0~15.0，传视频时自动按视频时长对齐)")
+    p_saud.add_argument("--bpm", type=float, help="可选：指定节拍速度 BPM")
+    p_saud.add_argument("--fps", type=int, default=24, help="配合 --beats-every-frames 使用的帧率（默认 24）")
+    p_saud.add_argument("--beats-every-frames", type=int, help="可选：每隔 N 帧精准打一次卡点音效（如 7 帧 = 102.86 BPM）")
+    p_saud.add_argument("--beat-start", type=float, help="可选：卡点主律动开始时间（秒）")
+    p_saud.add_argument("--beat-end", type=float, help="可选：卡点主律动结束时间（秒）")
+    p_saud.add_argument("--pop-at", type=float, help="可选：在指定秒数插入清脆开盒/开蛋高光音效")
+    p_saud.add_argument("--bitrate", type=int, default=96, help="AAC 音轨码率 kbps（默认 96k，超 1600k 总码率预算时自动降档）")
+    p_saud.add_argument("--audio-out", help="可选：额外导出独立 .m4a 试听文件")
+
+    # 11d. mux-audio
+    p_mux = sub.add_parser("mux-audio", help="【更新点二】将外部配乐/WAV/MP3 无损画面混流进封面故事 MP4（强制 44.1kHz AAC-LC + mp42 + 总码率预算护栏）")
+    p_mux.add_argument("--video", required=True, help="封面故事视频 MP4 路径")
+    p_mux.add_argument("--audio", required=True, help="外部音频路径（.wav / .mp3 / .m4a）")
+    p_mux.add_argument("--out", required=True, help="输出带音轨的 MP4 路径（支持与 --video 同路径原地更新）")
+    p_mux.add_argument("--bitrate", type=int, default=96, help="AAC 音轨码率 kbps（默认 96k）")
+    p_mux.add_argument("--audio-out", help="可选：同步导出独立 .m4a 试听文件")
 
     # 12. preview
     p_prev = sub.add_parser("preview", help="基于 2026 官方真实 UI 遮罩合成多场景预览看板（浅/深色气泡）+ 动态拆红包 GIF / 高清 1080p MP4")
@@ -335,13 +368,14 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     elif args.cmd == "transcode-video":
+        keep_audio = False if args.mute else (True if args.keep_audio else None)
         _print_json(
             transcode_video_for_wechat(
                 args.input,
                 args.output,
                 mode=args.mode,
                 duration_sec=args.duration,
-                keep_audio=not args.mute,
+                keep_audio=keep_audio,
             )
         )
     elif args.cmd == "quick-video":
@@ -373,7 +407,33 @@ def main(argv: list[str] | None = None) -> int:
                 static_out_path=args.static_out,
             )
         )
-
+    elif args.cmd == "story-audio":
+        _print_json(
+            generate_story_audio(
+                input_video=args.input,
+                output_path=args.output,
+                style=args.style,
+                duration_sec=args.duration,
+                bpm=args.bpm,
+                fps=args.fps,
+                beats_every_frames=args.beats_every_frames,
+                beat_start=args.beat_start,
+                beat_end=args.beat_end,
+                pop_at=args.pop_at,
+                audio_bitrate_kbps=args.bitrate,
+                audio_preview_out=args.audio_out,
+            )
+        )
+    elif args.cmd == "mux-audio":
+        _print_json(
+            mux_audio_to_story_video(
+                video_path=args.video,
+                audio_path=args.audio,
+                out_mp4_path=args.out,
+                audio_bitrate_kbps=args.bitrate,
+                audio_preview_out=args.audio_out,
+            )
+        )
     elif args.cmd == "preview":
         res = generate_suite_preview_board(
             cover_path=args.cover,

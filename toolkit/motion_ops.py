@@ -1098,13 +1098,14 @@ def transcode_video_for_wechat(
     out_mp4_path: Path | str,
     mode: Literal["cover", "story"] = "cover",
     duration_sec: Optional[float] = None,
-    keep_audio: bool = True,
+    keep_audio: Optional[bool] = None,
 ) -> dict:
-    """Transcode AI/AE video to strict WeChat specs (H.264, yuv420p, <=3000k / <=1600k)."""
+    """Transcode AI/AE video to strict WeChat specs (H.264, yuv420p, <=3000k / <=1600k, 44.1kHz AAC-LC for story)."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise RuntimeError("未找到 ffmpeg，请先安装（macOS: brew install ffmpeg；Windows: winget install Gyan.FFmpeg）")
 
+    use_audio = (mode == "story") if keep_audio is None else bool(keep_audio)
     spec = COVER_VIDEO_SPEC if mode == "cover" else STORY_VIDEO_SPEC
     tw, th = spec["recommended_size"]
     max_dur = spec["max_duration"]
@@ -1113,7 +1114,7 @@ def transcode_video_for_wechat(
         clip_dur = max(spec["min_duration"], clip_dur)
 
     target_kbps = spec["target_bitrate_kbps"]
-    max_kbps = spec["max_bitrate_kbps"] - (160 if keep_audio else 50)
+    max_kbps = spec["max_bitrate_kbps"] - (160 if use_audio else 50)
 
     out_mp4 = Path(out_mp4_path)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -1146,12 +1147,12 @@ def transcode_video_for_wechat(
         "-bufsize",
         f"{max_kbps * 2}k",
     ]
-    if keep_audio:
-        cmd += ["-c:a", "aac", "-b:a", "96k", "-ac", "2"]
+    if use_audio:
+        cmd += ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "96k", "-ar", "44100", "-ac", "2"]
     else:
         cmd += ["-an"]
 
-    cmd += ["-movflags", "+faststart", str(out_mp4)]
+    cmd += ["-movflags", "+faststart", "-brand", "mp42", str(out_mp4)]
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg 转码失败:\n{proc.stderr[-1000:]}")
@@ -1160,6 +1161,7 @@ def transcode_video_for_wechat(
         "path": str(out_mp4),
         "mode": mode,
         "resolution": f"{tw}x{th}",
+        "audio_kept": use_audio,
         "bytes": out_mp4.stat().st_size,
         "size_kb": round(out_mp4.stat().st_size / 1024, 1),
     }

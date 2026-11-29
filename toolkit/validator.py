@@ -187,10 +187,8 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     ffprobe_bin,
                     "-v",
                     "error",
-                    "-select_streams",
-                    "v:0",
                     "-show_entries",
-                    "stream=codec_name,pix_fmt,width,height,r_frame_rate,bit_rate:format=duration,bit_rate",
+                    "stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,bit_rate,sample_rate,channels:format=duration,bit_rate",
                     "-of",
                     "json",
                     str(p),
@@ -201,11 +199,13 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
             if proc.returncode == 0:
                 info = json.loads(proc.stdout)
                 streams = info.get("streams", [])
+                v_streams = [s for s in streams if s.get("codec_type") == "video"]
+                a_streams = [s for s in streams if s.get("codec_type") == "audio"]
                 fmt = info.get("format", {})
-                if not streams:
+                if not v_streams:
                     errors.append("MP4 中未检测到视频流")
                 else:
-                    st = streams[0]
+                    st = v_streams[0]
                     codec = st.get("codec_name", "")
                     pix_fmt = st.get("pix_fmt", "")
                     w, h = int(st.get("width", 0)), int(st.get("height", 0))
@@ -224,6 +224,7 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                             "duration_sec": round(dur, 2),
                             "bitrate_kbps": br_kbps,
                             "fps": fps,
+                            "has_audio": len(a_streams) > 0,
                         }
                     )
                     if codec != "h264":
@@ -244,6 +245,35 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                             errors.append(f"封面故事视频时长需 ≤15 秒，当前: {dur:.2f}s")
                         if w < 720:
                             errors.append(f"封面故事视频宽度需 ≥720px，当前: {w}px")
+
+                    if a_streams:
+                        ast = a_streams[0]
+                        a_codec = ast.get("codec_name", "")
+                        a_sr = int(ast.get("sample_rate") or 0)
+                        a_ch = int(ast.get("channels") or 0)
+                        a_br = round(int(ast.get("bit_rate") or 0) / 1000.0, 1)
+                        meta.update(
+                            {
+                                "audio_codec": a_codec,
+                                "audio_sample_rate": a_sr,
+                                "audio_channels": a_ch,
+                                "audio_bitrate_kbps": a_br,
+                            }
+                        )
+                        if asset_type == "cover_video":
+                            warnings.append(
+                                "动态主封面在微信拆红包页强制静音，检测到音轨会白占码率；建议用 transcode-video --mode cover --mute 去音轨。"
+                            )
+                        else:
+                            if a_codec != "aac":
+                                errors.append(f"封面故事音轨编码必须为 AAC (aac)，当前: {a_codec}")
+                            if a_sr and a_sr != 44100:
+                                warnings.append(
+                                    f"封面故事音轨采样率为 {a_sr} Hz；微信后台转码对 44100 Hz (44.1 kHz) AAC-LC 兼容最稳，建议用 hb.py mux-audio 重新封装。"
+                                )
+                            meta["audio_delivery_tip"] = (
+                                "微信实机播放需关闭手机静音键并下拉全屏点小喇叭；若后台本地直传预览无声，最稳方案是先发视频号再在后台选择「从视频号添加」。"
+                            )
         else:
             warnings.append("未找到 ffprobe，跳过视频编码与码率深度检查。")
 
@@ -343,6 +373,12 @@ def render_validation_markdown(report: dict) -> str:
             parts.append(f"{m['frame_count']} 帧")
         if "duration_sec" in m:
             parts.append(f"{m['duration_sec']}s / {m.get('bitrate_kbps', '?')} kbps")
+        if m["asset_type"] in ("cover_video", "story_video"):
+            if m.get("has_audio"):
+                sr_khz = round(float(m.get("audio_sample_rate") or 0) / 1000.0, 1)
+                parts.append(f"{str(m.get('audio_codec', '?')).upper()} {sr_khz}kHz")
+            elif "has_audio" in m:
+                parts.append("静音")
         if "forbidden_violation_pixels" in m:
             parts.append(f"禁区越界 {m['forbidden_violation_pixels']}px")
         if "length" in m:
@@ -417,6 +453,20 @@ def package_submission_kit(
             "",
         ]
     )
+    has_story_audio = any(
+        r["meta"].get("asset_type") == "story_video" and r["meta"].get("has_audio")
+        for r in report["results"]
+    )
+    if has_story_audio:
+        checklist.extend(
+            [
+                "## 有声封面故事实机播放与发布建议",
+                "1. **实机播放排查**：测试微信手机端有声故事时，请先关闭手机侧边物理静音键，拆开红包后将封面故事**下拉至全屏**并点击角落的小喇叭图标开启声音。",
+                "2. **本地直传 vs 视频号绑定**：开放平台对本地直接上传的 MP4 有时会在扫码预览链路默认静音；若希望粉丝收听最稳，建议先将该故事视频发布到**视频号**，再在后台「封面故事 → 从视频号添加」绑定（还能顺带引流）。",
+                "3. **版权合规**：确保所用配乐与音效为原创或已取得商用授权，避免因商业歌曲版权被驳回。",
+                "",
+            ]
+        )
     (dst_root / "提审操作清单.md").write_text("\n".join(checklist), encoding="utf-8")
 
     return {

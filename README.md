@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v1.2.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v1.3.0-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
 > 把微信红包封面从 **创意生图 → 抠图破框 → 零成本真动效 → 1:1 实机预览 → 合规硬体检 → 纯净提审包打包** 的整条流程，封装成一个可跨 Claude Code / Cursor / Workbuddy / Antigravity 复用的开源 Agent Skill 与本地 CLI 工具箱。
@@ -17,8 +17,9 @@
 
 - **精准对位不压脸**：内置 2026 官方像素坐标，顶字清晰、「開」字借位严丝合缝
 - **自动抠图不露角**：黑/白底一键去背，双翼全包顶角，彻底告别露方角与切残气泡
-- **零成本出真动效**：不靠 AE、不买 AI 视频模型，纯本地脚本直出 24fps 动态挂件与无缝循环视频
-- **提审前硬体检**：品红定位禁区越界，自动拦截残缺/白块，一键打包纯净上传包与提审清单
+- **零成本出真动效**：不靠 AE、不买 AI 视频模型，纯本地脚本直出 24fps 动态挂件、无缝循环粒子视频，以及 **V1.3 通用 3D 轮廓光/表面扫光/2.5D 视差 + 整机弹性动效 (`living-cover` / `studio_3d_sweep`)**（2D 流程完全隔离不受影响）
+- **有声故事无版权配乐（V1.3）**：`story-audio` 纯物理合成零版权轻快国风配乐 + 帧级卡点音效，`mux-audio` 强制 `44.1 kHz AAC-LC + mp42` 护航微信实机播放
+- **提审前硬体检**：品红定位禁区越界，自动拦截残缺/白块，音视频双流合规校验，一键打包纯净上传包与提审清单
 
 ---
 
@@ -53,9 +54,21 @@
 
 ### 方式二：本地命令行直接使用
 
-- **环境要求**：Python `>= 3.9`；推荐安装 [`uv`](https://docs.astral.sh/uv/) 实现零配置运行（或使用 `pip install -r requirements.txt`）；如需导出 MP4 动态封面/转码/1080p 预览，需本机安装 `ffmpeg`（Linux 建议同时安装中文字体包如 `fonts-noto-cjk`）。
+#### 前置依赖与安装速查
+
+| 依赖项 | 是否必需 | 覆盖范围 |
+| :--- | :---: | :--- |
+| **Python `>= 3.9`** | 必需 | 全流程运行环境 |
+| **`uv`**（或 `pip install -r requirements.txt`） | 推荐 | 自动解析并安装核心 Python 依赖（仅 `pillow>=10.0.0` + `numpy>=1.24.0`，**配乐合成也是纯 NumPy 实现，无需装任何 DAW/音源库**） |
+| **`ffmpeg`（含 `ffprobe`）** | 音视频必需 | 动态封面 MP4（`quick-video`/`living-cover`/`transcode-video`）、故事配乐混流进 MP4 / 导出 `.m4a`（`story-audio`/`mux-audio`）、1080p 预览及 MP4 音视频体检（`validate`）；静态图、挂件 ZIP、GIF 预览与纯 `.wav` 音频合成无需 `ffmpeg` |
+| **中文字体** | Linux 必需 | macOS/Windows 自带；Linux 建议装 `fonts-noto-cjk` 用于生成中文安全区与预览看板 |
 
 ```bash
+# 按系统预装依赖（macOS / Windows / Ubuntu）
+brew install uv ffmpeg                              # macOS
+winget install astral-sh.uv Gyan.FFmpeg             # Windows
+sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
+
 git clone https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 

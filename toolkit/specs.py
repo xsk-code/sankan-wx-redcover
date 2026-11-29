@@ -118,6 +118,7 @@ COVER_VIDEO_SPEC = {
     "codec": "h264",
     "pix_fmt": "yuv420p",
     "recommended_size": (1080, 1440),  # 3:4 even dimensions (< 4K)
+    "audio_allowed": False,  # 拆红包页强制静音，保持纯无音轨 MP4 最稳妥
 }
 
 STORY_IMAGE_SIZE = (750, 1250)
@@ -133,6 +134,11 @@ STORY_VIDEO_SPEC = {
     "codec": "h264",
     "pix_fmt": "yuv420p",
     "recommended_size": (750, 1250),
+    "audio_codec": "aac",
+    "audio_sample_rate": 44100,
+    "audio_channels": 2,
+    "audio_bitrate_kbps": 96,
+    "audio_max_bitrate_kbps": 128,
 }
 
 LOGO_MAX_SIZE = (200, 200)
