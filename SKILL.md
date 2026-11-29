@@ -17,7 +17,7 @@ description: 三看·微信红包封面助手。用于设计、工程化处理�
 2. **不锁死单一画图/视频模型**：无论用户使用 GPT Image、Gemini、即梦、Midjourney、可灵、Rive、AE 还是手绘原图，均可从对应阶段直接切入。
 3. **先过门禁再交付**：打包提审前必须通过 `uv run scripts/hb.py validate <素材目录> --short-name <简称>`（`all_passed: true`）；存在任意错误项时阻断打包并给出修复命令。
 4. **零配置运行约定**：`scripts/hb.py` 内置 PEP 723 依赖声明（仅需 `pillow` + `numpy`，动效视频需本机装有 `ffmpeg`）。优先用 `uv run scripts/hb.py ...`；若未装 `uv`，则 `pip install -r requirements.txt && python3 scripts/hb.py ...`。
-
+5. **2D 与 3D 路径互不干扰**：`studio_3d`、`dreamy_3d` 与 `living-cover` 仅用于显式需要「3D 立体质感 / 整机弹性扭摆」的风格；常规 2D 扁平/工笔/插画/像素/剪纸封面仍走标准流程，画风不受任何影响。
 ---
 
 ## 五段式标准工作流
@@ -42,14 +42,15 @@ description: 三看·微信红包封面助手。用于设计、工程化处理�
 # 可选：导出 3 张官方像素级安全区对位参考垫图
 uv run scripts/hb.py guides --out-dir <工作目录>/guides
 
-# 生成全套 5 段防 UI 污染、防露方角分层提示词（底图 / 封面挂件 / 气泡挂件 / 封面故事 / 3秒无缝循环视频）
-# 支持 --style: standard | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼)
+# 生成全套 5~6 段防 UI 污染、防露方角分层提示词（底图 / 独立3D纯色幕主体 / 封面挂件 / 气泡挂件 / 封面故事 / 3秒无缝循环视频）
+# 支持 --style: standard(标准2D/通用) | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼) | dreamy_3d(梦幻国风3D) | studio_3d(通用3D棚拍双层主体)
 uv run scripts/hb.py prompts \
   --mascot "<主体/角色与动作描述>" \
   --theme "<节日或品牌主题>" \
-  --style angel_wings \
+  --style standard \
   --save <工作目录>/prompts.md
 ```
+- **【仅 3D 立体风格适用 · 静帧双方案择优闸门】**（2D 扁平/工笔/插画/像素等风格跳过本条，不受影响）：制作 3D 机台/潮玩封面时，先用 AI 光追（Octane/C4D 质感）并行出 **2 版不同结构静帧**择优定型，再进动效流水线——切勿用纯代码 WebGL 低模硬建模替代光追质感，也勿把实体做成瘦长圆柱或单调平色块（详见 [prompt-playbook.md](references/prompt-playbook.md)「3D 立体质感防翻车 5 条铁律」）。
 
 ---
 
@@ -66,7 +67,8 @@ uv run scripts/hb.py export-story <故事图> <工作目录>/build/my_story.jpg
 
 #### 3.2 破框异形套装（通用抠图防露角排版 + 像素拆分 + 越界品红诊断）
 ```bash
-# 方案 A（最常用 · 支持纯黑/纯白/纯色/透明 AI 原图直出）：一键抠底 + 防露角排版 + 顶缘羽化 + 禁区清理 + 压至 ≤300KB
+# 方案 A（最常用 · 支持纯黑/纯白/纯蓝绿幕/纯色/透明 AI 原图直出）：一键抠底 + 防露角排版 + 顶缘羽化 + 禁区清理 + 压至 ≤300KB
+# --bg-mode: auto | black | white | edge | chroma_blue(纯蓝幕光学抠图) | chroma_green(纯绿幕光学抠图) | keep
 # --layout: top_center(萌宠/零食跨坐顶中) | wings_wrap(天使双翼全包两顶角+顶缘44px羽化) | three_sided(三面框) | bubble_top(气泡顶饰)
 uv run scripts/hb.py prep-pendant <AI原图.jpg> <工作目录>/build/my_cover_pendant.png \
   --type cover --bg-mode auto --layout wings_wrap
@@ -114,9 +116,23 @@ uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cov
 
 # 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动）
 # 经典预设: gold_bokeh | gold_sweep | firework_glow | breathing_rim
-# V1.2 物理爆发预设: burst_gold(3D扑面金箔大爆发+神光) | firework_blast(满屏11簇双环拉丝烟花+主体受光) | angel_radiance(高饱和神圣光翼体积射线)
-uv run scripts/hb.py quick-video <工作目录>/build/my_cover.jpg <工作目录>/build/my_cover_video.mp4 --preset firework_blast --duration 2.0
+# 物理爆发与 3D 棚拍预设: burst_gold(3D扑面金箔大爆发+神光) | firework_blast(满屏11簇双环拉丝烟花+主体受光) | angel_radiance(高饱和神圣光翼体积射线) | studio_3d_sweep(通用3D单图棚拍高光扫光+轮廓光)
+uv run scripts/hb.py quick-video <工作目录>/build/my_cover.jpg <工作目录>/build/my_cover_video.mp4 --preset studio_3d_sweep --duration 2.5
 ```
+
+#### 3.3b 更新点一：通用 3D 立体光效与整机弹性动效（`living-cover`，可选 · 专为一切 3D/分层主体设计）
+若客户做常规 2D 封面/挂件/粒子动效，继续用上方 `3.1~3.3` 即可，完全不受本命令影响；当客户做 **任意 3D 题材**（潮玩盲盒、商业产品礼盒、金属/玉雕、赛博机甲、萌宠手办、扭蛋/抽奖机台）且需要**强立体光效 + 整机弹性动态**时，配合 `studio_3d` / `dreamy_3d` 双层分离图，一条命令同步导出 3 秒无缝动态封面 MP4 与第 0 帧端正对齐的静态封面：
+```bash
+# --motion: wiggle_bounce(Q弹扭摆) | float_breath(仙气悬浮) | excited_shimmy(蓄力微颤) | swing_hop(欢快摇跳)
+# --lighting: warm_gold(暖金轮廓光+背后体积光) | studio_rim(商业棚拍双侧轮廓光) | cyber_neon(赛博青紫双色边光) | dreamy_halo(梦幻柔光晕) | none
+uv run scripts/hb.py living-cover \
+  --bg <氛围底幕.jpg> \
+  --subject <纯蓝或绿幕3D主体.jpg> \
+  --out <工作目录>/build/my_cover_video.mp4 \
+  --static-out <工作目录>/build/my_cover.jpg \
+  --motion wiggle_bounce --lighting studio_rim --duration 3.0
+```
+- 内置自动蓝/绿幕光学去背（仅边缘去溢色保护内部高亮）、**实时 3D 定向轮廓光与材质扫光**、**前景物理遮挡的背后体积光**、**2.5D 背景景深视差**、动态接触阴影，第 0 帧严格端正居中。
 
 #### 3.4 官方 1:1 真实 UI 多景看板 + 动态拆红包 GIF / 高清 1080p MP4 预览
 ```bash
@@ -140,8 +156,8 @@ uv run scripts/hb.py preview \
   2. **「開」按钮对位准确**：按钮位于主封面底中 `y=98.4%` (`1258px`)，不遮挡主角五官；借位旋钮/圆环严丝合缝居中；
   3. **深浅气泡完整无残缺**：必须核验 `suite_board.png` 中的**「气泡挂件放大特写」**（或直接读 `my_bubble_pendant.png`），确认角色双耳/全脸完整无平直切边残缺、浅/深双底边缘干净无白边杂点或未去背矩形块；
   4. **零露方角 / 零静态弧形假烟花**：宽幅/双翼/三面挂件必须完全包覆卡片左上 `(48,115)` 与右上 `(1005,115)` 两顶角（`validate` 若报顶角预警须用 `prep-pendant --layout wings_wrap` 修复）；烟花款必须用 `animate-pendant none --motion firework_burst` 铺满顶部全宽与左右两侧；
-  5. **零重复双主角 & 零硬切黑线**：顶部破框挂件已有主角头时，主封面不可重复画同一张主角大头；双翼/外框在 `y=342` 禁区前须自然羽化过渡，无生硬水平截断线；
-  6. **动效底图稳固 & 透明发光通透**：对 `live_open_1080p.mp4` 抽 2–3 帧检查，底图主体必须稳固不抖动缩放，外框发光粒子清晰通透无发白成块。
+  5. **零重复双主角 & 零硬切黑线 & 零白角**：顶部破框挂件已有主角头时，主封面不可重复画同一张主角大头；双翼/外框在 `y=342` 禁区前须自然羽化过渡，无生硬水平截断线；裁切或生成满幅底图时四角严禁残留原图白角；
+  6. **动效底图稳固 & 3D 独立主体无蓝绿边**：对 `live_open_1080p.mp4` 抽 2–3 帧检查，粒子模式底图主体须稳固不抖动缩放，`living-cover` 整机扭动时主体边缘干净无蓝/绿溢色，外框发光粒子清晰通透无发白成块。
 
 ---
 

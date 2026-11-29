@@ -416,38 +416,47 @@ def export_story_image(
 
 def cutout_solid_background(
     img: Image.Image,
-    bg_mode: Literal["auto", "keep", "black", "white", "edge"] = "auto",
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
 ) -> tuple[Image.Image, str]:
     """
-    Universal zero-dependency AI foreground cutout for WeChat red-packet pendants:
+    Universal zero-dependency AI foreground cutout for WeChat red-packet pendants & 3D subjects:
     - keep: preserve existing alpha channel
     - black: crisp zero-fog luminous matte (ideal for glowing angel wings, gold halos, fire/neon on #000000)
     - white / edge: C-speed border-connected flood-fill + anti-aliased edge de-fringing
       (removes ONLY exterior solid backdrop while preserving interior white fur/highlights!)
-    - auto: detects existing transparency, dark black backdrop, pure white backdrop, or uniform edge color
+    - chroma_blue / chroma_green: C-speed border flood-fill chroma keying + enclosed pinhole removal
+      + edge-only optical color unmix & despill (preserves warm interior gold/crimson/white 3D highlights!)
+    - auto: detects existing transparency, chroma blue/green studio backdrop, black, white, or uniform edge color
     """
     rgba = img.convert("RGBA")
     arr = np.asarray(rgba, dtype=np.float32)
     h, w = arr.shape[:2]
+
+    pad = max(2, min(12, min(w, h) // 40))
+    border_rgb = np.concatenate(
+        [
+            arr[:pad, :, :3].reshape(-1, 3),
+            arr[-pad:, :, :3].reshape(-1, 3),
+            arr[:, :pad, :3].reshape(-1, 3),
+            arr[:, -pad:, :3].reshape(-1, 3),
+        ],
+        axis=0,
+    )
+    med = np.median(border_rgb, axis=0)
 
     mode = bg_mode
     if mode == "auto":
         border_a = np.concatenate([arr[0, :, 3], arr[-1, :, 3], arr[:, 0, 3], arr[:, -1, 3]])
         if float(np.mean(border_a < 200.0)) > 0.15:
             return rgba, "auto->keep"
-        pad = max(2, min(8, min(w, h) // 40))
-        border_rgb = np.concatenate(
-            [
-                arr[:pad, :, :3].reshape(-1, 3),
-                arr[-pad:, :, :3].reshape(-1, 3),
-                arr[:, :pad, :3].reshape(-1, 3),
-                arr[:, -pad:, :3].reshape(-1, 3),
-            ],
-            axis=0,
-        )
-        med = np.median(border_rgb, axis=0)
         med_luma = float(0.299 * med[0] + 0.587 * med[1] + 0.114 * med[2])
-        if med_luma < 38.0:
+        if float(med[2] - max(med[0], med[1])) > 70.0 and float(med[2]) > 140.0:
+            mode = "chroma_blue"
+            tag = "auto->chroma_blue"
+        elif float(med[1] - max(med[0], med[2])) > 70.0 and float(med[1]) > 140.0:
+            mode = "chroma_green"
+            tag = "auto->chroma_green"
+        elif med_luma < 38.0:
             mode = "black"
             tag = "auto->black"
         elif med_luma > 216.0 and float(np.max(med) - np.min(med)) < 24.0:
@@ -461,6 +470,63 @@ def cutout_solid_background(
 
     if mode == "keep":
         return rgba, tag
+
+    if mode in ("chroma_blue", "chroma_green"):
+        bg = med.astype(np.float32)
+        rgb = arr[:, :, :3].copy()
+        r_ch, g_ch, b_ch = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+        if mode == "chroma_blue":
+            ex = b_ch - np.maximum(r_ch, g_ch)
+            spill_idx = 2
+            other_max = np.maximum(r_ch, g_ch)
+        else:
+            ex = g_ch - np.maximum(r_ch, b_ch)
+            spill_idx = 1
+            other_max = np.maximum(r_ch, b_ch)
+
+        bg_dist = np.linalg.norm(rgb - bg[None, None, :], axis=2)
+        is_bg_cand = (ex > 24.0) & (bg_dist < 175.0)
+
+        # Pad 1px around image with candidate 255 so C-level floodfill marks ONLY exterior connected chroma pixels.
+        # Always use Image.frombytes() (Image.fromarray can be read-only on Pillow>=10).
+        cand = np.full((h + 2, w + 2), 255, dtype=np.uint8)
+        cand[1:-1, 1:-1] = np.where(is_bg_cand, 255, 0).astype(np.uint8)
+        cand_img = Image.frombytes("L", (w + 2, h + 2), cand.tobytes())
+        ImageDraw.floodfill(cand_img, (0, 0), 128)
+        visited = np.asarray(cand_img, dtype=np.uint8)[1:-1, 1:-1] == 128
+
+        # Also remove enclosed pure-chroma pinholes (e.g. gaps inside crown/handles/feet)
+        enclosed = (~visited) & (ex > 65.0) & (bg_dist < 120.0)
+        visited = visited | enclosed
+
+        ext_img = Image.fromarray(np.where(visited, 255, 0).astype(np.uint8), mode="L")
+        ext_dil = np.asarray(ext_img.filter(ImageFilter.MaxFilter(7)), dtype=np.float32) / 255.0
+        in_band = (ext_dil > 0.5) & (~visited)
+
+        alpha01 = np.where(visited, 0.0, 1.0).astype(np.float32)
+        band_a = np.clip((44.0 - ex) / 48.0, 0.0, 1.0)
+        alpha01 = np.where(in_band, np.minimum(1.0, band_a), alpha01)
+
+        a_img = Image.fromarray(np.clip(alpha01 * 255.0, 0, 255).astype(np.uint8), mode="L")
+        a_img = a_img.filter(ImageFilter.GaussianBlur(radius=0.55))
+        alpha01 = np.asarray(a_img, dtype=np.float32) / 255.0
+        alpha01 = np.where(alpha01 < 0.02, 0.0, alpha01)
+
+        # Edge-only optical unmix & despill (NEVER alter interior foreground pixels!)
+        despill_zone = (np.asarray(ext_img.filter(ImageFilter.MaxFilter(9)), dtype=np.uint8) > 128) & (alpha01 > 0.01)
+        safe_a = np.maximum(alpha01, 0.22)
+        unmixed = np.clip((rgb - (1.0 - alpha01[:, :, None]) * bg[None, None, :]) / safe_a[:, :, None], 0.0, 255.0)
+        rgb = np.where(despill_zone[:, :, None], unmixed, rgb)
+
+        if spill_idx == 2:
+            other_edge = np.maximum(rgb[:, :, 0], rgb[:, :, 1])
+        else:
+            other_edge = np.maximum(rgb[:, :, 0], rgb[:, :, 2])
+        clamped_spill = np.minimum(rgb[:, :, spill_idx], other_edge * 0.94)
+        rgb[:, :, spill_idx] = np.where(despill_zone, clamped_spill, rgb[:, :, spill_idx])
+
+        out = np.dstack([np.clip(rgb, 0, 255), np.clip(alpha01 * 255.0, 0, 255)]).astype(np.uint8)
+        return Image.fromarray(out, mode="RGBA"), tag
 
     if mode == "black":
         rgb = arr[:, :, :3].copy()
@@ -479,17 +545,7 @@ def cutout_solid_background(
         return Image.fromarray(out, mode="RGBA"), tag
 
     # white or edge: border-connected C-level flood-fill so interior white fur/highlights stay 100% intact!
-    pad = max(2, min(8, min(w, h) // 40))
-    border_rgb = np.concatenate(
-        [
-            arr[:pad, :, :3].reshape(-1, 3),
-            arr[-pad:, :, :3].reshape(-1, 3),
-            arr[:, :pad, :3].reshape(-1, 3),
-            arr[:, -pad:, :3].reshape(-1, 3),
-        ],
-        axis=0,
-    )
-    ref_rgb = np.array([255.0, 255.0, 255.0], dtype=np.float32) if mode == "white" else np.median(border_rgb, axis=0).astype(np.float32)
+    ref_rgb = np.array([255.0, 255.0, 255.0], dtype=np.float32) if mode == "white" else med.astype(np.float32)
     dist = np.sqrt(np.sum((arr[:, :, :3] - ref_rgb[None, None, :]) ** 2, axis=2))
     tol_bg = 40.0 if mode == "white" else 44.0
 
@@ -658,7 +714,7 @@ def prepare_pendant_from_raw(
     src_path: Path | str,
     out_path: Path | str,
     pendant_type: Literal["cover", "bubble"] = "cover",
-    bg_mode: Literal["auto", "keep", "black", "white", "edge"] = "auto",
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
     layout: Literal["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top"] = "auto",
     scale: float = 1.0,
     dx: int = 0,
@@ -933,6 +989,8 @@ PROMPT_STYLE_CHOICES = (
     "peek_interact",
     "night_firework",
     "angel_wings",
+    "dreamy_3d",
+    "studio_3d",
 )
 
 PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
@@ -990,9 +1048,10 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "label": "角色探头破框 + 借位互动",
         "default_colors": "高饱和糖果朱砂红、奶油米白、暖金高光与干净角色原色",
         "cover_extra": (
-            "1. 【叙事分工借位构图（绝不上下画两个一样的大头！）】：若顶部破框挂件已有探头主角，主封面画面聚焦互动场景主体（如装满迷你公仔的透明扭蛋球仓、满满金元宝礼盒、或角色伸向底部的可爱肉爪与道具），位于纵向 38%~82% 全露出黄金区；\n"
-            "2. 画面顶部 37% 为柔和干净的糖果红/暖珊瑚渐变顶面（确保白色系统文字清晰可读）；\n"
-            "3. 底部正中（纵向 86%~100%，圆心 98.4% 处）为系统圆形按钮留出极简奶油面板或柔和浅金同心圆环槽，让按钮自然变身「扭蛋旋钮 / 互动机关」，绝不自绘按钮或文字；"
+            "1. 【叙事分工借位构图（绝不上下画两个一样的大头！）】：若顶部破框挂件已有探头主角，主封面画面聚焦互动场景主体（如装满迷你公仔的宽幅透明展示窗/扭蛋仓、满满元宝盒或机械道具），位于纵向 38%~82% 全露出黄金区；\n"
+            "2. 【仅当采用 3D 风格制作机台/装置时生效；2D 平面/国潮/手绘插画请保持原 2D 画风】：若做 3D 扭蛋机/盲盒柜，采用方正斜切倒角宽屏柜体（展示窗占宽 85%~94%）+ 厚实外凸倒角窗框 + 暖白顶灯背光 + 下部精工微件（投币口/灯牌），避免瘦长圆柱或扁平塑料感；\n"
+            "3. 画面顶部 37% 为干净柔和渐变或极简顶盖（无白角、无杂乱高光，确保白色系统文字清晰可读）；\n"
+            "4. 底部正中（纵向 86%~100%，圆心 98.4% 处）为系统圆形按钮留出极简奶油面板或柔和浅金同心圆环槽，让按钮自然变身「扭蛋旋钮 / 互动机关」，绝不自绘按钮或文字；"
         ),
         "pendant_extra": (
             "超萌 3D 毛绒主角两只小爪子水平扒在红包顶沿（跨坐顶边中段），俏皮探出半个毛绒圆脑袋与耳朵，两侧点缀闪耀暖金小星星，轮廓干净无杂边"
@@ -1036,6 +1095,54 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
             "固定机位，宏大炫目的高饱和金色圣光体积光柱从画面中心向外旋转辐射，漫天发光金羽与璀璨 3D 金箔光粒朝镜头扑面飞舞，神圣耀斑呼吸闪烁，史诗感拉满、首尾无缝循环。"
         ),
     },
+    "dreamy_3d": {
+        "label": "梦幻国风 / 3D 潮玩立体主体（双层分离 · 整机Q弹动效）",
+        "default_colors": "绯霞流金、深绯星夜天幕、琉璃玉釉与 24K 香槟金",
+        "cover_extra": (
+            "1. 【纯背景氛围底幕（本图不画主角或机器本体，留给 1b 独立蓝幕 3D 主体做整机 Q 弹扭动！）】：绘制一张 3:4 梦幻国风仙境全画幅底幕；\n"
+            "2. 顶部 37%（y=0~468px）为沉静深邃的深绯红/墨蓝星夜天幕与极淡远景微星（确保顶部白色昵称与祝福语拥有极致反差可读性）；\n"
+            "3. 中段（38%~82%）为柔和温暖的霞光流金云霭柔光圈（用于稳稳衬托前方悬浮 Q 弹的 3D 立体主体）；\n"
+            "4. 底部（85%~100%，圆心 98.4% 处）自然延伸为软糯绯粉珠光云海与极淡同心微光，承托微信原生「開」按钮，四边无白角、无边框、无文字。"
+        ),
+        "subject_extra": (
+            "【纯蓝幕棚拍独立 3D 主体 · 专供 `hb.py living-cover` 光学抠图与整机 Q 弹扭动】：\n"
+            "在**绝对均匀、纯平无阴影的纯色抠像亮蓝背景（#0038FF）**正中央，单独绘制一件高精度 Octane / C4D 光线追踪级 3D 立体主体（如：琉璃玉釉国风海棠花窗扭蛋机、或独立 3D 潮玩招财机台/吉祥物）：\n"
+            "1. 【强 3D 立体层次】：厚实斜切倒角外凸框体 + 通透玻璃折射 + 暖白内置顶灯背光 + 精致立体小配件（如 24K 鎏金旋钮、暖光出蛋口、两只俏皮小机脚），绝非扁平贴纸或瘦长圆柱；\n"
+            "2. 【四边安全留白】：主体四周至少保留 ≥12% 纯净 #0038FF 蓝幕边距，绝对不触碰、不被画布四边裁切；\n"
+            "3. 主体色系使用暖金、朱砂红、羊脂玉白等暖调（避开冷蓝色机身以防抠图误伤），无底座投影、无地面反光、无任何文字。"
+        ),
+        "pendant_extra": (
+            "同源材质的高精 3D 琉璃玉釉/鎏金顶部破框小主件（如盘云跃顶的琉璃金鲤或跨坐顶边萌宠），跨坐红包顶边中段、轮廓圆润饱满、四边留白充足不触边"
+        ),
+        "bubble_extra": "与顶部挂件同源的 3D 迷你探头头像/琉璃小饰件（1:1 正方画幅、四周留白 ≥20%、轮廓厚实高反差，缩到聊天小气泡上依然清晰可爱）",
+        "video_extra": (
+            "整机或核心 3D 主体在梦幻云海前欢快悬浮弹性扭摆、Q 弹挤压拉伸，流金光纱与温柔星尘粒子缓缓升腾旋转，首尾完美无缝循环。"
+        ),
+    },
+    "studio_3d": {
+        "label": "通用 3D 立体棚拍（潮玩/产品/雕塑/装置 · 双层分离 + 光影动效）",
+        "default_colors": "高反差品牌主色、柔光棚拍高光与暖金/冷白轮廓光",
+        "cover_extra": (
+            "1. 【纯背景氛围舞台底幕（本图不画主角或产品本体，留给 1b 独立 3D 主体做光影+整机动效！）】：绘制一张 3:4 电影级立体棚拍背景舞台；\n"
+            "2. 顶部 37%（y=0~468px）保持干净沉稳的深色/渐变负空间与柔和远景光晕（确保微信顶部白色昵称与祝福语高反差清晰可读）；\n"
+            "3. 中段（38%~82%）为带景深虚化与柔光聚光台的氛围空间（稳稳承接前方悬浮或伫立的 3D 主体）；\n"
+            "4. 底部（85%~100%，圆心 98.4% 处）自然延续舞台材质纹理、光带或微光环承托微信原生「開」按钮，四边无白角、无边框、无文字。"
+        ),
+        "subject_extra": (
+            "【纯色幕独立 3D 棚拍主体 · 适配任意 3D 潮玩/盲盒/商业礼盒产品/金属玉雕/赛博机甲/机械装置】：\n"
+            "在**绝对均匀、纯平无阴影的纯亮蓝幕（#0038FF）**（若主体自身包含大面积蓝色则改用纯亮绿幕 **#00FF44**）正中央，单独绘制一件 Octane / C4D / Redshift 离线光追渲染级的 3D 立体主体：\n"
+            "1. 【三点棚拍布光（绝不发平！）】：45° 柔光箱主光塑造清晰受光面与明暗交界线 + 高反差背边缘轮廓光（Rim Light）把主体彻底从背景抠出 + 细腻环境反光与真实 AO 环境遮蔽；\n"
+            "2. 【真 3D 几何纵深】：采用微透视 3/4 立体视角、厚实倒角/斜切边缘、可信材质反射（哑光磨砂/珠光烤漆/玻璃折射/拉丝金属/植绒绒毛）——严禁画成正面死平贴纸、廉价塑料低模或无意义的瘦长圆柱；\n"
+            "3. 【四边安全留白】：主体四周至少保留 ≥12% 纯净背景边距，绝对不触碰、不被画布四边裁切；无地面投影、无支架、无任何文字。"
+        ),
+        "pendant_extra": (
+            "同源 Octane 3D 材质的顶部破框立体小主件/角饰（跨坐顶边中段或全包两顶角），轮廓立体饱满、高光锐利、四边留白充足不触边"
+        ),
+        "bubble_extra": "同源 3D 材质的迷你探头头像/立体徽章（1:1 正方画幅、四周留白 ≥20%、强边缘高光，缩到聊天小气泡上依然一眼认出）",
+        "video_extra": (
+            "固定机位，棚拍主光束与高光流金扫光斜掠过 3D 立体表面，细腻轮廓光呼吸闪烁、主体微微弹性律动，景深光斑缓缓浮动，首尾无缝循环。"
+        ),
+    },
 }
 
 
@@ -1043,7 +1150,7 @@ def build_gpt_layered_prompts(
     mascot_desc: str,
     theme_desc: str = "新春招财喜庆国潮",
     color_palette: Optional[str] = None,
-    style: Literal["standard", "packaging", "obsidian_gold", "peek_interact", "night_firework", "angel_wings"] = "standard",
+    style: Literal["standard", "packaging", "obsidian_gold", "peek_interact", "night_firework", "angel_wings", "dreamy_3d", "studio_3d"] = "standard",
 ) -> dict[str, str]:
     """Generate anti-UI-pollution, anti-corner-gap, safe-zone-compliant prompts for full-suite cover creation."""
     preset = PROMPT_STYLE_PRESETS.get(style)
@@ -1053,7 +1160,7 @@ def build_gpt_layered_prompts(
     palette = color_palette or preset["default_colors"]
     style_tag = f"（风格范式：{preset['label']}）" if style != "standard" else ""
 
-    return {
+    prompts = {
         "1_普通/视频底图_AI提示词 (支持附参考图)": (
             f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张 3:4 竖版全画幅节庆插画原画{style_tag}（非手机界面、非卡片mockup）。\n"
             f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。\n"
@@ -1085,3 +1192,11 @@ def build_gpt_layered_prompts(
             f"{preset['video_extra']}"
         ),
     }
+    if "subject_extra" in preset:
+        prompts["1b_独立3D主体_纯色幕棚拍提示词 (配合 living-cover 3D光效与整机动效)"] = (
+            f"请保持与底幕一致的视觉风格与配色（{palette}），绘制独立 3D 主体：{mascot_desc}（主题：{theme_desc}）。\n"
+            f"{preset['subject_extra']}\n"
+            f"【生成后一步合成为带 3D 轮廓光/扫光/景深视差的动态封面】：\n"
+            f"`uv run scripts/hb.py living-cover --bg <1_纯底幕图> --subject <1b_纯色幕3D主体> --out build/cover_video.mp4 --static-out build/cover.jpg --motion wiggle_bounce --lighting warm_gold`"
+        )
+    return prompts

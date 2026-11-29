@@ -69,9 +69,34 @@
 | :--- | :--- | :--- | :--- |
 | **`packaging`** | 实物 / 零食包装破框拟态 | 把 3:4 主封面伪装成真实立体包装正面（袋身不重复画主角）；顶部净色袋面衬白字；唯一巨型立体零食/主角跨坐顶沿冲出破框；底部圆心 `98.4%` 留作借位封口贴。 | 挂件：`gold_explosion`<br>视频：`burst_gold` |
 | **`obsidian_gold`** | 暗黑鎏金 / 3D 浮雕碎光 | 黑曜石纯黑暗底 + 3D 液态流动鎏金与冰蓝琉璃浮雕；三面外框挂件须在两顶角做实体羽翼/云角全包覆（零露方角）。 | 挂件：`gold_explosion` 或 `sparkle_breathe`<br>视频：`burst_gold` 或 `gold_sweep` |
-| **`peek_interact`** | 萌宠探头破框 + 借位机关 | 顶盖挂件由主角扒边探头；主封面改为互动场景（如透明扭蛋球仓、满满元宝箱），底部 `98.4%` 配同心浅金槽环让「開」字严丝合缝变身旋钮。 | 挂件：`bounce_peek` 或 `gold_explosion`<br>视频：`burst_gold` |
+| **`peek_interact`** | 萌宠探头破框 + 借位机关 | 顶盖挂件由主角扒边探头；主封面改为互动场景（如宽窗透明扭蛋球仓、满满元宝箱），底部 `98.4%` 配同心浅金槽环让「開」字严丝合缝变身旋钮。 | 挂件：`bounce_peek` 或 `gold_explosion`<br>视频：`burst_gold` |
 | **`night_firework`** | 暗夜霓虹满屏真烟花 | 深墨蓝星空底衬托顶部白字，主体带强霓虹边缘光；**严禁生成静态顶部弧形烟花贴图**，直接用内置 `firework_burst` 纯程序化引擎输出覆盖顶宽两角+左右双侧瀑布的连续拉丝真烟花，配合 `firework_blast` 满屏稳固无抖动真烟花。 | 挂件：`firework_burst`（输 `none`）<br>视频：`firework_blast` |
 | **`angel_wings`** | 高饱和神圣金光西方天使光翼 | 极高饱和度炽热流金 + 圣光体积射线 + 皇家深蓝/绯金天穹；一对巨大对称西方金光大天使翅膀从两顶角**完全包覆卡片方角**并向左右两侧霸气展开，纯脚本驱动翅膀真实优雅扇动。 | 挂件：`wing_flap`<br>视频：`angel_radiance` |
+| **`dreamy_3d`** | 梦幻国风 / 3D 潮玩双层分离（整机 Q 弹） | **1_底幕**纯画深绯星夜与云海（不画本体）；**1b_独立3D主体**在纯蓝幕 `#0038FF` 棚拍高精 Octane 3D 潮玩/机台，配合 `hb.py living-cover` 实现整机悬浮 Q 弹扭动 + 轮廓光/扫光/2.5D 视差 + 第 0 帧端正静态图。 | 封面：`living-cover --motion wiggle_bounce --lighting warm_gold`<br>挂件：`float` / `bounce_peek` |
+| **`studio_3d`** | 通用 3D 立体棚拍（潮玩/产品/雕塑/机甲/礼盒） | **1_底幕**纯画 3:4 棚拍舞台负空间；**1b_独立3D主体**在纯蓝/绿幕按「三点布光 + 3/4 微透视倒角」棚拍，配合 `living-cover --lighting studio_rim\|cyber_neon\|warm_gold` 叠加实时轮廓光、表面扫光与背后体积光。 | 封面：`living-cover --lighting studio_rim`<br>单图扫光：`quick-video --preset studio_3d_sweep` |
+
+> **通用 3D 立体感与光效指南（仅 3D 立体风格适用；2D 扁平/工笔/插画/像素等风格完全跳过本节，不受影响）**：
+>
+> **一、三点棚拍布光公式（解决 3D 发平/贴纸感）**：
+> - **主光 Key Light**：45° 顶部柔光箱打亮受光面与明暗交界线，建立体积厚度；
+> - **轮廓光 Rim Light**：高反差背边缘轮廓光将主体与底幕彻底剥离（`living-cover --lighting studio_rim|warm_gold|cyber_neon` 可在视频期自动补强动态轮廓光与表面扫光）；
+> - **环境反射 Fill + 背后体积光**：让底幕光色温柔漫反射到主体暗部，并在主体背后渲染体积光束（前景物理遮挡后方光柱，瞬间拉开景深）。
+>
+> **二、5 大通用 3D 材质光追关键词**：
+> | 3D 题材 | 推荐材质与光效关键词 |
+> | :--- | :--- |
+> | 潮玩盲盒 / 植绒毛绒 | `Octane render, blind-box vinyl & soft flocked plush texture, subsurface scattering, 45-degree softbox key light, crisp rim highlight` |
+> | 商业产品 / 3D 礼盒 / 机台 | `C4D Redshift studio product shot, beveled chamfered frame, subtle 3/4 perspective depth, brushed champagne metal, warm internal LED backlight` |
+> | 陶瓷 / 琉璃 / 玉雕 | `translucent liuli glass & glazed ceramic, Fresnel rim reflections, caustic warm inner glow, studio softbox specular` |
+> | 液态金属 / 鎏金雕塑 | `liquid 24K brushed gold relief, high-contrast studio specular, anisotropic metal reflections, deep velvet ambient occlusion` |
+> | 赛博机甲 / 透明亚克力 | `frosted acrylic & anodized metal, split cyan-magenta neon rim light, crisp bevel highlights, deep dark studio stage` |
+>
+> **三、通用 3D 防翻车 5 条铁律（适用于一切 3D 角色、产品与装置）**：
+> 1. **优先 AI 光追而非纯代码 WebGL 低模**：质感核心必须依赖 Octane/C4D 级离线光追，再由本地脚本注入动态光效与弹性运动。
+> 2. **微透视 + 倒角 + 拒绝无意义圆柱/死平色块**：所有 3D 壳体/礼盒/产品须有厚实倒角与微透视受光面，机台/展柜类保持宽幅窗口（85%–94%）与实体微件细节。
+> 3. **单图补光 vs 分层动效分清入口**：单张成品 3D 封面用 `quick-video --preset studio_3d_sweep`（锁机位加棚拍扫光与轮廓泛光）；要让主体「活起来」扭摆/悬浮并带 2.5D 景深视差，必须用 `studio_3d` / `dreamy_3d` 双层分离配 `living-cover`。
+> 4. **双方案静帧择优再进动效**：复杂 3D 主体先并行出 2 版静帧对齐结构与布光，选定后再批量渲染 72 帧。
+> 5. **满幅裁切必清四角白角**：原图生成或缩放裁切时核查四极角，确保无几像素白角残留。
 
 ---
 

@@ -22,7 +22,7 @@ if str(ROOT_DIR) not in sys.path:
 
 import toolkit  # noqa: E402
 from toolkit.cli import main as cli_main  # noqa: E402
-from toolkit.image_ops import PROMPT_STYLE_CHOICES  # noqa: E402
+from toolkit.image_ops import PROMPT_STYLE_CHOICES, cutout_solid_background  # noqa: E402
 from toolkit.specs import (  # noqa: E402
     BUBBLE_PENDANT_FORBIDDEN_RECT,
     BUBBLE_PENDANT_SIZE,
@@ -105,6 +105,8 @@ class SmokeTestSuite(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertTrue(md_path.is_file())
                 self.assertGreaterEqual(len(prompts), 4)
+                if style in ("studio_3d", "dreamy_3d"):
+                    self.assertTrue(any("1b_" in k for k in prompts.keys()))
 
     def test_diagnose_pendant_clean_and_violating(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -362,6 +364,92 @@ class SmokeTestSuite(unittest.TestCase):
             code_v, res_v = _run_cli(["validate", str(video_mp4), "--type", "cover_video"])
             self.assertEqual(code_v, 0, f"Video validation failed: {res_v}")
             self.assertTrue(res_v["passed"])
+
+            video_3d_mp4 = tmp / "cover_3d_sweep.mp4"
+            c3, r3 = _run_cli(
+                [
+                    "quick-video",
+                    str(cover_jpg),
+                    str(video_3d_mp4),
+                    "--preset",
+                    "studio_3d_sweep",
+                    "--duration",
+                    "1.2",
+                    "--fps",
+                    "24",
+                ]
+            )
+            self.assertEqual(c3, 0)
+            self.assertEqual(r3["preset"], "studio_3d_sweep")
+            cv3, rv3 = _run_cli(["validate", str(video_3d_mp4), "--type", "cover_video"])
+            self.assertEqual(cv3, 0, f"studio_3d_sweep validation failed: {rv3}")
+            self.assertTrue(rv3["passed"])
+
+    def test_chroma_blue_cutout_and_living_cover(self) -> None:
+        # 1. Pure chroma-blue cutout preserves warm 3D interior & clears corners cleanly
+        chroma_img = Image.new("RGB", (320, 320), (0, 56, 255))
+        draw = ImageDraw.Draw(chroma_img)
+        draw.rounded_rectangle((70, 55, 250, 265), radius=32, fill=(215, 58, 46), outline=(245, 205, 110), width=10)
+        draw.ellipse((110, 95, 210, 195), fill=(252, 232, 165))
+
+        cut, mode_tag = cutout_solid_background(chroma_img, bg_mode="auto")
+        self.assertEqual(mode_tag, "auto->chroma_blue")
+        arr = np.asarray(cut, dtype=np.uint8)
+        self.assertEqual(int(arr[0, 0, 3]), 0)
+        self.assertEqual(int(arr[0, -1, 3]), 0)
+        self.assertEqual(int(arr[-1, 0, 3]), 0)
+        self.assertEqual(int(arr[-1, -1, 3]), 0)
+        self.assertEqual(int(arr[160, 160, 3]), 255)
+        self.assertGreater(int(arr[160, 160, 0]), 230)
+
+        if not shutil.which("ffmpeg"):
+            return
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            bg_path = tmp / "bg.jpg"
+            sub_path = tmp / "subject_blue.png"
+            out_mp4 = tmp / "living_cover.mp4"
+            out_jpg = tmp / "living_cover.jpg"
+
+            bg = Image.new("RGB", (540, 720), (145, 28, 36))
+            bg.save(bg_path, quality=92)
+            chroma_img.save(sub_path)
+
+            code, res = _run_cli(
+                [
+                    "living-cover",
+                    "--bg",
+                    str(bg_path),
+                    "--subject",
+                    str(sub_path),
+                    "--out",
+                    str(out_mp4),
+                    "--static-out",
+                    str(out_jpg),
+                    "--motion",
+                    "wiggle_bounce",
+                    "--lighting",
+                    "cyber_neon",
+                    "--duration",
+                    "1.2",
+                    "--fps",
+                    "24",
+                ]
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(res["bg_mode_resolved"], "auto->chroma_blue")
+            self.assertEqual(res["lighting"], "cyber_neon")
+            self.assertTrue(res["parallax"])
+            self.assertTrue(out_mp4.is_file())
+            self.assertTrue(out_jpg.is_file())
+
+            c_cov, r_cov = _run_cli(["validate", str(out_jpg), "--type", "cover"])
+            self.assertEqual(c_cov, 0, f"Living static cover validation failed: {r_cov}")
+            c_vid, r_vid = _run_cli(["validate", str(out_mp4), "--type", "cover_video"])
+            self.assertEqual(c_vid, 0, f"Living video validation failed: {r_vid}")
+            self.assertFalse(r_vid["meta"].get("has_audio", False))
+
 
 
 if __name__ == "__main__":

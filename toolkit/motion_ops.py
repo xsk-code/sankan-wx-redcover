@@ -27,14 +27,22 @@ from typing import Literal, Optional
 import zipfile
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from .image_ops import clear_forbidden_rect, load_rgba, quantize_pil_rgba, save_png_under_limit
+from .image_ops import (
+    clear_forbidden_rect,
+    cutout_solid_background,
+    load_rgba,
+    quantize_pil_rgba,
+    save_jpeg_under_limit,
+    save_png_under_limit,
+)
 from .specs import (
     COVER_PENDANT_FORBIDDEN_RECT,
     COVER_PENDANT_SAFE_BYTES,
     COVER_PENDANT_SEQ_MAX_ZIP_BYTES,
     COVER_PENDANT_SIZE,
+    COVER_SAFE_BYTES,
     COVER_SEQ_MAX_ZIP_BYTES,
     COVER_SIZE,
     COVER_VIDEO_SPEC,
@@ -77,6 +85,7 @@ QuickVideoPreset = Literal[
     "burst_gold",
     "firework_blast",
     "angel_radiance",
+    "studio_3d_sweep",
 ]
 QUICK_VIDEO_PRESET_CHOICES: tuple[str, ...] = (
     "gold_bokeh",
@@ -86,6 +95,24 @@ QUICK_VIDEO_PRESET_CHOICES: tuple[str, ...] = (
     "burst_gold",
     "firework_blast",
     "angel_radiance",
+    "studio_3d_sweep",
+)
+
+LivingMotion = Literal["wiggle_bounce", "float_breath", "excited_shimmy", "swing_hop"]
+LIVING_MOTION_CHOICES: tuple[str, ...] = (
+    "wiggle_bounce",
+    "float_breath",
+    "excited_shimmy",
+    "swing_hop",
+)
+
+LivingLighting = Literal["warm_gold", "studio_rim", "cyber_neon", "dreamy_halo", "none"]
+LIVING_LIGHTING_CHOICES: tuple[str, ...] = (
+    "warm_gold",
+    "studio_rim",
+    "cyber_neon",
+    "dreamy_halo",
+    "none",
 )
 
 
@@ -1518,6 +1545,44 @@ def render_quick_loop_video_from_static(
                     gs = max(0.0, math.sin(math.pi * gt)) ** 2.0
                     _add_star_glint(fx, gx_p, gy_p, glen * (0.8 + 0.7 * gs), (1.0, 0.94, 0.62), gs * 1.05)
 
+            elif preset == "studio_3d_sweep":
+                # Rock-steady 3D studio enhancement for single-image 3D covers:
+                # luma-weighted specular sweep + soft dual-side depth rim glow + clean studio star glints
+                frame_base = base_f
+                top_safe = np.clip((ny - np.float32(0.32)) / np.float32(0.14), 0.15, 1.0)
+                spec_gain = np.power(shimmer_gain, np.float32(1.25)) * top_safe
+
+                pos1 = -0.35 + t * 2.08
+                beam_hi = np.exp(-(((diag_coord - np.float32(pos1)) / np.float32(0.068)) ** 2)) * np.float32(0.62)
+                beam_wide = np.exp(-(((diag_coord - np.float32(pos1 - 0.03)) / np.float32(0.19)) ** 2)) * np.float32(0.22)
+                sweep = (beam_hi + beam_wide) * spec_gain
+                fx[:, :, 0] += sweep * np.float32(1.00)
+                fx[:, :, 1] += sweep * np.float32(0.95)
+                fx[:, :, 2] += sweep * np.float32(0.84)
+
+                # Subtle dual-side studio silhouette/depth breathing glow in the middle subject zone
+                mid_y = np.exp(-(((ny - np.float32(0.58)) / np.float32(0.24)) ** 2))
+                side_l = np.exp(-(((nx - np.float32(0.14)) / np.float32(0.16)) ** 2)) * mid_y
+                side_r = np.exp(-(((nx - np.float32(0.86)) / np.float32(0.16)) ** 2)) * mid_y
+                br = np.float32(0.12 + 0.08 * math.sin(theta))
+                fx[:, :, 0] += (side_l + side_r) * br * np.float32(1.00)
+                fx[:, :, 1] += (side_l + side_r) * br * np.float32(0.88)
+                fx[:, :, 2] += (side_l + side_r) * br * np.float32(0.64)
+
+                for k in range(22):
+                    local_t = (t + float(p_phase[k])) % 1.0
+                    y = (py_start[k] - local_t * 170.0) % th
+                    if y < th * 0.34:
+                        continue
+                    x = px[k] + 10.0 * math.sin(2.0 * math.pi * local_t)
+                    alp = 0.42 * (math.sin(math.pi * local_t) ** 1.3)
+                    _add_soft_dot(fx, x, y, float(pr[k]) * 0.65, (1.0, 0.96, 0.86), alp)
+
+                for gx_p, gy_p, glen, gphase in glint_pts:
+                    gt = (t + gphase) % 1.0
+                    gs = max(0.0, math.sin(math.pi * gt)) ** 2.6
+                    _add_star_glint(fx, gx_p, gy_p, glen * (0.55 + 0.45 * gs), (1.0, 0.97, 0.88), gs * 0.85)
+
             blended = _screen_blend(frame_base, fx)
             out_u8 = np.clip(blended * 255.0 + 0.5, 0, 255).astype(np.uint8)
             frame_pil = Image.fromarray(out_u8, mode="RGB")
@@ -1565,3 +1630,544 @@ def render_quick_loop_video_from_static(
         "bytes": out_mp4.stat().st_size,
         "size_kb": round(out_mp4.stat().st_size / 1024, 1),
     }
+
+
+def _living_motion_params(phi: float, motion: LivingMotion) -> dict[str, float]:
+    """
+    Compute seamless periodic elastic motion parameters.
+    All offsets/angles/bends evaluate to 0 (and sy_el == 1.0) at phi == 0 so Frame 0 is 100% upright & centered.
+    """
+    if motion == "float_breath":
+        return {
+            "dx_sway": 8.0 * math.sin(2.0 * phi),
+            "dy_hop": -18.0 * math.sin(2.0 * phi),
+            "theta_rad": math.radians(3.5 * math.sin(2.0 * phi)),
+            "sy_el": 1.0 + 0.030 * math.sin(2.0 * phi),
+            "bend_amp": 10.0 * math.sin(2.0 * phi),
+            "shear_amp": -6.0 * math.sin(2.0 * phi),
+            "persp_amp": 0.015 * math.sin(2.0 * phi),
+            "kick_amp": 4.0 * math.sin(2.0 * phi),
+        }
+    if motion == "excited_shimmy":
+        return {
+            "dx_sway": 18.0 * math.sin(2.0 * phi) + 8.0 * math.sin(6.0 * phi),
+            "dy_hop": -14.0 * math.sin(4.0 * phi),
+            "theta_rad": math.radians(7.5 * math.sin(2.0 * phi) + 4.5 * math.sin(6.0 * phi)),
+            "sy_el": 1.0 + 0.060 * math.sin(4.0 * phi) + 0.020 * math.sin(8.0 * phi),
+            "bend_amp": 24.0 * math.sin(2.0 * phi) + 12.0 * math.sin(6.0 * phi),
+            "shear_amp": -16.0 * math.sin(2.0 * phi) + 8.0 * math.sin(6.0 * phi),
+            "persp_amp": 0.038 * math.sin(2.0 * phi),
+            "kick_amp": 12.0 * math.sin(2.0 * phi),
+        }
+    if motion == "swing_hop":
+        return {
+            "dx_sway": 24.0 * math.sin(2.0 * phi),
+            "dy_hop": -20.0 * math.sin(4.0 * phi),
+            "theta_rad": math.radians(11.0 * math.sin(2.0 * phi)),
+            "sy_el": 1.0 + 0.055 * math.sin(4.0 * phi),
+            "bend_amp": 18.0 * math.sin(2.0 * phi),
+            "shear_amp": -18.0 * math.sin(2.0 * phi),
+            "persp_amp": 0.035 * math.sin(2.0 * phi),
+            "kick_amp": 14.0 * math.sin(2.0 * phi),
+        }
+    # Default: "wiggle_bounce" — joyous Pixar-style 2-cycle S-curve hip-wiggle + squash & stretch
+    return {
+        "dx_sway": 26.0 * math.sin(2.0 * phi),
+        "dy_hop": -16.0 * math.sin(4.0 * phi) - 5.0 * math.sin(2.0 * phi),
+        "theta_rad": math.radians(9.5 * math.sin(2.0 * phi) + 2.5 * math.sin(6.0 * phi)),
+        "sy_el": 1.0 + 0.068 * math.sin(4.0 * phi),
+        "bend_amp": 30.0 * math.sin(2.0 * phi) + 10.0 * math.sin(4.0 * phi),
+        "shear_amp": -22.0 * math.sin(2.0 * phi),
+        "persp_amp": 0.045 * math.sin(2.0 * phi),
+        "kick_amp": 14.0 * math.sin(2.0 * phi),
+    }
+
+
+def _warp_subject_elastic(
+    src_arr: np.ndarray,
+    canvas_size: tuple[int, int],
+    cx0: float,
+    cy0: float,
+    base_scale: float,
+    p: dict[str, float],
+) -> Image.Image:
+    """Vectorized NumPy subpixel bilinear ROI warp with volume-preserving squash & stretch."""
+    W, H = canvas_size
+    sh, sw, _ = src_arr.shape
+    scx = 0.5 * sw
+    scy = 0.5 * sh
+    half_h = max(1.0, 0.5 * sh)
+    half_w = max(1.0, 0.5 * sw)
+
+    sy_el = p["sy_el"]
+    sx_el = 1.0 / math.sqrt(max(0.5, sy_el))
+    sx = base_scale * sx_el
+    sy = base_scale * sy_el
+
+    cx = cx0 + p["dx_sway"]
+    cy = cy0 + p["dy_hop"]
+    cos_t = math.cos(p["theta_rad"])
+    sin_t = math.sin(p["theta_rad"])
+
+    pad_w = int(math.ceil(sw * base_scale * 0.80 + 130))
+    pad_h = int(math.ceil(sh * base_scale * 0.78 + 110))
+    rx0 = max(0, int(cx0) - pad_w)
+    rx1 = min(W, int(cx0) + pad_w)
+    ry0 = max(0, int(cy0) - pad_h)
+    ry1 = min(H, int(cy0) + pad_h)
+    if rx0 >= rx1 or ry0 >= ry1:
+        return Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+    yy, xx = np.mgrid[ry0:ry1, rx0:rx1].astype(np.float32)
+    dx = xx - np.float32(cx)
+    dy = yy - np.float32(cy)
+    lx = np.float32(cos_t) * dx + np.float32(sin_t) * dy
+    ly = np.float32(-sin_t) * dx + np.float32(cos_t) * dy
+
+    u0 = lx / np.float32(sx)
+    v0 = ly / np.float32(sy)
+    vn = np.clip(v0 / np.float32(half_h), -1.25, 1.25)
+    un = np.clip(u0 / np.float32(half_w), -1.25, 1.25)
+
+    bend_x = np.float32(p["bend_amp"]) * (vn * vn - np.float32(0.36))
+    shear_x = np.float32(p["shear_amp"]) * vn
+    persp = np.float32(1.0) + np.float32(p["persp_amp"]) * vn
+    kick_y = np.float32(p["kick_amp"]) * un * np.maximum(np.float32(0.0), vn)
+
+    u = (u0 - bend_x - shear_x) / persp + np.float32(scx)
+    v = (v0 - kick_y) + np.float32(scy)
+
+    valid = (u >= 0.0) & (u <= sw - 1.001) & (v >= 0.0) & (v <= sh - 1.001)
+    uc = np.clip(u, 0.0, sw - 1.001)
+    vc = np.clip(v, 0.0, sh - 1.001)
+    x_i = uc.astype(np.int32)
+    y_i = vc.astype(np.int32)
+    fx = (uc - x_i)[:, :, None]
+    fy = (vc - y_i)[:, :, None]
+
+    c00 = src_arr[y_i, x_i]
+    c10 = src_arr[y_i, x_i + 1]
+    c01 = src_arr[y_i + 1, x_i]
+    c11 = src_arr[y_i + 1, x_i + 1]
+
+    sampled = (
+        c00 * (1.0 - fx) * (1.0 - fy)
+        + c10 * fx * (1.0 - fy)
+        + c01 * (1.0 - fx) * fy
+        + c11 * fx * fy
+    )
+    sampled *= valid[:, :, None]
+
+    out = np.zeros((H, W, 4), dtype=np.uint8)
+    out[ry0:ry1, rx0:rx1] = np.clip(sampled + 0.5, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, mode="RGBA")
+
+
+def _apply_3d_subject_lighting(
+    sub_frame: Image.Image,
+    cx: float,
+    cy: float,
+    half_w: float,
+    half_h: float,
+    phi: float,
+    lighting: LivingLighting,
+) -> Image.Image:
+    """
+    Inject real-time 3D directional rim light + luma-weighted surface specular sweep strictly inside
+    the active subject alpha bbox (~6ms/frame), giving standalone 3D subjects true studio depth.
+    """
+    if lighting == "none":
+        return sub_frame
+
+    bbox = sub_frame.getbbox()
+    if not bbox:
+        return sub_frame
+    pad = 8
+    x0 = max(0, bbox[0] - pad)
+    y0 = max(0, bbox[1] - pad)
+    x1 = min(sub_frame.width, bbox[2] + pad)
+    y1 = min(sub_frame.height, bbox[3] + pad)
+
+    patch = sub_frame.crop((x0, y0, x1, y1))
+    arr = np.asarray(patch, dtype=np.float32)
+    alpha01 = arr[:, :, 3] / np.float32(255.0)
+    a_blur = np.asarray(patch.getchannel("A").filter(ImageFilter.GaussianBlur(radius=6.0)), dtype=np.float32) / np.float32(255.0)
+    rim = np.clip((alpha01 - a_blur) * np.float32(2.8), 0.0, 1.0) * (alpha01 > np.float32(0.12))
+
+    ph, pw = arr.shape[:2]
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+    nx = (xx - np.float32(cx)) / np.float32(max(1.0, half_w))
+    ny = (yy - np.float32(cy)) / np.float32(max(1.0, half_h))
+
+    rgb01 = arr[:, :, :3] / np.float32(255.0)
+    luma = np.float32(0.299) * rgb01[:, :, 0] + np.float32(0.587) * rgb01[:, :, 1] + np.float32(0.114) * rgb01[:, :, 2]
+
+    t_norm = phi / (2.0 * math.pi)
+    sweep_pos = -1.6 + ((t_norm * 2.0 + 0.12) % 1.0) * 3.2
+    diag = nx * np.float32(0.82) + ny * np.float32(0.57) - np.float32(sweep_pos)
+    sweep_band = np.exp(-((diag / np.float32(0.22)) ** 2)) * (alpha01 > np.float32(0.15))
+    spec = sweep_band * (np.float32(0.26) + np.float32(0.74) * luma)
+
+    fx = np.zeros((ph, pw, 3), dtype=np.float32)
+    if lighting == "warm_gold":
+        dir_w = np.float32(0.55) + np.float32(0.45) * np.clip(
+            nx * np.float32(math.cos(phi)) + ny * np.float32(-0.55), -0.4, 1.0
+        )
+        rim_str = rim * dir_w * np.float32(0.72)
+        fx[:, :, 0] += rim_str * np.float32(1.00) + spec * np.float32(0.32)
+        fx[:, :, 1] += rim_str * np.float32(0.86) + spec * np.float32(0.27)
+        fx[:, :, 2] += rim_str * np.float32(0.42) + spec * np.float32(0.14)
+    elif lighting == "studio_rim":
+        side_w = np.clip(np.abs(nx) * np.float32(1.15) - ny * np.float32(0.25), 0.25, 1.0)
+        rim_str = rim * side_w * np.float32(0.82)
+        fx[:, :, 0] += rim_str * np.float32(1.00) + spec * np.float32(0.36)
+        fx[:, :, 1] += rim_str * np.float32(0.97) + spec * np.float32(0.35)
+        fx[:, :, 2] += rim_str * np.float32(0.90) + spec * np.float32(0.31)
+    elif lighting == "cyber_neon":
+        left_w = np.clip(-nx * np.float32(1.2) + np.float32(0.35), 0.0, 1.0)
+        right_w = np.clip(nx * np.float32(1.2) + np.float32(0.35), 0.0, 1.0)
+        pulse = np.float32(0.78 + 0.22 * math.sin(2.0 * phi))
+        rim_l = rim * left_w * pulse * np.float32(0.95)
+        rim_r = rim * right_w * pulse * np.float32(0.95)
+        fx[:, :, 0] += rim_l * np.float32(0.22) + rim_r * np.float32(1.00) + spec * np.float32(0.22)
+        fx[:, :, 1] += rim_l * np.float32(0.94) + rim_r * np.float32(0.30) + spec * np.float32(0.30)
+        fx[:, :, 2] += rim_l * np.float32(1.00) + rim_r * np.float32(0.88) + spec * np.float32(0.36)
+    else:  # dreamy_halo
+        dir_w = np.float32(0.60) + np.float32(0.40) * np.clip(-ny * np.float32(0.75) + np.float32(0.35), 0.0, 1.0)
+        rim_str = rim * dir_w * np.float32(0.68)
+        fx[:, :, 0] += rim_str * np.float32(1.00) + spec * np.float32(0.28)
+        fx[:, :, 1] += rim_str * np.float32(0.88) + spec * np.float32(0.24)
+        fx[:, :, 2] += rim_str * np.float32(0.78) + spec * np.float32(0.20)
+
+    blended = _screen_blend(rgb01, fx)
+    mask_keep = (alpha01 > np.float32(0.01))[:, :, None]
+    out_rgb = np.where(mask_keep, blended * np.float32(255.0), arr[:, :, :3])
+    out_arr = np.dstack([np.clip(out_rgb + 0.5, 0, 255), arr[:, :, 3]]).astype(np.uint8)
+
+    out_img = sub_frame.copy()
+    out_img.paste(Image.fromarray(out_arr, mode="RGBA"), (x0, y0))
+    return out_img
+
+
+def _add_volumetric_backlight_rays(
+    bg_arr: np.ndarray,
+    xx: np.ndarray,
+    yy: np.ndarray,
+    cx: float,
+    cy: float,
+    tw: int,
+    th: int,
+    phi: float,
+    lighting: LivingLighting,
+) -> None:
+    """Add soft volumetric light rays BEHIND the foreground 3D subject to create instant depth occlusion."""
+    if lighting == "none":
+        return
+    dx = (xx - np.float32(cx)) / np.float32(tw)
+    dy = (yy - np.float32(cy)) / np.float32(tw)
+    r = np.sqrt(dx * dx + dy * dy) + np.float32(1e-5)
+    ang = np.arctan2(dy, dx)
+
+    rays = np.power(
+        np.clip(np.float32(0.5) + np.float32(0.5) * np.cos(ang * np.float32(12.0) - np.float32(phi)), 0.0, 1.0),
+        np.float32(3.2),
+    )
+    top_protect = np.clip((yy - np.float32(th * 0.28)) / np.float32(th * 0.16), 0.12, 1.0)
+    mask = np.exp(-((r / np.float32(0.52)) ** 2)) * np.clip(r * np.float32(3.2), 0.0, 1.0) * top_protect
+
+    if lighting == "warm_gold":
+        col, gain = (1.00, 0.82, 0.34), 0.16 + 0.06 * math.sin(2.0 * phi)
+    elif lighting == "studio_rim":
+        col, gain = (1.00, 0.96, 0.88), 0.10 + 0.04 * math.sin(2.0 * phi)
+    elif lighting == "cyber_neon":
+        col, gain = (0.28, 0.88, 1.00), 0.16 + 0.06 * math.sin(2.0 * phi)
+    else:  # dreamy_halo
+        col, gain = (1.00, 0.84, 0.72), 0.13 + 0.05 * math.sin(2.0 * phi)
+
+    field = rays * mask * np.float32(gain)
+    bg_arr[:, :, 0] += np.float32(255.0) * field * np.float32(col[0])
+    bg_arr[:, :, 1] += np.float32(255.0) * field * np.float32(col[1])
+    bg_arr[:, :, 2] += np.float32(255.0) * field * np.float32(col[2])
+
+
+def render_living_subject_video(
+    bg_path: Path | str,
+    subject_path: Path | str,
+    out_mp4_path: Path | str,
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+    motion: LivingMotion = "wiggle_bounce",
+    lighting: LivingLighting = "warm_gold",
+    parallax: bool = True,
+    duration_sec: float = 3.0,
+    fps: int = 24,
+    subject_scale: float = 0.72,
+    center_y: float = 0.61,
+    with_ribbons: bool = True,
+    with_stardust: bool = True,
+    static_out_path: Optional[Path | str] = None,
+) -> dict:
+    """
+    Universal 3D/layered living cover compositor:
+    Extracts standalone subject (chroma-blue/green studio or transparent PNG), renders 2.5D depth parallax
+    backdrop + behind-subject volumetric backlight + dynamic contact shadow, applies elastic whole-body motion,
+    and injects real-time 3D directional rim light + surface specular sweep.
+    Frame 0 is guaranteed 100% upright & centered for seamless static->video handoff.
+    """
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("未找到 ffmpeg，请先安装后再生成视频。")
+    if motion not in LIVING_MOTION_CHOICES:
+        raise ValueError(f"未知整机动效模式: {motion}，可选: {', '.join(LIVING_MOTION_CHOICES)}")
+    if lighting not in LIVING_LIGHTING_CHOICES:
+        raise ValueError(f"未知 3D 光效预设: {lighting}，可选: {', '.join(LIVING_LIGHTING_CHOICES)}")
+    if not (1.0 <= duration_sec <= 3.0):
+        raise ValueError(f"微信动态封面时长需在 1.0~3.0 秒之间（当前: {duration_sec}s）。")
+    if not (12 <= fps <= 30):
+        raise ValueError(f"微信动态封面帧率需在 12~30fps 之间（当前: {fps}fps）。")
+
+    tw, th = COVER_VIDEO_SPEC["recommended_size"]  # 1080 x 1440
+    raw_bg_rgb = load_rgba(bg_path).convert("RGB")
+    if parallax:
+        ow, oh = int(round(tw * 1.06)), int(round(th * 1.06))
+        bg_overscan_f = np.asarray(ImageOps.fit(raw_bg_rgb, (ow, oh), method=Image.Resampling.LANCZOS), dtype=np.float32)
+        ox0 = (ow - tw) // 2
+        oy0 = (oh - th) // 2
+    else:
+        bg_overscan_f = np.asarray(ImageOps.fit(raw_bg_rgb, (tw, th), method=Image.Resampling.LANCZOS), dtype=np.float32)
+        ow, oh, ox0, oy0 = tw, th, 0, 0
+
+    sub_raw = load_rgba(subject_path)
+    sub_cut, bg_mode_resolved = cutout_solid_background(sub_raw, bg_mode=bg_mode)
+    alpha_arr = np.asarray(sub_cut.getchannel("A"), dtype=np.uint8)
+    ys, xs = np.where(alpha_arr > 20)
+    if len(xs) == 0:
+        raise ValueError(f"未能从主体图提取到前景像素（cutout_mode={bg_mode_resolved}），请检查原图或指定 --bg-mode。")
+
+    pad = 6
+    bx0 = max(0, int(xs.min()) - pad)
+    by0 = max(0, int(ys.min()) - pad)
+    bx1 = min(sub_cut.width, int(xs.max()) + 1 + pad)
+    by1 = min(sub_cut.height, int(ys.max()) + 1 + pad)
+    sub_cropped = sub_cut.crop((bx0, by0, bx1, by1))
+    sub_arr = np.asarray(sub_cropped, dtype=np.float32)
+
+    base_scale = min(
+        (tw * subject_scale) / max(1.0, float(sub_cropped.width)),
+        (th * 0.56) / max(1.0, float(sub_cropped.height)),
+    )
+    half_sub_w = 0.5 * sub_cropped.width * base_scale
+    half_sub_h = 0.5 * sub_cropped.height * base_scale
+    cx0 = tw * 0.5
+    cy0 = th * center_y
+    shadow_y = min(th - 180.0, cy0 + sub_cropped.height * base_scale * 0.51)
+    shadow_rx_base = max(120.0, sub_cropped.width * base_scale * 0.34)
+
+    yy, xx = np.mgrid[0:th, 0:tw].astype(np.float32)
+    x_norm = xx / np.float32(tw)
+    v_fade = np.clip((yy - np.float32(540.0)) / np.float32(140.0), 0.0, 1.0) * np.clip(
+        (np.float32(1220.0) - yy) / np.float32(140.0), 0.0, 1.0
+    )
+
+    rng = np.random.default_rng(202888)
+    n_dust = 36
+    dust_bx = np.empty(n_dust, dtype=np.float64)
+    dust_by = np.empty(n_dust, dtype=np.float64)
+    for k in range(n_dust):
+        side = k % 3
+        if side == 0:
+            dust_bx[k] = float(rng.uniform(35, 285))
+            dust_by[k] = float(rng.uniform(530, 1280))
+        elif side == 1:
+            dust_bx[k] = float(rng.uniform(795, 1045))
+            dust_by[k] = float(rng.uniform(530, 1280))
+        else:
+            dust_bx[k] = float(rng.uniform(180, 900))
+            dust_by[k] = float(rng.uniform(1120, 1340))
+    dust_ph = rng.uniform(0.0, 1.0, n_dust)
+    dust_r = rng.uniform(6.0, 15.0, n_dust)
+    dust_dy = rng.uniform(80.0, 165.0, n_dust)
+    dust_sx = rng.uniform(14.0, 32.0, n_dust)
+
+    total_frames = int(round(duration_sec * fps))
+    out_mp4 = Path(out_mp4_path)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    static_info: Optional[dict] = None
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        for i in range(total_frames):
+            t_norm = i / float(total_frames)
+            phi = 2.0 * math.pi * t_norm
+            p = _living_motion_params(phi, motion)
+            pulse4 = 0.5 * (1.0 + math.cos(4.0 * phi - 0.35))
+
+            # 1. Dynamic 2.5D parallax backdrop + behind-subject volumetric rays + contact shadow
+            if parallax:
+                px_off = max(0, min(ow - tw, ox0 - int(round(p["dx_sway"] * 0.22))))
+                py_off = max(0, min(oh - th, oy0 - int(round(p["dy_hop"] * 0.18))))
+                bg_arr = bg_overscan_f[py_off : py_off + th, px_off : px_off + tw].copy()
+            else:
+                bg_arr = bg_overscan_f.copy()
+
+            aura_cx = cx0 + p["dx_sway"] * 0.45
+            aura_cy = cy0 + p["dy_hop"] * 0.45
+            d_halo = ((xx - np.float32(aura_cx)) / np.float32(360.0)) ** 2 + (
+                (yy - np.float32(aura_cy)) / np.float32(350.0)
+            ) ** 2
+            halo_boost = np.exp(-d_halo) * np.float32(0.06 + 0.10 * pulse4)
+            if lighting == "cyber_neon":
+                bg_arr[:, :, 0] += np.float32(255.0) * halo_boost * np.float32(0.32)
+                bg_arr[:, :, 1] += np.float32(255.0) * halo_boost * np.float32(0.76)
+                bg_arr[:, :, 2] += np.float32(255.0) * halo_boost * np.float32(0.95)
+            elif lighting != "none":
+                bg_arr[:, :, 0] += np.float32(255.0) * halo_boost * np.float32(0.70)
+                bg_arr[:, :, 1] += np.float32(215.0) * halo_boost * np.float32(0.62)
+                bg_arr[:, :, 2] += np.float32(140.0) * halo_boost * np.float32(0.42)
+
+            _add_volumetric_backlight_rays(bg_arr, xx, yy, aura_cx, aura_cy, tw, th, phi, lighting)
+
+            hop_norm = max(0.0, min(1.0, (-p["dy_hop"] + 22.0) / 44.0))
+            sh_rx = shadow_rx_base * (1.0 - 0.18 * hop_norm)
+            sh_ry = 32.0 - 7.0 * hop_norm
+            sh_cx = cx0 + p["dx_sway"] * 0.80
+            sh_d = ((xx - np.float32(sh_cx)) / np.float32(sh_rx)) ** 2 + (
+                (yy - np.float32(shadow_y)) / np.float32(sh_ry)
+            ) ** 2
+            sh_val = np.exp(-sh_d) * np.float32(0.32 - 0.13 * hop_norm)
+            bg_arr[:, :, 0] *= 1.0 - sh_val * np.float32(0.72)
+            bg_arr[:, :, 1] *= 1.0 - sh_val * np.float32(0.82)
+            bg_arr[:, :, 2] *= 1.0 - sh_val * np.float32(0.85)
+
+            frame_rgba = Image.fromarray(np.clip(bg_arr, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+
+            # 2. Optional flowing silk ribbons behind subject (warm_gold & dreamy_halo)
+            if with_ribbons and lighting in ("warm_gold", "dreamy_halo"):
+                y_c1 = cy0 - 45.0 + 135.0 * np.sin(x_norm * np.float32(4.4) - np.float32(phi * 2.0 + 0.4))
+                y_c2 = cy0 + 40.0 + 115.0 * np.cos(x_norm * np.float32(3.8) + np.float32(phi * 2.0 - 0.8))
+                d1 = np.abs(yy - y_c1)
+                d2 = np.abs(yy - y_c2)
+                w1 = np.exp(-((d1 / np.float32(26.0)) ** 2)) * np.float32(0.22) + np.exp(
+                    -((d1 / np.float32(5.5)) ** 2)
+                ) * np.float32(0.26)
+                w2 = np.exp(-((d2 / np.float32(20.0)) ** 2)) * np.float32(0.16) + np.exp(
+                    -((d2 / np.float32(5.0)) ** 2)
+                ) * np.float32(0.20)
+                r_alpha = np.clip((w1 + w2) * v_fade, 0.0, 0.42)
+                rib = np.zeros((th, tw, 4), dtype=np.uint8)
+                rib[:, :, 0] = 255
+                rib[:, :, 1] = 228
+                rib[:, :, 2] = 164
+                rib[:, :, 3] = np.clip(r_alpha * 255.0, 0, 255).astype(np.uint8)
+                frame_rgba.alpha_composite(Image.fromarray(rib, mode="RGBA"))
+
+            # 3. Warped living 3D subject + real-time 3D directional rim light & specular sweep
+            sub_frame = _warp_subject_elastic(sub_arr, (tw, th), cx0, cy0, base_scale, p)
+            sub_frame = _apply_3d_subject_lighting(
+                sub_frame,
+                cx0 + p["dx_sway"],
+                cy0 + p["dy_hop"],
+                half_sub_w,
+                half_sub_h,
+                phi,
+                lighting,
+            )
+            frame_rgba.alpha_composite(sub_frame)
+
+            # 4. Optional floating stardust / depth bokeh orbs (avoiding WeChat top text box y=260..535)
+            if with_stardust and lighting != "none":
+                fg_ov = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+                fg_draw = ImageDraw.Draw(fg_ov)
+                for k in range(n_dust):
+                    u = (t_norm + float(dust_ph[k])) % 1.0
+                    env = math.sin(math.pi * u) ** 1.35
+                    px = float(dust_bx[k]) + float(dust_sx[k]) * math.sin(2.0 * math.pi * u + k)
+                    py = float(dust_by[k]) - float(dust_dy[k]) * u
+                    if 140 <= px <= 940 and 260 <= py <= 535:
+                        continue
+                    alp = int(round((145 if lighting == "studio_rim" else 195) * env))
+                    if alp < 8:
+                        continue
+                    if lighting == "cyber_neon":
+                        star_col = (72, 240, 255, alp) if k % 2 == 0 else (255, 86, 224, alp)
+                        orb_col = (72, 240, 255, int(alp * 0.45)) if k % 2 == 0 else (255, 86, 224, int(alp * 0.45))
+                    elif lighting == "studio_rim":
+                        star_col = (255, 250, 232, alp)
+                        orb_col = (255, 242, 210, int(alp * 0.40))
+                    else:
+                        star_col = (255, 240, 185, alp)
+                        orb_col = (255, 224, 152, int(alp * 0.52))
+
+                    if k % 3 == 0 and lighting != "studio_rim":
+                        r = max(2, int(round(float(dust_r[k]) * (0.45 + 0.55 * env))))
+                        inn = max(1, r // 4)
+                        pts = [
+                            (px, py - r),
+                            (px + inn, py - inn),
+                            (px + r, py),
+                            (px + inn, py + inn),
+                            (px, py + r),
+                            (px - inn, py + inn),
+                            (px - r, py),
+                            (px - inn, py - inn),
+                        ]
+                        fg_draw.polygon(pts, fill=star_col)
+                    else:
+                        r = max(2, int(round(float(dust_r[k]) * 0.72)))
+                        fg_draw.ellipse((px - r, py - r, px + r, py + r), fill=orb_col)
+                frame_rgba.alpha_composite(fg_ov)
+
+            frame_rgb = frame_rgba.convert("RGB")
+            if i == 0 and static_out_path:
+                static_cover = frame_rgb.resize(COVER_SIZE, Image.Resampling.LANCZOS)
+                static_info = save_jpeg_under_limit(static_cover, Path(static_out_path), max_bytes=COVER_SAFE_BYTES)
+            frame_rgb.save(tmp_path / f"{i + 1:05d}.jpg", format="JPEG", quality=94)
+
+        cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            str(fps),
+            "-i",
+            str(tmp_path / "%05d.jpg"),
+            "-vf",
+            "scale=in_range=jpeg:out_range=tv,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_range",
+            "tv",
+            "-b:v",
+            "2150k",
+            "-maxrate",
+            "2500k",
+            "-bufsize",
+            "3600k",
+            "-an",
+            "-movflags",
+            "+faststart",
+            "-brand",
+            "mp42",
+            str(out_mp4),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
+
+    res = {
+        "path": str(out_mp4),
+        "motion": motion,
+        "lighting": lighting,
+        "parallax": parallax,
+        "bg_mode_resolved": bg_mode_resolved,
+        "frames": total_frames,
+        "fps": fps,
+        "duration_sec": duration_sec,
+        "bytes": out_mp4.stat().st_size,
+        "size_kb": round(out_mp4.stat().st_size / 1024, 1),
+    }
+    if static_info is not None:
+        res["static_cover"] = static_info
+    return res

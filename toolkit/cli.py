@@ -23,10 +23,13 @@ from .image_ops import (
     split_layered_shaped_master,
 )
 from .motion_ops import (
+    LIVING_LIGHTING_CHOICES,
+    LIVING_MOTION_CHOICES,
     PENDANT_MOTION_CHOICES,
     QUICK_VIDEO_PRESET_CHOICES,
     generate_animated_pendant_zip,
     pack_external_sequence_frames,
+    render_living_subject_video,
     render_quick_loop_video_from_static,
     transcode_video_for_wechat,
 )
@@ -69,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         "--style",
         choices=list(PROMPT_STYLE_CHOICES),
         default="standard",
-        help="高视觉冲击构图范式：standard | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼)",
+        help="高视觉冲击构图范式：standard | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼) | dreamy_3d(梦幻国风3D) | studio_3d(通用3D棚拍双层主体)",
     )
     p_prompts.add_argument("--save", help="可选：保存为 Markdown 文件路径")
 
@@ -96,9 +99,9 @@ def main(argv: list[str] | None = None) -> int:
     p_prep.add_argument("--type", choices=["cover", "bubble"], default="cover", help="cover(1053x1746) 或 bubble(480x384)")
     p_prep.add_argument(
         "--bg-mode",
-        choices=["auto", "keep", "black", "white", "edge"],
+        choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
         default="auto",
-        help="背景抠除模式：auto(自动判别) | black(黑底发光无灰边) | white(白底边缘防误抠) | edge(纯色边缘漫水) | keep(已有透明)",
+        help="背景抠除模式：auto(自动判别) | black(黑底发光无灰边) | white(白底边缘防误抠) | edge(纯色边缘漫水) | chroma_blue(纯蓝幕光学抠图) | chroma_green(纯绿幕光学抠图) | keep(已有透明)",
     )
     p_prep.add_argument(
         "--layout",
@@ -171,10 +174,43 @@ def main(argv: list[str] | None = None) -> int:
         "--preset",
         choices=list(QUICK_VIDEO_PRESET_CHOICES),
         default="gold_bokeh",
-        help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线)",
+        help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线) | studio_3d_sweep(通用3D单图棚拍扫光)",
     )
     p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (1.0~3.0，默认 2.5)")
     p_qvid.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+
+    # 11b. living-cover
+    p_living = sub.add_parser("living-cover", help="【更新点一】独立 3D 主体（支持蓝/绿幕光学抠图）+ 实时3D轮廓光/扫光/2.5D景深视差 + 整机弹性动效 MP4")
+    p_living.add_argument("--bg", required=True, help="3:4 纯氛围背景底图路径")
+    p_living.add_argument("--subject", required=True, help="独立 3D 主体图路径（纯蓝幕 #0038FF / 纯绿幕 / 纯黑白 / 透明 PNG）")
+    p_living.add_argument("--out", required=True, help="输出动态封面 .mp4 路径")
+    p_living.add_argument(
+        "--bg-mode",
+        choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
+        default="auto",
+        help="主体抠图模式（默认 auto 自动识别蓝幕/绿幕/透明/黑白底）",
+    )
+    p_living.add_argument(
+        "--motion",
+        choices=list(LIVING_MOTION_CHOICES),
+        default="wiggle_bounce",
+        help="整机弹性动效：wiggle_bounce(Q弹扭摆) | float_breath(仙气悬浮) | excited_shimmy(蓄力微颤) | swing_hop(欢快摇跳)",
+    )
+    p_living.add_argument(
+        "--lighting",
+        choices=list(LIVING_LIGHTING_CHOICES),
+        default="warm_gold",
+        help="3D 实时立体光效：warm_gold(暖金轮廓光+体积背光) | studio_rim(商业棚拍双侧轮廓光) | cyber_neon(赛博青紫双色霓虹边光) | dreamy_halo(梦幻柔光晕) | none(无额外光效)",
+    )
+    p_living.add_argument("--no-parallax", action="store_true", help="关闭背景 2.5D 景深视差微移")
+    p_living.add_argument("--duration", type=float, default=3.0, help="时长秒数 (1.0~3.0，默认 3.0)")
+    p_living.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+    p_living.add_argument("--scale", type=float, default=0.72, help="主体占画宽比例（默认 0.72）")
+    p_living.add_argument("--center-y", type=float, default=0.61, help="主体纵向中心比例（默认 0.61，避开顶字与底按钮）")
+    p_living.add_argument("--no-ribbons", action="store_true", help="关闭背景流动金纱飘带")
+    p_living.add_argument("--no-stardust", action="store_true", help="关闭前景升腾金粉星尘")
+    p_living.add_argument("--static-out", help="可选：同步导出第 0 帧端正对齐的 957x1278 静态主封面 JPG")
+
 
     # 12. preview
     p_prev = sub.add_parser("preview", help="基于 2026 官方真实 UI 遮罩合成多场景预览看板（浅/深色气泡）+ 动态拆红包 GIF / 高清 1080p MP4")
@@ -318,6 +354,26 @@ def main(argv: list[str] | None = None) -> int:
                 preset=args.preset,
             )
         )
+    elif args.cmd == "living-cover":
+        _print_json(
+            render_living_subject_video(
+                bg_path=args.bg,
+                subject_path=args.subject,
+                out_mp4_path=args.out,
+                bg_mode=args.bg_mode,
+                motion=args.motion,
+                lighting=args.lighting,
+                parallax=not args.no_parallax,
+                duration_sec=args.duration,
+                fps=args.fps,
+                subject_scale=args.scale,
+                center_y=args.center_y,
+                with_ribbons=not args.no_ribbons,
+                with_stardust=not args.no_stardust,
+                static_out_path=args.static_out,
+            )
+        )
+
     elif args.cmd == "preview":
         res = generate_suite_preview_board(
             cover_path=args.cover,
