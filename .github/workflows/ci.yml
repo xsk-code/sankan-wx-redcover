@@ -37,7 +37,7 @@ jobs:
       - name: Run smoke test suite
         run: python -m unittest discover -s tests -v
 
-      - name: Verify CLI entrypoint and bundled demo
+      - name: Verify CLI entrypoint
         run: |
           python scripts/hb.py --version
-          python scripts/hb.py validate examples/demo-spring-2027/dist --short-name "三看玩点AI"
+          python scripts/hb.py --help > /dev/null

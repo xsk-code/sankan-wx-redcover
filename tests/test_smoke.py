@@ -34,9 +34,42 @@ from toolkit.specs import (  # noqa: E402
     STORY_IMAGE_SIZE,
 )
 
-DEMO_DIR = ROOT_DIR / "examples" / "demo-spring-2027"
-DEMO_INPUT = DEMO_DIR / "input"
-DEMO_DIST = DEMO_DIR / "dist"
+def _make_raw_cover(path: Path) -> Path:
+    im = Image.new("RGB", COVER_SIZE, (158, 28, 32))
+    d = ImageDraw.Draw(im)
+    d.ellipse((198, 420, 759, 980), fill=(214, 52, 46), outline=(245, 205, 112), width=10)
+    d.ellipse((328, 550, 629, 850), fill=(248, 212, 128))
+    im.save(path, format="PNG")
+    return path
+
+
+def _make_clean_cover_pendant(path: Path) -> Path:
+    im = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    # Wraps both top corners (48,115) & (1005,115) cleanly while staying strictly above y=342
+    d.ellipse((18, 48, 260, 220), fill=(248, 205, 108, 255))
+    d.ellipse((793, 48, 1035, 220), fill=(248, 205, 108, 255))
+    d.ellipse((200, 32, 853, 210), fill=(255, 224, 145, 255))
+    im.save(path, format="PNG")
+    return path
+
+
+def _make_violating_cover_pendant(path: Path) -> Path:
+    im = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rectangle((200, 500, 600, 900), fill=(255, 180, 50, 255))
+    im.save(path, format="PNG")
+    return path
+
+
+def _make_clean_bubble_pendant(path: Path) -> Path:
+    im = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    # Strictly inside top editable band (y=12..86) with rounded edges
+    d.ellipse((110, 12, 370, 86), fill=(252, 210, 118, 255))
+    d.ellipse((170, 20, 310, 78), fill=(255, 236, 175, 255))
+    im.save(path, format="PNG")
+    return path
 
 
 def _run_cli(argv: list[str]) -> tuple[int, dict]:
@@ -112,6 +145,9 @@ class SmokeTestSuite(unittest.TestCase):
     def test_diagnose_pendant_clean_and_violating(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
+            clean_p = _make_clean_cover_pendant(tmp / "clean_cover_pendant.png")
+            bad_p = _make_violating_cover_pendant(tmp / "violating_cover_pendant.png")
+
             code_ok, res_ok = _run_cli(
                 [
                     "diagnose-pendant",
@@ -119,7 +155,7 @@ class SmokeTestSuite(unittest.TestCase):
                     "cover",
                     "--diag-out",
                     str(tmp / "diag_clean.png"),
-                    str(DEMO_DIST / "02_封面挂件_1053x1746.png"),
+                    str(clean_p),
                 ]
             )
             self.assertEqual(code_ok, 0)
@@ -134,7 +170,7 @@ class SmokeTestSuite(unittest.TestCase):
                     "cover",
                     "--diag-out",
                     str(tmp / "diag_bad.png"),
-                    str(DEMO_INPUT / "cover_pendant_violating_demo.png"),
+                    str(bad_p),
                 ]
             )
             self.assertEqual(code_bad, 1)
@@ -213,11 +249,14 @@ class SmokeTestSuite(unittest.TestCase):
             build_dir.mkdir()
             preview_dir.mkdir()
 
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+            raw_bubble = _make_clean_bubble_pendant(tmp / "raw_bubble.png")
+
             # 1. Cover, story, and pendants
             c_cover, _ = _run_cli(
                 [
                     "export-cover",
-                    str(DEMO_INPUT / "raw_spring_cover.png"),
+                    str(raw_cover),
                     str(build_dir / "test_cover.jpg"),
                 ]
             )
@@ -228,7 +267,7 @@ class SmokeTestSuite(unittest.TestCase):
             c_story, _ = _run_cli(
                 [
                     "export-story",
-                    str(DEMO_INPUT / "raw_spring_cover.png"),
+                    str(raw_cover),
                     str(build_dir / "test_story.jpg"),
                 ]
             )
@@ -241,7 +280,7 @@ class SmokeTestSuite(unittest.TestCase):
                     "export-pendant",
                     "--type",
                     "bubble",
-                    str(DEMO_INPUT / "bubble_pendant_clean.png"),
+                    str(raw_bubble),
                     str(build_dir / "test_bubble_pendant.png"),
                 ]
             )
@@ -333,18 +372,46 @@ class SmokeTestSuite(unittest.TestCase):
             )
             self.assertGreaterEqual(len(res_pkg["uploaded_files"]), 4)
 
-    def test_validate_bundled_demo_dist(self) -> None:
-        code, res = _run_cli(["validate", str(DEMO_DIST), "--short-name", "三看玩点AI"])
-        self.assertEqual(code, 0, f"Bundled demo dist failed validation: {res}")
-        self.assertTrue(res["all_passed"])
+    def test_validate_packaged_dist_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            build_dir = tmp / "build"
+            dist_dir = tmp / "dist"
+            build_dir.mkdir()
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+            raw_cp = _make_clean_cover_pendant(tmp / "raw_cp.png")
+            raw_bp = _make_clean_bubble_pendant(tmp / "raw_bp.png")
+
+            _run_cli(["export-cover", str(raw_cover), str(build_dir / "demo_cover.jpg")])
+            _run_cli(["export-pendant", "--type", "cover", str(raw_cp), str(build_dir / "demo_cover_pendant.png")])
+            _run_cli(["export-pendant", "--type", "bubble", str(raw_bp), str(build_dir / "demo_bubble_pendant.png")])
+            _run_cli(["export-story", str(raw_cover), str(build_dir / "demo_story.jpg")])
+
+            c_pkg, _ = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--account",
+                    "三看玩点AI",
+                ]
+            )
+            self.assertEqual(c_pkg, 0)
+
+            code, res = _run_cli(["validate", str(dist_dir), "--short-name", "三看玩点AI"])
+            self.assertEqual(code, 0, f"Packaged dist failed validation: {res}")
+            self.assertTrue(res["all_passed"])
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
     def test_quick_video_ffmpeg_pipeline(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
             cover_jpg = tmp / "cover.jpg"
             video_mp4 = tmp / "cover_video.mp4"
-            _run_cli(["export-cover", str(DEMO_INPUT / "raw_spring_cover.png"), str(cover_jpg)])
+            _run_cli(["export-cover", str(raw_cover), str(cover_jpg)])
             code, res = _run_cli(
                 [
                     "quick-video",
@@ -629,6 +696,212 @@ class SmokeTestSuite(unittest.TestCase):
             _, r_ca = _run_cli(["validate", str(cover_with_audio), "--type", "cover_video"])
             self.assertTrue(r_ca["passed"])
             self.assertTrue(any("强制静音" in w for w in r_ca["warnings"]))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_full_flow_preview_mp4(self) -> None:
+        ffmpeg_bin = shutil.which("ffmpeg")
+        ffprobe_bin = shutil.which("ffprobe")
+        assert ffmpeg_bin is not None
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            suite_build = tmp / "suite_build"
+            suite_dist = tmp / "suite_dist"
+            suite_build.mkdir()
+
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+            raw_bp = _make_clean_bubble_pendant(tmp / "raw_bp.png")
+            _run_cli(["export-cover", str(raw_cover), str(suite_build / "demo_cover.jpg")])
+            _run_cli(
+                [
+                    "quick-video",
+                    str(suite_build / "demo_cover.jpg"),
+                    str(suite_build / "demo_cover_video.mp4"),
+                    "--preset",
+                    "gold_bokeh",
+                    "--duration",
+                    "1.2",
+                    "--fps",
+                    "24",
+                ]
+            )
+            _run_cli(
+                [
+                    "animate-pendant",
+                    "none",
+                    str(suite_build / "demo_pendant_seq.zip"),
+                    "--motion",
+                    "firework_burst",
+                    "--frames",
+                    "24",
+                    "--static-out",
+                    str(suite_build / "demo_cover_pendant.png"),
+                ]
+            )
+            _run_cli(["export-pendant", "--type", "bubble", str(raw_bp), str(suite_build / "demo_bubble_pendant.png")])
+            _run_cli(["export-story", str(raw_cover), str(suite_build / "demo_story.jpg")])
+            _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(suite_build),
+                    "--out-dir",
+                    str(suite_dist),
+                    "--account",
+                    "测试封面",
+                ]
+            )
+
+            # 1. Auto-discover packaged dist/ (static story image, no audio)
+            out_static = tmp / "flow_static.mp4"
+            c1, r1 = _run_cli(
+                [
+                    "preview-flow",
+                    "--source-dir",
+                    str(suite_dist),
+                    "--out",
+                    str(out_static),
+                    "--height",
+                    "960",
+                    "--fps",
+                    "24",
+                ]
+            )
+            self.assertEqual(c1, 0)
+            self.assertTrue(out_static.is_file())
+            self.assertTrue(r1["has_cover_video"])
+            self.assertTrue(r1["has_pendant_zip"])
+            self.assertTrue(r1["has_bubble_pendant"])
+            self.assertTrue(r1["has_story"])
+            self.assertFalse(r1["has_audio"])
+            self.assertEqual(r1["resolution"], "444x960")
+            self.assertGreater(r1["duration_sec"], 8.0)
+
+            # 2. Synthesize a 2.4s story MP4 with 44.1kHz audio via story-audio and verify synced unmute
+            silent_story = tmp / "silent_story.mp4"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=#7A1820:s=750x1250:r=24:d=2.4",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-b:v",
+                    "700k",
+                    str(silent_story),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            story_with_audio = tmp / "story_audio.mp4"
+            c_sa, _ = _run_cli(
+                [
+                    "story-audio",
+                    str(silent_story),
+                    str(story_with_audio),
+                    "--style",
+                    "guofeng_lucky",
+                    "--beats-every-frames",
+                    "7",
+                ]
+            )
+            self.assertEqual(c_sa, 0)
+
+            out_audio = tmp / "flow_audio.mp4"
+            c2, r2 = _run_cli(
+                [
+                    "preview-flow",
+                    "--source-dir",
+                    str(suite_dist),
+                    "--story-video",
+                    str(story_with_audio),
+                    "--short-name",
+                    "测试封面",
+                    "--preset",
+                    "showcase",
+                    "--out",
+                    str(out_audio),
+                    "--height",
+                    "960",
+                    "--fps",
+                    "24",
+                ]
+            )
+            self.assertEqual(c2, 0)
+            self.assertTrue(out_audio.is_file())
+            self.assertTrue(r2["has_story_video"])
+            self.assertTrue(r2["has_audio"])
+            self.assertIsNotNone(r2["t_unmute_sec"])
+
+            if ffprobe_bin:
+                probe = subprocess.run(
+                    [
+                        ffprobe_bin,
+                        "-v",
+                        "error",
+                        "-show_entries",
+                        "stream=codec_type,codec_name,pix_fmt,height,sample_rate",
+                        "-of",
+                        "json",
+                        str(out_audio),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                streams = json.loads(probe.stdout).get("streams", [])
+                v_st = [s for s in streams if s.get("codec_type") == "video"]
+                a_st = [s for s in streams if s.get("codec_type") == "audio"]
+                self.assertEqual(len(v_st), 1)
+                self.assertEqual(v_st[0]["codec_name"], "h264")
+                self.assertEqual(v_st[0]["pix_fmt"], "yuv420p")
+                self.assertEqual(int(v_st[0]["height"]), 960)
+                self.assertEqual(len(a_st), 1)
+                self.assertEqual(a_st[0]["codec_name"], "aac")
+                self.assertEqual(int(a_st[0]["sample_rate"]), 44100)
+
+            # Verify audio is silent before t_unmute and active after t_unmute
+            wav_bytes = subprocess.check_output(
+                [ffmpeg_bin, "-v", "error", "-i", str(out_audio), "-f", "wav", "-ar", "16000", "-ac", "1", "-"]
+            )
+            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+                sr = wf.getframerate()
+                samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            t_unmute = float(r2["t_unmute_sec"])
+            pre_samples = samples[: int((t_unmute - 0.3) * sr)]
+            post_samples = samples[int((t_unmute + 0.3) * sr) : int((t_unmute + 1.8) * sr)]
+            self.assertLess(float(np.max(np.abs(pre_samples))), 0.005)
+            self.assertGreater(float(np.sqrt(np.mean(post_samples ** 2))), 0.02)
+
+            # 3. Verify `preview --flow-mp4-out --flow-frame iphone` shortcut works
+            out_board = tmp / "board.png"
+            out_shortcut = tmp / "shortcut_flow_iphone.mp4"
+            c3, r3 = _run_cli(
+                [
+                    "preview",
+                    "--cover",
+                    str(suite_dist / "01_主封面_957x1278.jpg"),
+                    "--out",
+                    str(out_board),
+                    "--mp4-height",
+                    "960",
+                    "--flow-frame",
+                    "iphone",
+                    "--flow-mp4-out",
+                    str(out_shortcut),
+                ]
+            )
+            self.assertEqual(c3, 0)
+            self.assertTrue(out_board.is_file())
+            self.assertTrue(out_shortcut.is_file())
+            self.assertIn("flow_mp4", r3)
+            self.assertEqual(r3["flow_mp4"]["frame"], "iphone")
+            self.assertEqual(r3["flow_mp4"]["resolution"], "540x960")
 
 
 if __name__ == "__main__":

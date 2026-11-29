@@ -38,6 +38,11 @@ from .motion_ops import (
     render_quick_loop_video_from_static,
     transcode_video_for_wechat,
 )
+from .flow_preview import (
+    FLOW_FRAME_CHOICES,
+    FLOW_PRESET_CHOICES,
+    render_full_flow_preview_mp4,
+)
 from .preview_ops import (
     generate_suite_preview_board,
     render_animated_open_preview_gif,
@@ -262,6 +267,56 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument("--mp4-height", type=int, default=1920, help="高清预览 MP4 纵向分辨率（默认 1920 = 1080x1920）")
     p_prev.add_argument("--cover-video", help="可选：用于动态预览的 MP4 封面视频")
     p_prev.add_argument("--pendant-zip", help="可选：用于动态预览的 24fps 挂件序列帧 ZIP")
+    p_prev.add_argument("--story-video", help="可选：用于全流程预览的有声/无声封面故事 MP4")
+    p_prev.add_argument("--flow-mp4-out", help="可选：一并导出全流程手机实机高清演示 MP4（气泡→拆红包→转「開」→故事下拉）")
+    p_prev.add_argument(
+        "--flow-preset",
+        choices=list(FLOW_PRESET_CHOICES),
+        default="review",
+        help="全流程视频文案预设：review(工作台预览/默认) | showcase(发圈宣发)",
+    )
+    p_prev.add_argument(
+        "--flow-frame",
+        choices=list(FLOW_FRAME_CHOICES),
+        default="screen",
+        help="全流程视频边框：screen(纯净全面屏/默认) | iphone(钛金属iPhone机模棚拍框)",
+    )
+    p_prev.add_argument("--no-touch", action="store_true", help="关闭全流程演示视频中的轻触/下拉手势提示")
+
+    # 12b. preview-flow
+    p_flow = sub.add_parser(
+        "preview-flow",
+        help="【全流程高清实机演示视频】气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事",
+    )
+    p_flow.add_argument("--source-dir", help="可选：自动嗅探素材目录（如 build/ 或 dist/），缺省单文件参数自动补全")
+    p_flow.add_argument("--cover", help="可选：主封面路径（传 --source-dir 时可省略）")
+    p_flow.add_argument("--cover-video", help="可选：动态封面视频 MP4 路径")
+    p_flow.add_argument("--cover-pendant", help="可选：静态封面挂件 PNG 路径")
+    p_flow.add_argument("--pendant-zip", help="可选：24fps 动态挂件序列帧 ZIP 路径")
+    p_flow.add_argument("--bubble-pendant", help="可选：聊天气泡挂件 PNG 路径")
+    p_flow.add_argument("--story", help="可选：静态封面故事图路径")
+    p_flow.add_argument("--story-video", help="可选：封面故事视频 MP4 路径（含音轨将在下拉全屏瞬间同步出声）")
+    p_flow.add_argument("--out", required=True, help="输出全流程高清演示 .mp4 路径")
+    p_flow.add_argument("--sender", help="可选：发红包人昵称")
+    p_flow.add_argument("--greeting", help="可选：红包祝福语（默认：恭喜发财，大吉大利）")
+    p_flow.add_argument("--short-name", help="可选：封面简称 (≤8字；不传则不显示品牌来源)")
+    p_flow.add_argument("--amount", default="8.88", help="详情页展示金额（默认 8.88）")
+    p_flow.add_argument("--chat-theme", choices=["light", "dark"], default="light", help="聊天背景模式：light | dark")
+    p_flow.add_argument(
+        "--preset",
+        choices=list(FLOW_PRESET_CHOICES),
+        default="review",
+        help="界面文案预设：review(工作台审核预览/默认) | showcase(对外展示宣发)",
+    )
+    p_flow.add_argument(
+        "--frame",
+        choices=list(FLOW_FRAME_CHOICES),
+        default="screen",
+        help="输出画面边框：screen(纯净全面屏/默认) | iphone(钛金属iPhone机模棚拍框，9:16)",
+    )
+    p_flow.add_argument("--no-touch", action="store_true", help="关闭轻微点击/下拉手势提示（默认开启）")
+    p_flow.add_argument("--fps", type=int, default=30, help="输出帧率 (24~30，默认 30)")
+    p_flow.add_argument("--height", type=int, default=1920, help="纵向分辨率（默认 1920，输出 888x1920 实机比例）")
 
     # 13. validate
     p_val = sub.add_parser("validate", help="复刻微信官方前后端校验逻辑，扫描单个文件或整个目录（9 种类型全覆）")
@@ -468,7 +523,50 @@ def main(argv: list[str] | None = None) -> int:
                 loops=args.mp4_loops,
                 height=args.mp4_height,
             )
+        if args.flow_mp4_out:
+            res["flow_mp4"] = render_full_flow_preview_mp4(
+                out_mp4_path=args.flow_mp4_out,
+                cover_path=args.cover,
+                cover_video_path=args.cover_video,
+                cover_pendant_path=args.cover_pendant,
+                pendant_zip_path=args.pendant_zip,
+                bubble_pendant_path=args.bubble_pendant,
+                story_path=args.story,
+                story_video_path=args.story_video,
+                sender_name=args.sender,
+                greeting=args.greeting,
+                short_name=args.short_name,
+                chat_theme="dark" if args.chat_theme == "dark" else "light",
+                preset=args.flow_preset,
+                frame=args.flow_frame,
+                show_touch=not args.no_touch,
+                height=args.mp4_height,
+            )
         _print_json(res)
+    elif args.cmd == "preview-flow":
+        _print_json(
+            render_full_flow_preview_mp4(
+                out_mp4_path=args.out,
+                cover_path=args.cover,
+                cover_video_path=args.cover_video,
+                cover_pendant_path=args.cover_pendant,
+                pendant_zip_path=args.pendant_zip,
+                bubble_pendant_path=args.bubble_pendant,
+                story_path=args.story,
+                story_video_path=args.story_video,
+                source_dir=args.source_dir,
+                sender_name=args.sender,
+                greeting=args.greeting,
+                short_name=args.short_name,
+                amount=args.amount,
+                chat_theme=args.chat_theme,
+                preset=args.preset,
+                frame=args.frame,
+                show_touch=not args.no_touch,
+                fps=args.fps,
+                height=args.height,
+            )
+        )
     elif args.cmd == "validate":
         target = Path(args.target)
         if target.is_dir():

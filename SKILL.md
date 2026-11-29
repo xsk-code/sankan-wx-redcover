@@ -5,7 +5,7 @@ description: 三看·微信红包封面助手。用于设计、工程化处理�
 
 # 三看·微信红包封面助手
 
-> 作者：三看玩点AI ｜ 版本：V1.3.0（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事全形态版）
+> 作者：三看玩点AI ｜ 版本：V1.4.0（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事 / 6 幕全流程手机实机演示版）
 
 本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置从 2026 官方设计模板与前端上传校验逻辑拆解出的 **1:1 真实客户端 UI 遮罩与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到过审交付包的全闭环。
 
@@ -173,8 +173,9 @@ uv run scripts/hb.py mux-audio \
   --out <工作目录>/build/my_story_video.mp4
 ```
 
-#### 3.5 官方 1:1 真实 UI 多景看板 + 动态拆红包 GIF / 高清 1080p MP4 预览
+#### 3.5 官方 1:1 真实 UI 多景看板 + 全流程手机实机演示视频（`preview-flow`）
 ```bash
+# 静态四景看板 + 动态拆红包 GIF / 1080p MP4
 uv run scripts/hb.py preview \
   --cover <工作目录>/build/my_cover.jpg \
   --cover-pendant <工作目录>/build/my_cover_pendant.png \
@@ -188,7 +189,16 @@ uv run scripts/hb.py preview \
   --cover-video <工作目录>/build/my_cover_video.mp4 \
   --pendant-zip <工作目录>/build/my_pendant_seq.zip \
   --gif-out <工作目录>/preview/live_open.gif \
-  --mp4-out <工作目录>/preview/live_open_1080p.mp4
+  --mp4-out <工作目录>/preview/live_open_1080p.mp4 \
+  --flow-mp4-out <工作目录>/preview/full_flow_phone.mp4
+
+# 独立一键全流程高清手机演示视频（自动嗅探 build/ 全套素材：聊天气泡→点击弹出→动态拆红包→3D「開」字旋转裂开→半折叠详情→下拉有声全屏故事→回弹）
+# 默认干净手机界面 + 轻微手势触控提示（可用 --no-touch 关闭）；--preset 支持 review(工作台预览)/showcase(对外宣发)；--frame 支持 screen(全面屏)/iphone(钛金属iPhone机模)
+uv run scripts/hb.py preview-flow \
+  --source-dir <工作目录>/build \
+  --out <工作目录>/preview/full_flow_phone.mp4 \
+  --short-name "<可选封面简称≤8字>" \
+  --preset review --frame screen
 ```
 - **视觉验收闸门（必须亲自看图/抽帧核验全部 6 项，再进入阶段 4）**：
   1. **顶部文字清晰**：`y=250~465` 白色昵称与祝福语高反差清晰可读，无杂乱高光压字；

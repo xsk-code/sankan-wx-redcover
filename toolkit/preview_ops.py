@@ -19,6 +19,12 @@ import zipfile
 
 from PIL import Image, ImageDraw, ImageOps
 
+from .flow_preview import (
+    FLOW_FRAME_CHOICES,
+    FLOW_PRESET_CHOICES,
+    discover_bundle_assets,
+    render_full_flow_preview_mp4,
+)
 from .image_ops import load_font, load_rgba
 from .specs import (
     BUBBLE_BODY_IN_CANVAS,

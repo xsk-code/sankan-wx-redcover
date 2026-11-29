@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-11-29
+
+### Added
+- **6 幕全流程手机实机高清演示引擎（`preview-flow` & `preview --flow-mp4-out`）**：无需上传微信红包封面开放平台，本地直接渲染完整的真机体验视频（聊天气泡弹出 → 拆红包动态封面与 24fps 挂件 → 3D「開」字旋转与上下裂开 → 详情页半折叠静音预播 → 下拉全屏有声故事并帧级同步出声 → 平滑回弹）。
+  - 支持 `--source-dir` 自动嗅探 `build/` / `dist/` 全套素材，支持 `--preset review | showcase`、`--frame screen | iphone`（钛金属 iPhone 机模棚拍框）、`--chat-theme light | dark` 及轻量点击/滑动手势提示（`--no-touch` 可关闭）。
+- **Studio-Grade iPhone / 微信 UI 精修**：引入系统 `PingFang SC`（Regular / Medium / Semibold）与 `DIN Alternate Bold` 金额字体，4× 超采样原生微信图标与状态栏、气泡角标无缝渐变重绘、iOS 高斯磨砂遮罩、卡片悬浮环境阴影及详情页香槟金弧线描边。
+- **README 展示升级**：新增 `docs/showcase/full_flow_preview.gif`（480×854 高清调色板优化）与 `docs/showcase/full_flow_preview.mp4`（1080×1920 钛金属机模有声成片）。
+
+### Removed & Refactored
+- 移除早期占位样例目录 `examples/demo-spring-2027/`，并将 `tests/test_smoke.py` 与 `.github/workflows/ci.yml` 全面重构为临时夹具自包含测试，保持仓库纯净零冗余。
+
 ## [1.3.0] - 2026-11-29
 
 围绕「玄门有鲤扭蛋机」实战创作沉淀，拆分落地 **两大独立核心更新点**：

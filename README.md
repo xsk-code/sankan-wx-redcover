@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v1.3.0-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v1.4.0-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
 > 把微信红包封面从 **创意生图 → 抠图破框 → 零成本真动效 → 1:1 实机预览 → 合规硬体检 → 纯净提审包打包** 的整条流程，封装成一个可跨 Claude Code / Cursor / Workbuddy / Antigravity 复用的开源 Agent Skill 与本地 CLI 工具箱。
@@ -19,6 +19,7 @@
 - **自动抠图不露角**：黑/白底一键去背，双翼全包顶角，彻底告别露方角与切残气泡
 - **零成本出真动效**：不靠 AE、不买 AI 视频模型，纯本地脚本直出 24fps 动态挂件、无缝循环粒子视频，以及 **V1.3 通用 3D 轮廓光/表面扫光/2.5D 视差 + 整机弹性动效 (`living-cover` / `studio_3d_sweep`)**（2D 流程完全隔离不受影响）
 - **有声故事无版权配乐（V1.3）**：`story-audio` 纯物理合成零版权轻快国风配乐 + 帧级卡点音效，`mux-audio` 强制 `44.1 kHz AAC-LC + mp42` 护航微信实机播放
+- **1:1 实机预览 & 全流程演示视频**：一键生成四景实机看板（含 2.4× 气泡验边），或通过 `preview-flow` 自动嗅探 `build/` 直接导出**从聊天气泡 → 点击弹出 → 动态拆红包 → 3D「開」旋转裂开 → 半折叠详情 → 下拉有声全屏故事**的干净手机全流程高清 MP4
 - **提审前硬体检**：品红定位禁区越界，自动拦截残缺/白块，音视频双流合规校验，一键打包纯净上传包与提审清单
 
 ---
@@ -32,6 +33,16 @@
 ## 1:1 官方 UI 实机预览（含 2.4× 气泡放大验边）
 
 ![官方 1:1 UI 四景实机模拟总览](docs/showcase/preview_4in1_loupe.jpg)
+
+---
+
+## 全流程手机实机演示（未上传前先看完整体验）
+
+![全流程手机实机模拟演示：气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事](docs/showcase/full_flow_preview.gif)
+
+> 完整有声高清版（`1080×1920` · 30fps · 钛金属 iPhone 机模框）：[docs/showcase/full_flow_preview.mp4](docs/showcase/full_flow_preview.mp4)
+>
+> 本地一键导出任意套件全流程预览：`uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out preview/full_flow.mp4 --frame iphone`
 
 ---
 
@@ -75,8 +86,8 @@ cd sankan-wx-redcover
 # 查看全部子命令（uv 会自动解析脚本内联依赖）
 uv run scripts/hb.py --help
 
-# 用内置示例目录一键体验全量硬体检
-uv run scripts/hb.py validate examples/demo-spring-2027/dist --short-name "三看玩点AI"
+# 查看全流程手机实机演示视频命令参数
+uv run scripts/hb.py preview-flow --help
 ```
 
 ---
@@ -87,7 +98,6 @@ uv run scripts/hb.py validate examples/demo-spring-2027/dist --short-name "三�
 - [references/wechat-spec.md](references/wechat-spec.md)：2026 微信红包封面全形态像素规范与禁区坐标
 - [references/prompt-playbook.md](references/prompt-playbook.md)：防 UI 污染、防露方角的 6 大高冲击分层提示词范式
 - [references/submission-checklist.md](references/submission-checklist.md)：前置资质核对、真机复查与常见技术驳回避坑清单
-- [examples/demo-spring-2027/](examples/demo-spring-2027/)：全形态端到端脱敏演示样例
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---
