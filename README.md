@@ -5,67 +5,58 @@
 [![Version](https://img.shields.io/badge/Release-v1.4.0-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
-> 把微信红包封面从 **创意生图 → 抠图破框 → 零成本真动效 → 1:1 实机预览 → 合规硬体检 → 纯净提审包打包** 的整条流程，封装成一个可跨 Claude Code / Cursor / Workbuddy / Antigravity 复用的开源 Agent Skill 与本地 CLI 工具箱。
-
-![四款高冲击风格实机总览](docs/showcase/hero_4styles.jpg)
-
----
-
-## 解决什么问题？
-
-![AI 裸图翻车 vs 官方禁区诊断 vs Skill 修复对比](docs/showcase/compare_fail_vs_skill.jpg)
-
-- **精准对位不压脸**：内置 2026 官方像素坐标，顶字清晰、「開」字借位严丝合缝
-- **自动抠图不露角**：黑/白底一键去背，双翼全包顶角，彻底告别露方角与切残气泡
-- **零成本出真动效**：不靠 AE、不买 AI 视频模型，纯本地脚本直出 24fps 动态挂件、无缝循环粒子视频，以及 **V1.3 通用 3D 轮廓光/表面扫光/2.5D 视差 + 整机弹性动效 (`living-cover` / `studio_3d_sweep`)**（2D 流程完全隔离不受影响）
-- **有声故事无版权配乐（V1.3）**：`story-audio` 纯物理合成零版权轻快国风配乐 + 帧级卡点音效，`mux-audio` 强制 `44.1 kHz AAC-LC + mp42` 护航微信实机播放
-- **1:1 实机预览 & 全流程演示视频**：一键生成四景实机看板（含 2.4× 气泡验边），或通过 `preview-flow` 自动嗅探 `build/` 直接导出**从聊天气泡 → 点击弹出 → 动态拆红包 → 3D「開」旋转裂开 → 半折叠详情 → 下拉有声全屏故事**的干净手机全流程高清 MP4
-- **提审前硬体检**：品红定位禁区越界，自动拦截残缺/白块，音视频双流合规校验，一键打包纯净上传包与提审清单
-
----
-
-## 纯本地脚本直出真动效
-
-![纯本地脚本动态效果：金光天使真扇翅 vs 暗夜赛博满屏拉丝烟花](docs/showcase/live_motion_dual.gif)
-
----
-
-## 1:1 官方 UI 实机预览（含 2.4× 气泡放大验边）
-
-![官方 1:1 UI 四景实机模拟总览](docs/showcase/preview_4in1_loupe.jpg)
-
----
-
-## 全流程手机实机演示（未上传前先看完整体验）
+> **给一张图或一句话，做出不压脸、不露角、带免费动效的过审微信红包封面。**
+>
+> 微信红包封面全流程制作助手：精准避开官方禁区，本地直出动效、实机演示与过审素材包。支持 WorkBuddy / Claude Code / Cursor / Antigravity。
 
 ![全流程手机实机模拟演示：气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事](docs/showcase/full_flow_preview.gif)
 
-> 完整有声高清版（`1080×1920` · 30fps · 钛金属 iPhone 机模框）：[docs/showcase/full_flow_preview.mp4](docs/showcase/full_flow_preview.mp4)
->
-> 本地一键导出任意套件全流程预览：`uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out preview/full_flow.mp4 --frame iphone`
+> 上图演示全程由内置本地脚本自动渲染，无需 AE 或付费视频模型；完整有声高清版见 [full_flow_preview.mp4](docs/showcase/full_flow_preview.mp4)。
 
 ---
 
-## 快速上手
+## 它帮你省掉哪 3 件事？
 
-### 方式一：直接交给 AI Agent（推荐）
+- **不翻车，少被驳回**：内置 2026 微信官方像素坐标与禁区体检，自动对位、抠图破框、打包纯净上传目录，告别文字压脸、露方角和反复返工。
+- **不花钱，也能出动效**：不用学 AE，也不烧付费视频模型，纯本地脚本直出 24fps 动态挂件、3D 光效动态封面和零版权有声封面故事。
+- **没上传，先看真机效果**：一键生成「聊天气泡 → 弹出拆红包 → 下拉看故事」手机全流程演示视频，看着顺眼再去提审。
 
-把本仓库链接和你的想法一起发给任意 AI Agent 工具（Claude Code / Cursor / Workbuddy / Antigravity 等）即可自动学习并开工：
+![AI 裸图翻车 vs 官方禁区诊断 vs Skill 修复对比](docs/showcase/compare_fail_vs_skill.jpg)
+
+<details>
+<summary>查看更多实机样式与本地动效</summary>
+
+![四款高冲击风格实机总览](docs/showcase/hero_4styles.jpg)
+
+![纯本地脚本动态效果：金光天使真扇翅 vs 暗夜赛博满屏拉丝烟花](docs/showcase/live_motion_dual.gif)
+
+![官方 1:1 UI 四景实机模拟总览](docs/showcase/preview_4in1_loupe.jpg)
+
+</details>
+
+---
+
+## 怎么用？
+
+### 方式一：直接交给 AI（推荐 · WorkBuddy / Claude Code / Cursor 等）
+
+在 **WorkBuddy / SkillHub** 中搜索安装后直接使用；也可以把本仓库链接和你的想法发给任意 AI Agent，它会自动按工作流开工：
 
 ```text
 请先学习这个开源 Skill 仓库：https://github.com/xsk-code/sankan-wx-redcover
 
-按它的工作流帮我做一套「暴富柴犬扭蛋机」破框动态微信红包封面：
-顶部毛绒小柴犬扒边探头，本体做成红白糖果扭蛋机并把「開」字借位成旋钮，
-用内置本地脚本加上金箔爆发动态效果（不调用外部付费视频模型），补齐聊天气泡挂件，
-出完四景实机预览图、1080p 动态预览视频并通过全部体检后交给我。
+帮我做一套「暴富柴犬扭蛋机」破框动态微信红包封面：
+顶部一只毛绒小柴犬扒边探头，主图做成红白糖果扭蛋机，让「開」字刚好落在旋钮上，
+用本地脚本加上免费动效并补齐聊天气泡挂件，
+做好手机全流程预览和体检后再打包交给我。
 ```
 
-> 也可以改换成「高饱和金光天使双翼」「暗夜赛博满屏烟花」「实物零食袋破框」等任意主题。
+> **环境小提示**：做静态封面、破框异形挂件、24fps 动态挂件和 GIF 预览**不需要装 FFmpeg**；只有导出 MP4 动态封面或有声故事视频时才需要 `ffmpeg`。
 
-### 方式二：本地命令行直接使用
+### 方式二：本地命令行 / 环境准备
 
-#### 前置依赖与安装速查
+<details>
+<summary>展开查看本地依赖安装与 CLI 用法</summary>
 
 | 依赖项 | 是否必需 | 覆盖范围 |
 | :--- | :---: | :--- |
@@ -86,17 +77,19 @@ cd sankan-wx-redcover
 # 查看全部子命令（uv 会自动解析脚本内联依赖）
 uv run scripts/hb.py --help
 
-# 查看全流程手机实机演示视频命令参数
-uv run scripts/hb.py preview-flow --help
+# 一键导出任意套件的全流程手机实机演示视频
+uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out preview/full_flow.mp4 --frame iphone
 ```
+
+</details>
 
 ---
 
-## 文档与目录导航
+## 详细文档与能力清单
 
-- [SKILL.md](SKILL.md)：Agent Skill 主工作流与全子命令调用手册
+- [SKILL.md](SKILL.md)：给 AI 看的完整工作流与全部子命令手册
 - [references/wechat-spec.md](references/wechat-spec.md)：2026 微信红包封面全形态像素规范与禁区坐标
-- [references/prompt-playbook.md](references/prompt-playbook.md)：防 UI 污染、防露方角的 6 大高冲击分层提示词范式
+- [references/prompt-playbook.md](references/prompt-playbook.md)：防 UI 污染、防露方角的分层提示词范式
 - [references/submission-checklist.md](references/submission-checklist.md)：前置资质核对、真机复查与常见技术驳回避坑清单
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
