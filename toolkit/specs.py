@@ -1,7 +1,7 @@
 """
-Official 2026 WeChat Red Packet Cover Specifications & Pixel-Exact Geometry.
-Extracted directly from WeChat Official Design Templates (.psd / .sketch)
-and cover.weixin.qq.com upload validation logic.
+2026 WeChat Red Packet Cover Specifications & Pixel-Exact Geometry.
+Based on public WeChat Red Packet Cover Open Platform specifications
+and cover.weixin.qq.com upload validation geometry.
 """
 
 from dataclasses import dataclass
@@ -9,7 +9,6 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ASSETS_DIR = ROOT_DIR / "assets"
-MASKS_DIR = ASSETS_DIR / "masks"
 GUIDES_DIR = ASSETS_DIR / "guides"
 
 

@@ -30,7 +30,6 @@ from toolkit.specs import (  # noqa: E402
     COVER_PENDANT_FORBIDDEN_RECT,
     COVER_PENDANT_SIZE,
     COVER_SIZE,
-    MASKS_DIR,
     STORY_IMAGE_SIZE,
 )
 
@@ -94,19 +93,25 @@ class SmokeTestSuite(unittest.TestCase):
         )
         self.assertIn(toolkit.__version__, proc.stdout + proc.stderr)
 
-    def test_official_masks_present(self) -> None:
-        expected = [
-            "official_bubble_spec_overlay_720x384.png",
-            "official_bubble_ui_720x384.png",
-            "official_chat_bg_1242x2688.png",
-            "official_cover_clip_mask_1053x1746.png",
-            "official_cover_pendant_spec_overlay.png",
-            "official_open_bg_1242x2688.png",
-            "official_open_packet_ui_1053x1746.png",
-            "official_story_ui_1242x2688.png",
+    def test_procedural_ui_layers_render(self) -> None:
+        from toolkit.ui_procedural import (
+            build_bubble_ui_layer,
+            build_open_bg_layer,
+            build_open_packet_ui_layer,
+            build_story_ui_layer,
+        )
+
+        self.assertFalse((ROOT_DIR / "assets" / "masks").exists())
+        layers = [
+            (build_open_bg_layer(), (1242, 2688)),
+            (build_open_packet_ui_layer(), (1053, 1746)),
+            (build_bubble_ui_layer(), (720, 384)),
+            (build_story_ui_layer(), (1242, 2688)),
         ]
-        for fname in expected:
-            self.assertTrue((MASKS_DIR / fname).is_file(), f"Missing mask: {fname}")
+        for img, expected_size in layers:
+            self.assertEqual(img.mode, "RGBA")
+            self.assertEqual(img.size, expected_size)
+            self.assertGreater(img.getextrema()[3][1], 0)
 
     def test_guides_and_prompts_cli(self) -> None:
         with tempfile.TemporaryDirectory() as td:

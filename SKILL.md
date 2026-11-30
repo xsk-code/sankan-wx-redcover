@@ -1,14 +1,14 @@
 ---
 name: sankan-wx-redcover
-version: 1.4.0
-description: 三看·微信红包封面助手。给一张图或一句话，做出不压脸、不露角、带免费动效的过审微信红包封面（普通静态、破框异形挂件、气泡挂件、24fps 动态挂件、3D/动态视频封面、有声封面故事）。内置 2026 微信官方 1:1 UI 遮罩与精确禁区坐标，支持分层提示词、抠图破框、零 AE 本地动效、手机全流程实机预览、全量硬体检与纯净提审包打包。
+version: 1.4.1
+description: 三看·微信红包封面助手。给一张图或一句话，做出不压脸、不露角、带免费动效的过审微信红包封面（普通静态、破框异形挂件、气泡挂件、24fps 动态挂件、3D/动态视频封面、有声封面故事）。内置 2026 微信官方 1:1 原创几何模拟预览 UI 与精确禁区坐标，支持分层提示词、抠图破框、零 AE 本地动效、手机全流程实机预览、全量硬体检与纯净提审包打包。
 ---
 
 # 三看·微信红包封面助手
 
-> 作者：三看玩点AI ｜ 版本：V1.4.0（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事 / 6 幕全流程手机实机演示版）
+> 作者：三看玩点AI ｜ 版本：V1.4.1（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事 / 6 幕全流程手机实机演示版）
 
-本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置从 2026 官方设计模板与前端上传校验逻辑拆解出的 **1:1 真实客户端 UI 遮罩与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到过审交付包的全闭环。
+本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置基于公开像素规范与纯代码原创绘制的 **1:1 模拟预览 UI 与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到过审交付包的全闭环。
 
 ---
 
@@ -25,8 +25,8 @@ description: 三看·微信红包封面助手。给一张图或一句话，做�
 
 | 依赖 / 工具 | 必须程度 | 用途说明（哪些功能会用到） | 缺省表现 / 替代方案 |
 | :--- | :---: | :--- | :--- |
-| **Python `>= 3.9`** | 必需 | 运行 `scripts/hb.py` 与 `toolkit/` 全部本地能力 | 系统无 Python 时需先安装 |
-| **`uv`**（推荐） | 推荐 | 自动读取 `scripts/hb.py` 内联 PEP 723 声明并安装 `pillow>=10.0.0` + `numpy>=1.24.0`，零手动配虚拟环境 | 未装 `uv` 时可执行 `pip install -r requirements.txt` 后用 `python3 scripts/hb.py` |
+| **Python `>= 3.10`** | 必需 | 运行 `scripts/hb.py` 与 `toolkit/` 全部本地能力 | 系统无 Python 时需先安装 |
+| **`uv`**（推荐） | 推荐 | 自动读取 `scripts/hb.py` 内联 PEP 723 声明并安装 `pillow==11.3.0` + `numpy==2.2.6`，零手动配虚拟环境 | 未装 `uv` 时可执行 `pip install -r requirements.txt` 后用 `python3 scripts/hb.py` |
 | **`ffmpeg`（含自带 `ffprobe`）** | 音视频必需 | **需要用到**：`quick-video`、`living-cover`、`transcode-video`、`story-audio` 混流至 MP4 / 导出 `.m4a`、`mux-audio`、`preview --mp4-out`、`validate` 校验 MP4 视频/音轨流<br>**无需安装**：静态封面/挂件/故事图、24fps 动态挂件 ZIP（`animate-pendant`/`pack-sequence`）、静态看板与 GIF 预览、`story-audio` 导出纯 `.wav` | 未装时所有静态图、挂件 ZIP 与 `.wav` 纯音频合成仍可正常使用；视频导出与混流命令会提示先安装 `ffmpeg` |
 | **中文字体** | 看板必需 | `guides` 安全区垫图与 `preview` 实机看板中文字渲染 | macOS / Windows 系统自带；Linux 建议预装 `fonts-noto-cjk` |
 | **`imagequant`**（可选） | 可选 | `export-pendant` / `animate-pendant` 高质量 PNG 调色板量化 | 未装时自动平滑回退到 Pillow 内置 `FASTOCTREE`，无需编译环境 |

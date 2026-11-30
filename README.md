@@ -1,8 +1,8 @@
 # 三看·微信红包封面助手 (`sankan-wx-redcover`)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v1.4.0-orange.svg)](CHANGELOG.md)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](requirements.txt)
+[![Version](https://img.shields.io/badge/Release-v1.4.1-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
 > **给一张图或一句话，做出不压脸、不露角、带免费动效的过审微信红包封面。**
@@ -60,8 +60,8 @@
 
 | 依赖项 | 是否必需 | 覆盖范围 |
 | :--- | :---: | :--- |
-| **Python `>= 3.9`** | 必需 | 全流程运行环境 |
-| **`uv`**（或 `pip install -r requirements.txt`） | 推荐 | 自动解析并安装核心 Python 依赖（仅 `pillow>=10.0.0` + `numpy>=1.24.0`，**配乐合成也是纯 NumPy 实现，无需装任何 DAW/音源库**） |
+| **Python `>= 3.10`** | 必需 | 全流程运行环境 |
+| **`uv`**（或 `pip install -r requirements.txt`） | 推荐 | 自动解析并安装核心 Python 依赖（精确锁定 `pillow==11.3.0` + `numpy==2.2.6`，**配乐合成也是纯 NumPy 实现，无需装任何 DAW/音源库**） |
 | **`ffmpeg`（含 `ffprobe`）** | 音视频必需 | 动态封面 MP4（`quick-video`/`living-cover`/`transcode-video`）、故事配乐混流进 MP4 / 导出 `.m4a`（`story-audio`/`mux-audio`）、1080p 预览及 MP4 音视频体检（`validate`）；静态图、挂件 ZIP、GIF 预览与纯 `.wav` 音频合成无需 `ffmpeg` |
 | **中文字体** | Linux 必需 | macOS/Windows 自带；Linux 建议装 `fonts-noto-cjk` 用于生成中文安全区与预览看板 |
 
@@ -71,7 +71,7 @@ brew install uv ffmpeg                              # macOS
 winget install astral-sh.uv Gyan.FFmpeg             # Windows
 sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
 
-git clone https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --branch v1.4.1 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
 # 查看全部子命令（uv 会自动解析脚本内联依赖）
@@ -97,6 +97,6 @@ uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out previe
 
 ## 开源协议与免责声明
 
-- 本仓库源代码、脚本、提示词模板与文档基于 [MIT License](LICENSE) 开源。
-- 本项目为独立社区开源工具，**与腾讯公司及微信团队无任何官方关联或背书**。“微信”及相关官方界面元素归腾讯所有；[assets/masks/](assets/masks/) 中的参考遮罩仅用于本地离线预览模拟与开发对位学习，不包含在 MIT 再分发授权范围内，详见 [NOTICE](NOTICE)。
+- 本仓库源代码、1:1 原创程序化预览 UI 渲染器、提示词模板与文档全部基于 [MIT License](LICENSE) 开源（不捆绑任何微信官方图像文件，详见 [NOTICE](NOTICE)）。
+- 本项目为独立社区开源工具，**与腾讯公司及微信团队无任何官方关联或背书**，“微信”“微信红包封面”及相关商标归腾讯公司所有。
 - 本工具仅提供规格体检、本地动效渲染、离线 UI 预览与纯净素材打包等工程辅助；最终审核标准与结果以微信红包封面开放平台为准。

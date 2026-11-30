@@ -38,14 +38,18 @@ from .specs import (
     BUBBLE_PENDANT_SIZE,
     COVER_PENDANT_SIZE,
     COVER_SIZE,
-    MASKS_DIR,
     STORY_IMAGE_SIZE,
+)
+from .ui_procedural import (
+    build_bubble_ui_layer,
+    build_open_coin_front_layer,
+    build_open_packet_flap_layer,
 )
 
 FLOW_PRESET_CHOICES: tuple[str, ...] = ("review", "showcase")
 FLOW_FRAME_CHOICES: tuple[str, ...] = ("screen", "iphone")
 
-# Virtual 1242x2688 phone reference dimensions (matches official WeChat masks)
+# Virtual 1242x2688 phone reference dimensions (2x iOS logical layout)
 PHONE_W = 1242
 PHONE_H = 2688
 
@@ -410,25 +414,6 @@ def _make_showcase_chat_toolbar(dark_mode: bool) -> Image.Image:
     return bar.resize((PHONE_W, 236), Image.Resampling.LANCZOS)
 
 
-def _clean_bubble_ui_corner(b_ui: Image.Image) -> Image.Image:
-    """
-    Seamlessly remove the baked-in bottom-right corner mark in `official_bubble_ui_720x384.png`
-    by extending the adjacent clean gradient horizontally with smooth right-edge alpha falloff.
-    """
-    arr = np.array(b_ui.convert("RGBA"), dtype=np.float32)
-    # Clean sample column around x=532..540 in rows y=264..322
-    src_col = np.mean(arr[264:324, 528:540, :], axis=1, keepdims=True)  # (60, 1, 4)
-    w_patch = 720 - 544
-    t = np.linspace(0.0, 1.0, w_patch, dtype=np.float32)[None, :, None]
-    patch = np.repeat(src_col, w_patch, axis=1)
-    # Gently taper gradient brightness/alpha toward right edge to match official fade
-    t2 = t[:, :, 0]
-    patch[:, :, :3] = np.clip(patch[:, :, :3] * (1.0 + 0.04 * t), 0.0, 255.0)
-    patch[:, :, 3] = np.clip(patch[:, :, 3] * (1.0 - 0.12 * t2), 0.0, 255.0)
-    arr[264:324, 544:720, :] = patch
-    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGBA")
-
-
 def _render_clean_chat_scene(
     cover_im: Image.Image,
     bubble_pendant_im: Optional[Image.Image],
@@ -440,7 +425,6 @@ def _render_clean_chat_scene(
     sender_initial: str,
 ) -> Image.Image:
     """Render studio-grade 1242x2688 WeChat chat screen (no notifications, no loupe, no personal wallpaper)."""
-    bubble_ui_path = MASKS_DIR / "official_bubble_ui_720x384.png"
 
     bg_col = (17, 17, 19, 255) if dark_mode else (237, 237, 237, 255)
     nav_col = (24, 24, 27, 255) if dark_mode else (237, 237, 237, 255)
@@ -502,30 +486,11 @@ def _render_clean_chat_scene(
     bubble_body.paste(bubble_art, (0, 0), mask=bmask)
     sub.alpha_composite(bubble_body, dest=(BUBBLE_BODY_IN_CANVAS.x, BUBBLE_BODY_IN_CANVAS.y))
 
-    if bubble_ui_path.exists():
-        b_ui = _clean_bubble_ui_corner(load_rgba(bubble_ui_path))
-        bd = ImageDraw.Draw(b_ui)
-        if greeting != "恭喜发财，大吉大利":
-            bd.rectangle((180, 115, 690, 215), fill=(247, 159, 64, 215))
-            bd.text(
-                (195, 165),
-                greeting[:12],
-                font=_load_ui_font(40, role="medium"),
-                fill=(255, 255, 255, 250),
-                anchor="lm",
-            )
-        if short_name:
-            bd.text(
-                (692, 293),
-                short_name[:8],
-                font=_load_ui_font(26, role="regular"),
-                fill=(255, 248, 236, 240),
-                anchor="rm",
-            )
-        b_ui_body = b_ui.crop((0, 60, 720, 324))
-        b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-        b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
-        sub.alpha_composite(b_ui_masked, dest=(0, 60))
+    b_ui = build_bubble_ui_layer(greeting=greeting, short_name=short_name)
+    b_ui_body = b_ui.crop((0, 60, 720, 324))
+    b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
+    b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
+    sub.alpha_composite(b_ui_masked, dest=(0, 60))
 
     if bubble_pendant_im is not None:
         bp = bubble_pendant_im.convert("RGBA")
@@ -547,57 +512,12 @@ def _render_clean_chat_scene(
 
 def _build_red_flap_and_coin_layers() -> tuple[Image.Image, Image.Image, Image.Image]:
     """
-    Build pixel-exact 1053x1746 coin-free red bottom flap (preserving official curved top arc & bottom corners),
+    Build pixel-exact 1053x1746 procedural coin-free red bottom flap (curved top arc & bottom corners),
     plus 300x300 front ("開") and back (square-hole bronze) coins.
     """
-    ui_path = MASKS_DIR / "official_open_packet_ui_1053x1746.png"
-
-    cx, cy = COIN_CENTER_IN_PENDANT
-    h_p, w_p = COVER_PENDANT_SIZE[1], COVER_PENDANT_SIZE[0]
-    yy, xx = np.mgrid[0:h_p, 0:w_p].astype(np.float32)
-    arc_y = 314.33 + np.sqrt(np.maximum(0.0, 1082.16 ** 2 - (xx - cx) ** 2))
-    arc_alpha = np.clip(yy - arc_y + 0.5, 0.0, 1.0)
-
-    if ui_path.exists():
-        ui_im = load_rgba(ui_path)
-        flap_arr = np.array(ui_im, dtype=np.uint8)
-        flap_arr[:1220, :, :] = 0
-        dist_coin = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
-        coin_zone = dist_coin <= 156.0
-        flap_arr[coin_zone, 0] = 243
-        flap_arr[coin_zone, 1] = 85
-        flap_arr[coin_zone, 2] = 67
-        flap_arr[coin_zone, 3] = np.clip(arc_alpha[coin_zone] * 255.0, 0.0, 255.0).astype(np.uint8)
-        flap = Image.fromarray(flap_arr, "RGBA")
-    else:
-        flap_rect = Image.new("L", COVER_PENDANT_SIZE, 0)
-        ImageDraw.Draw(flap_rect).rounded_rectangle((48, 1264, 1004, 1697), radius=26, fill=255)
-        rect_arr = np.array(flap_rect, dtype=np.float32)
-        flap_arr = np.zeros((h_p, w_p, 4), dtype=np.uint8)
-        flap_arr[:, :, 0] = 243
-        flap_arr[:, :, 1] = 85
-        flap_arr[:, :, 2] = 67
-        flap_arr[:, :, 3] = np.clip(rect_arr * arc_alpha, 0.0, 255.0).astype(np.uint8)
-        flap = Image.fromarray(flap_arr, "RGBA")
-
+    flap = build_open_packet_flap_layer()
     coin_size = 300
-    r_crop = 148
-    front_coin = Image.new("RGBA", (coin_size, coin_size), (0, 0, 0, 0))
-    if ui_path.exists():
-        ui_im = load_rgba(ui_path)
-        x0 = int(round(cx - coin_size / 2))
-        y0 = int(round(cy - coin_size / 2))
-        patch = ui_im.crop((x0, y0, x0 + coin_size, y0 + coin_size))
-        yy_c, xx_c = np.mgrid[0:coin_size, 0:coin_size]
-        dist = np.sqrt((xx_c - (coin_size - 1) / 2.0) ** 2 + (yy_c - (coin_size - 1) / 2.0) ** 2)
-        cmask = np.clip((r_crop + 1.0 - dist) * 1.4, 0.0, 1.0)
-        parr = np.array(patch, dtype=np.float32)
-        parr[:, :, 3] *= cmask
-        front_coin = Image.fromarray(np.clip(parr, 0, 255).astype(np.uint8), "RGBA")
-    else:
-        fd = ImageDraw.Draw(front_coin)
-        fd.ellipse((2, 2, coin_size - 3, coin_size - 3), fill=(235, 205, 154, 255))
-        fd.text((150, 150), "開", font=_load_ui_font(120, role="medium"), fill=(58, 52, 46, 255), anchor="mm")
+    front_coin = build_open_coin_front_layer(coin_size)
 
     back_coin = Image.new("RGBA", (coin_size, coin_size), (0, 0, 0, 0))
     bd = ImageDraw.Draw(back_coin)
@@ -1244,12 +1164,7 @@ def render_full_flow_preview_mp4(
         if cover_path and Path(cover_path).is_file():
             cover_static_full = load_rgba(cover_path)
 
-        clip_path = MASKS_DIR / "official_cover_clip_mask_1053x1746.png"
-        if clip_path.exists():
-            clip_alpha_1x = load_rgba(clip_path).crop((48, 115, 48 + 957, 115 + 1278)).getchannel("A")
-            clip_alpha_scaled = clip_alpha_1x.resize((cov_w, cov_h), Image.Resampling.LANCZOS)
-        else:
-            clip_alpha_scaled = _rounded_mask((cov_w, cov_h), max(6, int(round(28 * scale_xy))))
+        clip_alpha_scaled = _rounded_mask((cov_w, cov_h), max(6, int(round(28 * scale_xy))))
 
         if cover_video_path and Path(cover_video_path).is_file():
             v_info = _probe_video_info(Path(cover_video_path))

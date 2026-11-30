@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-11-30
+
+### Changed & Fixed
+- **100% 原创纯代码 1:1 模拟预览 UI（`toolkit/ui_procedural.py`）**：彻底移除 `assets/masks/` 下第三方官方衍生遮罩图，改由 Pillow + NumPy 按数学几何坐标原创绘制拆红包底栏弧线、「開」字圆币、聊天气泡渐变覆盖层与封面故事底栏渐变，全仓代码与资源可完整按 MIT 协议分发。
+- **锁定精确依赖与发行版本**：将 `requirements.txt` 与 `scripts/hb.py` 的核心依赖固定为 `pillow==11.3.0`、`numpy==2.2.6`（Python `>= 3.10`），并将 `README.md` 中的仓库克隆指令锁定至发行标签 `v1.4.1`。
+- **发布包文档对齐**：在发布包内补齐 `CONTRIBUTING.md` 并确保包内文档引用的全部相对路径均存在于发行包内。
+
 ## [1.4.0] - 2026-11-29
 
 ### Added

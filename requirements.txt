@@ -1,4 +1,2 @@
-pillow>=10.0.0
-numpy>=1.24.0
-# 可选加速依赖（如本机支持 C 编译可装，缺省自动平滑回退到 Pillow FASTOCTREE）：
-# imagequant>=1.1.0
+pillow==11.3.0
+numpy==2.2.6

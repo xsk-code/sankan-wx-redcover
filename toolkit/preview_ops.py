@@ -33,8 +33,13 @@ from .specs import (
     BUBBLE_PENDANT_SIZE,
     COVER_PENDANT_SIZE,
     COVER_SIZE,
-    MASKS_DIR,
     STORY_IMAGE_SIZE,
+)
+from .ui_procedural import (
+    build_bubble_ui_layer,
+    build_open_bg_layer,
+    build_open_packet_ui_layer,
+    build_story_ui_layer,
 )
 
 
@@ -51,45 +56,18 @@ def render_open_packet_scene(
     sender_name: Optional[str] = None,
     greeting: Optional[str] = None,
 ) -> Image.Image:
-    """Composite genuine 1242x2688 WeChat Open-Packet screen using 2026 official PSD UI layers."""
-    bg_path = MASKS_DIR / "official_open_bg_1242x2688.png"
-    ui_path = MASKS_DIR / "official_open_packet_ui_1053x1746.png"
-    clip_path = MASKS_DIR / "official_cover_clip_mask_1053x1746.png"
-
-    scene = Image.new("RGBA", (1242, 2688), (22, 22, 26, 255))
-    if bg_path.exists():
-        scene.alpha_composite(load_rgba(bg_path), dest=(0, 0))
+    """Composite 1242x2688 WeChat Open-Packet preview using procedural 1:1 UI layers."""
+    scene = build_open_bg_layer()
     sub = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
 
     cover_fitted = ImageOps.fit(cover_img.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
-    if clip_path.exists():
-        clip_rgba = load_rgba(clip_path)
-        clip_alpha = clip_rgba.crop((48, 115, 48 + 957, 115 + 1278)).getchannel("A")
-        cover_masked = Image.new("RGBA", COVER_SIZE, (0, 0, 0, 0))
-        cover_masked.paste(cover_fitted, (0, 0), mask=clip_alpha)
-        sub.alpha_composite(cover_masked, dest=(48, 115))
-    else:
-        rmask = _rounded_mask(COVER_SIZE, 28)
-        cover_masked = Image.new("RGBA", COVER_SIZE, (0, 0, 0, 0))
-        cover_masked.paste(cover_fitted, (0, 0), mask=rmask)
-        sub.alpha_composite(cover_masked, dest=(48, 114))
+    rmask = _rounded_mask(COVER_SIZE, 28)
+    cover_masked = Image.new("RGBA", COVER_SIZE, (0, 0, 0, 0))
+    cover_masked.paste(cover_fitted, (0, 0), mask=rmask)
+    sub.alpha_composite(cover_masked, dest=(48, 114))
 
-    if ui_path.exists():
-        ui_layer = load_rgba(ui_path)
-        if sender_name or greeting:
-            ui_arr_img = ui_layer.copy()
-            clear_draw = ImageDraw.Draw(ui_arr_img)
-            clear_draw.rectangle((48, 300, 1005, 620), fill=(0, 0, 0, 0))
-            f_name = load_font(38)
-            f_greet = load_font(52)
-            cx = COVER_PENDANT_SIZE[0] // 2
-            clear_draw.rounded_rectangle((cx - 190, 358, cx - 126, 422), radius=10, fill=(245, 222, 179, 255))
-            disp_name = f"{sender_name or '三看玩点AI'}的红包"
-            disp_greet = greeting or "恭喜发财，大吉大利"
-            clear_draw.text((cx + 35, 390), disp_name, font=f_name, fill=(255, 232, 182, 255), anchor="mm")
-            clear_draw.text((cx, 505), disp_greet, font=f_greet, fill=(255, 232, 182, 255), anchor="mm")
-            ui_layer = ui_arr_img
-        sub.alpha_composite(ui_layer, dest=(0, 0))
+    ui_layer = build_open_packet_ui_layer(sender_name=sender_name, greeting=greeting)
+    sub.alpha_composite(ui_layer, dest=(0, 0))
 
     if cover_pendant_img is not None:
         pend = cover_pendant_img.convert("RGBA")
@@ -108,8 +86,7 @@ def render_chat_bubble_scene(
     short_name: Optional[str] = None,
     dark_mode: bool = False,
 ) -> Image.Image:
-    """Composite genuine 1242x2688 WeChat Chat Bubble screen (Light or Dark mode) + 480x384 Bubble Pendant."""
-    bubble_ui_path = MASKS_DIR / "official_bubble_ui_720x384.png"
+    """Composite 1242x2688 WeChat Chat Bubble preview (Light or Dark mode) + 480x384 Bubble Pendant."""
 
     bg_col = (17, 17, 19, 255) if dark_mode else (237, 237, 237, 255)
     nav_col = (24, 24, 27, 255) if dark_mode else (237, 237, 237, 255)
@@ -147,17 +124,11 @@ def render_chat_bubble_scene(
     bubble_body.paste(bubble_art, (0, 0), mask=bmask)
     sub.alpha_composite(bubble_body, dest=(BUBBLE_BODY_IN_CANVAS.x, BUBBLE_BODY_IN_CANVAS.y))
 
-    if bubble_ui_path.exists():
-        b_ui = load_rgba(bubble_ui_path)
-        if short_name:
-            d = ImageDraw.Draw(b_ui)
-            d.rectangle((540, 265, 705, 315), fill=(246, 176, 98, 160))
-            fn = load_font(28)
-            d.text((692, 290), short_name[:8], font=fn, fill=(255, 248, 235, 245), anchor="rm")
-        b_ui_body = b_ui.crop((0, 60, 720, 324))
-        b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-        b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
-        sub.alpha_composite(b_ui_masked, dest=(0, 60))
+    b_ui = build_bubble_ui_layer(short_name=short_name)
+    b_ui_body = b_ui.crop((0, 60, 720, 324))
+    b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
+    b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
+    sub.alpha_composite(b_ui_masked, dest=(0, 60))
 
     if bubble_pendant_img is not None:
         bp = bubble_pendant_img.convert("RGBA")
@@ -195,16 +166,13 @@ def render_story_scene(
     short_name: Optional[str] = None,
     story_caption: Optional[str] = None,
 ) -> Image.Image:
-    """Composite genuine 1242x2688 WeChat Cover Story detail page."""
-    story_ui_path = MASKS_DIR / "official_story_ui_1242x2688.png"
+    """Composite 1242x2688 WeChat Cover Story detail page using procedural scrim overlay."""
     scene = Image.new("RGBA", (1242, 2688), (24, 24, 28, 255))
 
     fitted = ImageOps.fit(story_img.convert("RGBA"), STORY_IMAGE_SIZE, method=Image.Resampling.LANCZOS)
     scaled_story = fitted.resize((1242, 2070), Image.Resampling.LANCZOS)
     scene.alpha_composite(scaled_story, dest=(0, 0))
-
-    if story_ui_path.exists():
-        scene.alpha_composite(load_rgba(story_ui_path), dest=(0, 0))
+    scene.alpha_composite(build_story_ui_layer(), dest=(0, 0))
 
     if short_name or story_caption:
         draw = ImageDraw.Draw(scene)

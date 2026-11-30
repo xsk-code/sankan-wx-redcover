@@ -1,36 +1,31 @@
-THIRD-PARTY ASSETS, TRADEMARK & COMPLIANCE NOTICE
-=================================================
+ORIGINALITY, TRADEMARK & COMPLIANCE NOTICE
+===========================================
 
-1. Code License Scope
----------------------
-All original source code, CLI scripts, prompt templates, test suites, and
-documentation authored in this repository (including `scripts/`, `toolkit/`,
-`tests/`, `references/`, `SKILL.md`, and `manifest.json`) are licensed under
-the MIT License. See `LICENSE` for the full license text.
+1. Full MIT License Scope
+-------------------------
+All source code, CLI scripts, procedural 1:1 preview UI renderers
+(`toolkit/ui_procedural.py`), alignment guide generators (`assets/guides/`),
+prompt templates, test suites, and documentation in this repository are
+100% original work authored for this project and licensed under the
+MIT License. See `LICENSE` for the full license text.
 
-2. Third-Party UI Reference Masks (`assets/masks/`)
----------------------------------------------------
-The UI overlay masks and layout reference assets under `assets/masks/`
-(`official_*.png`) are derived from publicly available design templates
-published by the WeChat Red Packet Cover Open Platform
-(`https://cover.weixin.qq.com/`) solely for:
-- offline local preview simulation (split-packet, chat bubble, story view), and
-- developer verification of official safe zones and forbidden regions.
+No third-party WeChat/Tencent image assets, PSD layers, or binary UI exports
+are bundled or redistributed in this repository. All offline preview overlays
+are procedurally drawn from mathematical coordinates and public specification
+dimensions (`toolkit/specs.py`).
 
-"WeChat", "微信", "微信红包封面" and all related UI elements, icons, and
-trademarks are the exclusive property of Tencent Holdings Limited and/or its
-affiliates. These reference assets are NOT covered by the MIT License grant
-above and must not be redistributed as standalone commercial artwork.
+2. Trademark & Non-Affiliation Disclaimer
+-----------------------------------------
+"WeChat", "微信", and "微信红包封面" are trademarks of Tencent Holdings
+Limited and/or its affiliates.
 
 This project is an independent open-source community tool and is NOT
 affiliated with, endorsed by, or officially connected to Tencent or WeChat.
-If any rights holder requests removal or modification of third-party reference
-assets, please open an issue or contact the maintainer for prompt resolution.
 
 3. Platform Submission Scope
 ----------------------------
 This toolkit assists solely with technical specification checks, motion
-rendering, local preview simulation, and clean upload asset packaging.
-Final review, platform rules, and approval are solely determined by the
-WeChat Red Packet Cover Open Platform, whose specifications may change
-over time.
+rendering, procedural offline preview simulation, and clean upload asset
+packaging. Final review, platform rules, and approval are solely determined
+by the WeChat Red Packet Cover Open Platform (`https://cover.weixin.qq.com/`),
+whose specifications may change over time.

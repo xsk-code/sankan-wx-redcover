@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.9"
-# dependencies = ["pillow>=10.0.0", "numpy>=1.24.0"]
+# requires-python = ">=3.10"
+# dependencies = ["pillow==11.3.0", "numpy==2.2.6"]
 # ///
 """
 Zero-setup entry point for 三看·微信红包封面助手 (sankan-wx-redcover).
