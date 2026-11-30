@@ -17,6 +17,7 @@ import numpy as np
 from PIL import Image, ImageCms
 
 from .image_ops import check_pendant_clipping_defect, check_pendant_corner_coverage
+from .zip_safety import validate_zip_archive
 from .specs import (
     BRAND_NAME_MAX_CHARS,
     BUBBLE_PENDANT_FORBIDDEN_RECT,
@@ -147,12 +148,19 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
             errors.append(f"序列帧 ZIP 大小 ({fsize / 1024 / 1024:.2f} MB) 超过上限 ({max_zip // 1024 // 1024} MB)")
         if zipfile.is_zipfile(p):
             with zipfile.ZipFile(p, "r") as zf:
-                names = sorted([n for n in zf.namelist() if not n.startswith("__MACOSX") and not n.endswith("/")])
+                zip_safe = True
+                try:
+                    safe_infos = validate_zip_archive(zf)
+                    names = sorted([info.filename for info in safe_infos])
+                except ValueError as exc:
+                    errors.append(f"ZIP 存在安全风险: {exc}")
+                    names = []
+                    zip_safe = False
                 meta["frame_count"] = len(names)
-                if not (SEQ_MIN_FRAMES <= len(names) <= SEQ_MAX_FRAMES):
+                if zip_safe and not (SEQ_MIN_FRAMES <= len(names) <= SEQ_MAX_FRAMES):
                     errors.append(f"序列帧张数必须在 {SEQ_MIN_FRAMES}~{SEQ_MAX_FRAMES} 张之间，当前: {len(names)}")
                 expected_names = [f"{i + 1:05d}.png" for i in range(len(names))]
-                if [Path(n).name for n in names] != expected_names:
+                if zip_safe and [Path(n).name for n in names] != expected_names:
                     errors.append(
                         f"序列帧命名必须为 00001.png~{len(names):05d}.png（当前首尾: {names[:2]} .. {names[-2:]}）"
                     )

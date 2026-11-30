@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-11-30
+
+### Security & Packaging
+- **加固挂件 ZIP 安全解压（`toolkit/zip_safety.py`）**：新增 `safe_extract_zip` 与 `validate_zip_archive`，在解压与校验用户提供的动态挂件 ZIP 前逐项拦截绝对路径、`..` 路径穿越段、Windows 反斜杠/盘符、符号链接/特殊设备文件与目标目录越界，并移除 `toolkit/preview_ops.py` 与 `toolkit/flow_preview.py` 中全部 `extractall` 调用。
+- **补齐负向安全测试用例**：在 `tests/test_smoke.py` 新增 `test_safe_extract_zip_rejects_malicious_archives`，端到端验证绝对路径、路径穿越与符号链接 ZIP 在 `safe_extract_zip`、`render_animated_open_preview_gif`、`render_full_flow_preview_mp4` 及 `validate_asset` 中均被安全阻断。
+- **同步锁定贡献文档版本**：更新 `CONTRIBUTING.md` 中的 Python 版本要求、克隆分支标签（`v1.4.2`）及精确测试依赖版本号。
+
 ## [1.4.1] - 2026-11-30
 
 ### Changed & Fixed

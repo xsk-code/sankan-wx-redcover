@@ -7,7 +7,7 @@
 ## 本地开发环境
 
 ### 依赖要求
-- Python `>= 3.9`
+- Python `>= 3.10`
 - 推荐使用 [`uv`](https://docs.astral.sh/uv/)，也可以用标准虚拟环境 + `pip`
 - 如需测试动态视频（`quick-video` / `transcode-video` / `preview --mp4-out`），请安装 `ffmpeg`（附带 `ffprobe`）
 - Linux 环境如需预览图正确渲染中文，请安装中文字体（例如 Ubuntu/Debian：`sudo apt-get install -y fonts-noto-cjk`）
@@ -15,12 +15,12 @@
 ### 安装与运行测试
 
 ```bash
-# 克隆仓库
-git clone https://github.com/xsk-code/sankan-wx-redcover.git
+# 克隆指定发行版本仓库
+git clone --branch v1.4.2 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
-# 方式 A：使用 uv 运行全部测试（无需手动创建 venv）
-uv run --with pillow --with numpy python -m unittest discover -s tests -v
+# 方式 A：使用 uv 运行全部测试（锁定精确依赖版本，无需手动创建 venv）
+uv run --with pillow==11.3.0 --with numpy==2.2.6 python -m unittest discover -s tests -v
 
 # 方式 B：使用 venv + pip
 python3 -m venv .venv

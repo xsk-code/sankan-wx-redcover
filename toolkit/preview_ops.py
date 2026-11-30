@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import tempfile
 from typing import Literal, Optional
-import zipfile
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -41,6 +40,7 @@ from .ui_procedural import (
     build_open_packet_ui_layer,
     build_story_ui_layer,
 )
+from .zip_safety import safe_extract_zip
 
 
 def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
@@ -314,10 +314,8 @@ def _load_dynamic_sources(
 
     if pendant_zip_path and Path(pendant_zip_path).exists():
         p_dir = tmp / "pframes"
-        p_dir.mkdir(exist_ok=True)
-        with zipfile.ZipFile(pendant_zip_path, "r") as zf:
-            zf.extractall(p_dir)
-        pendant_frames = [load_rgba(p) for p in sorted(p_dir.glob("*.png"))[:max_frames]]
+        extracted_pngs = safe_extract_zip(pendant_zip_path, p_dir, allowed_suffixes=(".png",))
+        pendant_frames = [load_rgba(p) for p in extracted_pngs[:max_frames]]
     elif static_pendant_path and Path(static_pendant_path).exists():
         pendant_frames = [load_rgba(static_pendant_path)]
 

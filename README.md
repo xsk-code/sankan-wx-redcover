@@ -2,12 +2,12 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v1.4.1-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v1.4.2-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
-> **给一张图或一句话，做出不压脸、不露角、带免费动效的过审微信红包封面。**
+> **给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面。**
 >
-> 微信红包封面全流程制作助手：精准避开官方禁区，本地直出动效、实机演示与过审素材包。支持 WorkBuddy / Claude Code / Cursor / Antigravity。
+> 微信红包封面全流程制作助手：精准避开官方禁区，本地直出动效、实机演示与提审素材包。支持 WorkBuddy / Claude Code / Cursor / Antigravity。
 
 ![全流程手机实机模拟演示：气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事](docs/showcase/full_flow_preview.gif)
 
@@ -71,7 +71,7 @@ brew install uv ffmpeg                              # macOS
 winget install astral-sh.uv Gyan.FFmpeg             # Windows
 sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
 
-git clone --branch v1.4.1 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --branch v1.4.2 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
 # 查看全部子命令（uv 会自动解析脚本内联依赖）

@@ -25,7 +25,6 @@ import subprocess
 import tempfile
 from typing import Literal, Optional
 import wave
-import zipfile
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -45,6 +44,7 @@ from .ui_procedural import (
     build_open_coin_front_layer,
     build_open_packet_flap_layer,
 )
+from .zip_safety import safe_extract_zip
 
 FLOW_PRESET_CHOICES: tuple[str, ...] = ("review", "showcase")
 FLOW_FRAME_CHOICES: tuple[str, ...] = ("screen", "iphone")
@@ -1190,10 +1190,8 @@ def render_full_flow_preview_mp4(
         pendant_frames_card: list[Image.Image] = []
         if pendant_zip_path and Path(pendant_zip_path).is_file():
             p_dir = tmp / "pframes"
-            p_dir.mkdir(exist_ok=True)
-            with zipfile.ZipFile(pendant_zip_path, "r") as zf:
-                zf.extractall(p_dir)
-            for p_png in sorted(p_dir.rglob("*.png"))[: fps * 4]:
+            extracted_pngs = safe_extract_zip(pendant_zip_path, p_dir, allowed_suffixes=(".png",))
+            for p_png in extracted_pngs[: fps * 4]:
                 pendant_frames_card.append(load_rgba(p_png).resize((card_w, card_h), Image.Resampling.LANCZOS))
         elif cover_pendant_path and Path(cover_pendant_path).is_file():
             pendant_frames_card.append(

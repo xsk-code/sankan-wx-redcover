@@ -908,6 +908,84 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(r3["flow_mp4"]["frame"], "iphone")
             self.assertEqual(r3["flow_mp4"]["resolution"], "540x960")
 
+    def test_safe_extract_zip_rejects_malicious_archives(self) -> None:
+        import stat
+        from toolkit.flow_preview import render_full_flow_preview_mp4
+        from toolkit.preview_ops import render_animated_open_preview_gif
+        from toolkit.validator import validate_asset
+        from toolkit.zip_safety import safe_extract_zip
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            sample_png_bytes = io.BytesIO()
+            Image.new("RGBA", (32, 32), (255, 0, 0, 255)).save(sample_png_bytes, format="PNG")
+            png_payload = sample_png_bytes.getvalue()
+
+            def _make_bad_zip(path: Path, entry_name: str, data: bytes, external_attr: int = 0) -> Path:
+                with zipfile.ZipFile(path, "w") as zf:
+                    info = zipfile.ZipInfo(entry_name)
+                    if external_attr:
+                        info.external_attr = external_attr
+                    zf.writestr(info, data)
+                return path
+
+            # 1. Absolute path entry
+            abs_zip = _make_bad_zip(tmp / "abs.zip", "/tmp/escaped.png", png_payload)
+            with self.assertRaises(ValueError):
+                safe_extract_zip(abs_zip, tmp / "out_abs", allowed_suffixes=(".png",))
+
+            # 2. Parent traversal (..) entry
+            trav_zip = _make_bad_zip(tmp / "trav.zip", "../../escaped.png", png_payload)
+            with self.assertRaises(ValueError):
+                safe_extract_zip(trav_zip, tmp / "out_trav", allowed_suffixes=(".png",))
+            self.assertFalse((tmp / "escaped.png").exists())
+
+            # 3. Windows backslash traversal entry
+            win_zip = _make_bad_zip(tmp / "win.zip", "..\\..\\escaped.png", png_payload)
+            with self.assertRaises(ValueError):
+                safe_extract_zip(win_zip, tmp / "out_win", allowed_suffixes=(".png",))
+
+            # 4. Symbolic link entry
+            symlink_zip = _make_bad_zip(
+                tmp / "symlink.zip",
+                "00001.png",
+                b"/etc/passwd",
+                external_attr=(stat.S_IFLNK | 0o777) << 16,
+            )
+            out_sym = tmp / "out_sym"
+            with self.assertRaises(ValueError):
+                safe_extract_zip(symlink_zip, out_sym, allowed_suffixes=(".png",))
+            self.assertFalse((out_sym / "00001.png").exists())
+
+            # 5. End-to-end rejection in preview_ops, flow_preview, and validator
+            cover = _make_raw_cover(tmp / "cover.png")
+            with self.assertRaises(ValueError):
+                render_animated_open_preview_gif(
+                    out_gif_path=tmp / "bad.gif",
+                    cover_path=cover,
+                    pendant_zip_path=trav_zip,
+                )
+            with self.assertRaises(ValueError):
+                render_full_flow_preview_mp4(
+                    out_mp4_path=tmp / "bad.mp4",
+                    cover_path=cover,
+                    pendant_zip_path=symlink_zip,
+                )
+            v_res = validate_asset(trav_zip, "cover_pendant_seq")
+            self.assertFalse(v_res["passed"])
+            self.assertTrue(any("安全风险" in err for err in v_res["errors"]))
+
+            # 6. Positive case: valid nested & flat PNG entries extract cleanly inside dest_dir
+            good_zip = tmp / "good.zip"
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                zf.writestr("00001.png", png_payload)
+                zf.writestr("frames/00002.png", png_payload)
+            out_good = tmp / "out_good"
+            extracted = safe_extract_zip(good_zip, out_good, allowed_suffixes=(".png",))
+            self.assertEqual(len(extracted), 2)
+            self.assertTrue((out_good / "00001.png").is_file())
+            self.assertTrue((out_good / "frames" / "00002.png").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
