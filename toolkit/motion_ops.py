@@ -18,6 +18,7 @@ Motion & Video Operations for WeChat Red Packet Covers (V1.2 Explosive Engine):
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 import shutil
@@ -30,6 +31,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from .image_ops import (
+    _detect_raw_input_edge_clipping,
     clear_forbidden_rect,
     cutout_solid_background,
     load_rgba,
@@ -278,6 +280,13 @@ def _warp_wing_flap_frame(
     disp_y = np.float32(flap_amp) * wing_env * vert_weight * wave
     # Gentle 3D horizontal contraction/expansion during stroke
     disp_x = sign_x * np.float32(22.0) * np.power(rx, np.float32(1.55)) * np.cos(phase)
+
+    # Outer-canvas boundary damping so wingtips never clip off x=0/W-1 or y=0/H-1 during peak flap
+    h, w, _ = base_f.shape
+    guard_x = np.clip(np.minimum(gx, np.float32(w - 1) - gx) / np.float32(36.0), 0.0, 1.0)
+    guard_y = np.clip(np.minimum(gy, np.float32(h - 1) - gy) / np.float32(28.0), 0.0, 1.0)
+    disp_x = disp_x * guard_x
+    disp_y = disp_y * guard_y
 
     map_x = gx - disp_x
     map_y = gy - disp_y
@@ -698,6 +707,15 @@ def _render_pendant_firework_burst_layer(t: float) -> Image.Image:
     arr[fy0:fy1, fx0 - fade_side : fx0, 3] *= ramp_l
     arr[fy0:fy1, fx1 : fx1 + fade_side, 3] *= ramp_r
 
+    # Smooth 4-side outer-canvas border fade so bursts near side/top edges dissolve before touching x=0/W-1/y=0/H-1
+    fade_outer = 20
+    out_ramp_asc = (np.linspace(0.0, 1.0, fade_outer, dtype=np.float32)) ** 1.4
+    out_ramp_desc = out_ramp_asc[::-1]
+    arr[:, :fade_outer, 3] *= out_ramp_asc[None, :]
+    arr[:, -fade_outer:, 3] *= out_ramp_desc[None, :]
+    arr[:fade_outer, :, 3] *= out_ramp_asc[:, None]
+    arr[-fade_outer:, :, 3] *= out_ramp_desc[:, None]
+
     arr[fy0:fy1, fx0:fx1, :] = 0.0
     return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8), mode="RGBA")
 
@@ -733,7 +751,11 @@ def _render_pendant_gold_explosion_layer(t: float) -> Image.Image:
         cy = 220.0 + math.sin(float(angs[k])) * (dist * 0.68) + 82.0 * (lt**2)
         if cy > 336.0 and 96.0 < cx < 957.0:
             continue
-        fade = math.sin(math.pi * lt) ** 0.65
+        edge_margin = min(cx, float(w) - cx, cy, float(h) - cy)
+        if edge_margin < 12.0:
+            continue
+        edge_fade = min(1.0, (edge_margin - 12.0) / 24.0)
+        fade = (math.sin(math.pi * lt) ** 0.65) * edge_fade
         alpha = int(min(255, 250 * fade))
         if alpha < 12:
             continue
@@ -795,6 +817,39 @@ def generate_animated_pendant_zip(
     pivot_y = (bbox[1] + bbox[3]) / 2.0
     rim_pivot_y = float(min(max(bbox[3], 180), COVER_PENDANT_FORBIDDEN_RECT.y))
 
+    # Pre-guard rigid/elastic motions so swing/scale/bounce never pushes the pendant past outer canvas edges
+    if (
+        not is_procedural_input
+        and base_img.getbbox() is not None
+        and motion in ("float", "float_sparkle", "swing", "pulse", "bounce_peek", "sparkle_breathe", "elastic_swing", "gold_explosion")
+    ):
+        use_rim = motion in ("bounce_peek", "sparkle_breathe", "elastic_swing", "gold_explosion")
+        py_piv = rim_pivot_y if use_rim else pivot_y
+        scale_max = {"pulse": 1.025, "bounce_peek": 1.036, "sparkle_breathe": 1.039, "elastic_swing": 1.018, "gold_explosion": 1.042}.get(motion, 1.0)
+        rot_deg = {"swing": abs(swing_deg), "bounce_peek": abs(swing_deg) * 1.35, "elastic_swing": abs(swing_deg) * 1.92, "gold_explosion": abs(swing_deg) * 1.2}.get(motion, 0.0)
+        rot_rad = math.radians(rot_deg)
+        dy_up = {"float": abs(amplitude_px), "float_sparkle": abs(amplitude_px), "bounce_peek": abs(amplitude_px) * 1.45, "sparkle_breathe": abs(amplitude_px) * 0.55, "elastic_swing": abs(amplitude_px) * 0.65, "gold_explosion": abs(amplitude_px) * 1.45}.get(motion, 0.0)
+        dx_l = max(0.0, pivot_x - bbox[0])
+        dx_r = max(0.0, bbox[2] - pivot_x)
+        dy_u = max(0.0, py_piv - bbox[1])
+        dy_d = max(0.0, bbox[3] - py_piv)
+        reach_l = dx_l * scale_max * math.cos(rot_rad) + max(dy_u, dy_d) * scale_max * math.sin(rot_rad)
+        reach_r = dx_r * scale_max * math.cos(rot_rad) + max(dy_u, dy_d) * scale_max * math.sin(rot_rad)
+        reach_u = dy_u * scale_max * math.cos(rot_rad) + max(dx_l, dx_r) * scale_max * math.sin(rot_rad) + dy_up
+        pad_edge = 6.0
+        avail_l = max(1.0, pivot_x - pad_edge)
+        avail_r = max(1.0, (COVER_PENDANT_SIZE[0] - pad_edge) - pivot_x)
+        avail_u = max(1.0, py_piv - pad_edge)
+        pre_scale = min(1.0, avail_l / max(1.0, reach_l), avail_r / max(1.0, reach_r), avail_u / max(1.0, reach_u))
+        if pre_scale < 0.998:
+            pre_scale = max(0.88, pre_scale)
+            base_img = _render_transformed_pendant(base_img, scale_x=pre_scale, scale_y=pre_scale, pivot_x=pivot_x, pivot_y=py_piv)
+            base_img, _ = clear_forbidden_rect(base_img, COVER_PENDANT_FORBIDDEN_RECT)
+            bbox = base_img.getbbox() or (0, 0, COVER_PENDANT_SIZE[0], 342)
+            pivot_x = (bbox[0] + bbox[2]) / 2.0
+            pivot_y = (bbox[1] + bbox[3]) / 2.0
+            rim_pivot_y = float(min(max(bbox[3], 180), COVER_PENDANT_FORBIDDEN_RECT.y))
+
     # Precompute mesh grids if wing_flap is requested
     wing_precomp = None
     if motion == "wing_flap":
@@ -816,8 +871,8 @@ def generate_animated_pendant_zip(
     rich_sparkle_anchors = [
         (110, 76, 17),
         (225, 44, 13),
-        (372, 34, 11),
-        (526, 28, 15),
+        (372, 36, 11),
+        (526, 36, 14),
         (685, 36, 12),
         (828, 48, 14),
         (942, 84, 17),
@@ -825,13 +880,13 @@ def generate_animated_pendant_zip(
         (996, 232, 13),
     ]
     wing_tip_sparkles = [
-        (46, 210, 18),
-        (1006, 210, 18),
-        (36, 520, 16),
-        (1016, 520, 16),
-        (44, 880, 15),
-        (1008, 880, 15),
-        (526, 36, 20),
+        (48, 210, 17),
+        (1005, 210, 17),
+        (44, 520, 15),
+        (1009, 520, 15),
+        (48, 880, 15),
+        (1005, 880, 15),
+        (526, 44, 18),
         (310, 62, 14),
         (742, 62, 14),
         (58, 1180, 14),
@@ -1099,6 +1154,7 @@ def transcode_video_for_wechat(
     mode: Literal["cover", "story"] = "cover",
     duration_sec: Optional[float] = None,
     keep_audio: Optional[bool] = None,
+    fit_mode: Literal["auto", "crop", "extend"] = "auto",
 ) -> dict:
     """Transcode AI/AE video to strict WeChat specs (H.264, yuv420p, <=3000k / <=1600k, 44.1kHz AAC-LC for story)."""
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -1116,13 +1172,56 @@ def transcode_video_for_wechat(
     target_kbps = spec["target_bitrate_kbps"]
     max_kbps = spec["max_bitrate_kbps"] - (160 if use_audio else 50)
 
+    src_w = src_h = 0
+    crop_x_pct = crop_y_pct = 0.0
+    ffprobe_bin = shutil.which("ffprobe")
+    if ffprobe_bin:
+        probe = subprocess.run(
+            [
+                ffprobe_bin,
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "json",
+                str(input_video_path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 0:
+            v_streams = json.loads(probe.stdout).get("streams", [])
+            if v_streams:
+                src_w = int(v_streams[0].get("width") or 0)
+                src_h = int(v_streams[0].get("height") or 0)
+                if src_w > 0 and src_h > 0:
+                    src_ratio = src_w / float(src_h)
+                    dst_ratio = tw / float(th)
+                    crop_x_pct = round(max(0.0, (1.0 - dst_ratio / src_ratio) * 100.0), 1)
+                    crop_y_pct = round(max(0.0, (1.0 - src_ratio / dst_ratio) * 100.0), 1)
+
+    use_extend = fit_mode == "extend" or (fit_mode == "auto" and crop_x_pct > 6.0)
+    fit_mode_used = "extend" if fit_mode == "extend" else ("auto->extend" if use_extend else ("crop" if fit_mode == "crop" else "auto->crop"))
+
     out_mp4 = Path(out_mp4_path)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    vf = (
-        f"scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
-        f"crop={tw}:{th},fps=24,format=yuv420p"
-    )
+    if use_extend:
+        vf = (
+            f"split=2[bg][fg];"
+            f"[bg]scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
+            f"crop={tw}:{th},boxblur=20:2[bgb];"
+            f"[fg]scale={tw}:{th}:force_original_aspect_ratio=decrease:out_range=tv[fgb];"
+            f"[bgb][fgb]overlay=(W-w)/2:(H-h)/2,fps=24,format=yuv420p"
+        )
+    else:
+        vf = (
+            f"scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
+            f"crop={tw}:{th},fps=24,format=yuv420p"
+        )
     cmd = [
         ffmpeg_bin,
         "-y",
@@ -1161,6 +1260,10 @@ def transcode_video_for_wechat(
         "path": str(out_mp4),
         "mode": mode,
         "resolution": f"{tw}x{th}",
+        "source_resolution": f"{src_w}x{src_h}" if src_w and src_h else None,
+        "fit_mode_used": fit_mode_used,
+        "crop_x_pct": crop_x_pct,
+        "crop_y_pct": crop_y_pct,
         "audio_kept": use_audio,
         "bytes": out_mp4.stat().st_size,
         "size_kb": round(out_mp4.stat().st_size / 1024, 1),
@@ -1940,6 +2043,7 @@ def render_living_subject_video(
 
     sub_raw = load_rgba(subject_path)
     sub_cut, bg_mode_resolved = cutout_solid_background(sub_raw, bg_mode=bg_mode)
+    subject_clipping_warning = _detect_raw_input_edge_clipping(sub_cut)
     alpha_arr = np.asarray(sub_cut.getchannel("A"), dtype=np.uint8)
     ys, xs = np.where(alpha_arr > 20)
     if len(xs) == 0:
@@ -1955,6 +2059,7 @@ def render_living_subject_video(
 
     base_scale = min(
         (tw * subject_scale) / max(1.0, float(sub_cropped.width)),
+        (tw - 128.0) / max(1.0, float(sub_cropped.width)),
         (th * 0.56) / max(1.0, float(sub_cropped.height)),
     )
     half_sub_w = 0.5 * sub_cropped.width * base_scale
@@ -2172,4 +2277,6 @@ def render_living_subject_video(
     }
     if static_info is not None:
         res["static_cover"] = static_info
+    if subject_clipping_warning:
+        res["subject_clipping_warning"] = subject_clipping_warning
     return res

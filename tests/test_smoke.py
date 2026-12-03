@@ -986,6 +986,467 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertTrue((out_good / "00001.png").is_file())
             self.assertTrue((out_good / "frames" / "00002.png").is_file())
 
+    def test_pendant_zero_edge_clipping_and_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. Clean thin-border 3-sided cloud frame (~8% side width, top band seated across y=114)
+            raw_clouds = Image.new("RGB", (1040, 1600), (0, 0, 0))
+            d = ImageDraw.Draw(raw_clouds)
+            for cx in range(110, 940, 68):
+                d.ellipse((cx - 56, 56, cx + 56, 200), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+            for cy in range(160, 1460, 72):
+                d.ellipse((32, cy - 42, 108, cy + 42), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+                d.ellipse((932, cy - 42, 1008, cy + 42), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+            raw_path = tmp / "raw_clouds.png"
+            raw_clouds.save(raw_path)
+
+            for layout in ("three_sided", "wings_wrap"):
+                out_p = tmp / f"pendant_{layout}.png"
+                code, res = _run_cli(
+                    [
+                        "prep-pendant",
+                        str(raw_path),
+                        str(out_p),
+                        "--type",
+                        "cover",
+                        "--bg-mode",
+                        "black",
+                        "--layout",
+                        layout,
+                    ]
+                )
+                self.assertEqual(code, 0, f"{layout} failed: {res}")
+                self.assertTrue(res["hollow_frame_fitted"])
+                self.assertEqual(res["cleared_forbidden_pixels"], 0)
+                self.assertTrue(res["clipping_check"]["passed"], f"{layout} clipping check failed: {res}")
+                with Image.open(out_p) as im:
+                    alpha = np.asarray(im.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+                    self.assertEqual(int(np.count_nonzero(alpha[:, 0] > 0)), 0)
+                    self.assertEqual(int(np.count_nonzero(alpha[:, -1] > 0)), 0)
+                    self.assertEqual(int(np.count_nonzero(alpha[0, :] > 0)), 0)
+                    self.assertEqual(int(np.count_nonzero(alpha[-1, :] > 0)), 0)
+
+                c_v, r_v = _run_cli(["validate", str(out_p), "--type", "cover_pendant"])
+                self.assertEqual(c_v, 0, f"{layout} validate failed: {r_v}")
+                self.assertTrue(r_v["passed"])
+                self.assertEqual(r_v["warnings"], [])
+
+            # 1a. Wide-bordered hollow 3-sided frame (15% side width) MUST BE REJECTED instead of squished!
+            wide_hollow = Image.new("RGB", (900, 1350), (0, 0, 0))
+            dw = ImageDraw.Draw(wide_hollow)
+            for cx in range(110, 800, 70):
+                dw.ellipse((cx - 58, 55, cx + 58, 195), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+            for cy in range(150, 1220, 82):
+                dw.ellipse((45, cy - 55, 180, cy + 55), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+                dw.ellipse((720, cy - 55, 855, cy + 55), fill=(215, 70, 42), outline=(245, 200, 105), width=4)
+            wide_hollow_path = tmp / "wide_hollow.png"
+            wide_hollow.save(wide_hollow_path)
+            wide_out = tmp / "wide_hollow_out.png"
+            c_wh, r_wh = _run_cli(
+                [
+                    "prep-pendant",
+                    str(wide_hollow_path),
+                    str(wide_out),
+                    "--type",
+                    "cover",
+                    "--bg-mode",
+                    "black",
+                    "--layout",
+                    "three_sided",
+                ]
+            )
+            self.assertEqual(c_wh, 1)
+            self.assertFalse(r_wh["passed"])
+            self.assertEqual(r_wh["geometry_error"]["code"], "HOLLOW_FRAME_SIDE_TOO_WIDE")
+
+            # 1b. Reusing a wide 3-sided cover pendant for bubble_top MUST BE REJECTED (no flat sliver crop!)
+            bubble_from_3s = tmp / "bubble_from_3sided.png"
+            c_b3, r_b3 = _run_cli(
+                [
+                    "prep-pendant",
+                    str(tmp / "pendant_three_sided.png"),
+                    str(bubble_from_3s),
+                    "--type",
+                    "bubble",
+                    "--bg-mode",
+                    "auto",
+                    "--layout",
+                    "bubble_top",
+                ]
+            )
+            self.assertEqual(c_b3, 1)
+            self.assertFalse(r_b3["passed"])
+            self.assertEqual(r_b3["geometry_error"]["code"], "BUBBLE_FROM_WIDE_FRAME")
+
+            # 2a. Clipped 3-sided pendant hitting canvas outer edges (x=0 & x=1052) must be rejected
+            clipped_outer = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+            dc = ImageDraw.Draw(clipped_outer)
+            dc.ellipse((40, 40, 1013, 210), fill=(225, 80, 45, 255))
+            dc.rectangle((0, 140, 88, 1620), fill=(225, 80, 45, 255))
+            dc.rectangle((965, 140, 1053, 1620), fill=(225, 80, 45, 255))
+            clipped_outer_path = tmp / "clipped_outer.png"
+            clipped_outer.save(clipped_outer_path)
+
+            c_bad1, r_bad1 = _run_cli(["validate", str(clipped_outer_path), "--type", "cover_pendant"])
+            self.assertEqual(c_bad1, 1)
+            self.assertFalse(r_bad1["passed"])
+            self.assertTrue(any("硬裁切" in e for e in r_bad1["errors"]))
+
+            c_diag, r_diag = _run_cli(
+                [
+                    "diagnose-pendant",
+                    "--type",
+                    "cover",
+                    "--diag-out",
+                    str(tmp / "diag_clipped.png"),
+                    str(clipped_outer_path),
+                ]
+            )
+            self.assertEqual(c_diag, 1)
+            self.assertFalse(r_diag["passed"])
+            self.assertTrue((tmp / "diag_clipped.png").is_file())
+
+            # 2b. Pre-clipped AI raw pendant inset at x=12 & x=1040 (flat vertical cliffs) must also be rejected
+            clipped_inset = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+            di = ImageDraw.Draw(clipped_inset)
+            di.ellipse((30, 35, 1023, 210), fill=(225, 80, 45, 255))
+            di.rectangle((12, 160, 88, 1600), fill=(225, 80, 45, 255))
+            di.rectangle((965, 160, 1041, 1600), fill=(225, 80, 45, 255))
+            clipped_inset_path = tmp / "clipped_inset.png"
+            clipped_inset.save(clipped_inset_path)
+
+            c_bad2, r_bad2 = _run_cli(["validate", str(clipped_inset_path), "--type", "cover_pendant"])
+            self.assertEqual(c_bad2, 1)
+            self.assertFalse(r_bad2["passed"])
+            self.assertTrue(any("平直硬切断面" in e for e in r_bad2["errors"]))
+
+            # 3. export-pendant on non-1053x1746 transparent canvas preserves outer details without cropping
+            sq_pend = Image.new("RGBA", (1200, 1200), (0, 0, 0, 0))
+            ds = ImageDraw.Draw(sq_pend)
+            ds.ellipse((30, 50, 260, 260), fill=(245, 200, 90, 255))
+            ds.ellipse((940, 50, 1170, 260), fill=(245, 200, 90, 255))
+            ds.ellipse((200, 30, 1000, 220), fill=(255, 220, 130, 255))
+            sq_path = tmp / "sq_pend.png"
+            sq_pend.save(sq_path)
+            out_ep = tmp / "exported_sq_pend.png"
+            c_ep, r_ep = _run_cli(["export-pendant", "--type", "cover", str(sq_path), str(out_ep)])
+            self.assertEqual(c_ep, 0)
+            self.assertTrue(r_ep["clipping_check"]["passed"])
+            with Image.open(out_ep) as im:
+                self.assertEqual(im.size, COVER_PENDANT_SIZE)
+                alpha = np.asarray(im.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+                self.assertEqual(int(np.count_nonzero(alpha[:, 0] > 0)), 0)
+                self.assertEqual(int(np.count_nonzero(alpha[:, -1] > 0)), 0)
+
+            # 4. split-shaped handles oversized foreground without overflow or clipping
+            oversized_fg = Image.new("RGBA", (1400, 2000), (0, 0, 0, 0))
+            dof = ImageDraw.Draw(oversized_fg)
+            dof.ellipse((80, 40, 1320, 320), fill=(245, 200, 90, 255))
+            dof_path = tmp / "oversized_fg.png"
+            oversized_fg.save(dof_path)
+            raw_bg = _make_raw_cover(tmp / "raw_bg.png")
+            c_sp, r_sp = _run_cli(
+                [
+                    "split-shaped",
+                    "--bg",
+                    str(raw_bg),
+                    "--fg",
+                    str(dof_path),
+                    "--out-dir",
+                    str(tmp / "split_out"),
+                    "--prefix",
+                    "sp",
+                ]
+            )
+            self.assertEqual(c_sp, 0)
+            self.assertTrue(r_sp["cover_pendant"]["clipping_check"]["passed"])
+            c_sv, r_sv = _run_cli(["validate", str(tmp / "split_out")])
+            self.assertEqual(c_sv, 0, f"split-shaped validate failed: {r_sv}")
+
+    def test_cover_and_story_fit_mode_and_edge_clipping(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # 1. 1:1 artwork with distinct side clouds -> export-cover auto switches to extend
+            sq_art = Image.new("RGB", (1024, 1024), (156, 26, 30))
+            d1 = ImageDraw.Draw(sq_art)
+            d1.ellipse((340, 340, 684, 684), fill=(245, 210, 130))
+            d1.ellipse((32, 420, 150, 560), fill=(252, 224, 145))
+            d1.ellipse((874, 420, 992, 560), fill=(252, 224, 145))
+            sq_path = tmp / "sq_art.png"
+            sq_art.save(sq_path)
+
+            cov_auto = tmp / "cov_auto.jpg"
+            c_a, r_a = _run_cli(["export-cover", str(sq_path), str(cov_auto)])
+            self.assertEqual(c_a, 0)
+            self.assertEqual(r_a["fit_mode_used"], "auto->extend")
+            self.assertTrue(r_a["crop_prevented"])
+            c_va, r_va = _run_cli(["validate", str(cov_auto), "--type", "cover"])
+            self.assertEqual(c_va, 0, f"Extended cover validate failed: {r_va}")
+            self.assertTrue(r_va["passed"])
+
+            cov_crop = tmp / "cov_crop.jpg"
+            c_c, r_c = _run_cli(["export-cover", str(sq_path), str(cov_crop), "--fit-mode", "crop"])
+            self.assertEqual(c_c, 0)
+            self.assertEqual(r_c["fit_mode_used"], "crop")
+            self.assertGreater(r_c["crop_x_pct"], 20.0)
+            self.assertIsNotNone(r_c["crop_warning"])
+
+            # 2. 3:4 artwork with side motifs -> export-story auto switches to extend
+            cov_art = Image.new("RGB", COVER_SIZE, (148, 24, 28))
+            d2 = ImageDraw.Draw(cov_art)
+            d2.ellipse((240, 420, 717, 900), fill=(240, 196, 110))
+            d2.ellipse((18, 520, 118, 680), fill=(252, 224, 145))
+            d2.ellipse((839, 520, 939, 680), fill=(252, 224, 145))
+            cov_art_path = tmp / "cov_art.png"
+            cov_art.save(cov_art_path)
+
+            story_auto = tmp / "story_auto.jpg"
+            c_sa, r_sa = _run_cli(["export-story", str(cov_art_path), str(story_auto)])
+            self.assertEqual(c_sa, 0)
+            self.assertEqual(r_sa["fit_mode_used"], "auto->extend")
+            self.assertTrue(r_sa["crop_prevented"])
+            c_vs, r_vs = _run_cli(["validate", str(story_auto), "--type", "story_image"])
+            self.assertEqual(c_vs, 0, f"Extended story validate failed: {r_vs}")
+            self.assertTrue(r_vs["passed"])
+
+            # 3. White-corner defect on cover must fail validation
+            bad_corner_cov = Image.new("RGB", COVER_SIZE, (150, 28, 32))
+            dc = ImageDraw.Draw(bad_corner_cov)
+            dc.rectangle((0, 0, 14, 14), fill=(255, 255, 255))
+            bad_corner_path = tmp / "bad_corner_cover.jpg"
+            bad_corner_cov.save(bad_corner_path, quality=95)
+            c_bc, r_bc = _run_cli(["validate", str(bad_corner_path), "--type", "cover"])
+            self.assertEqual(c_bc, 1)
+            self.assertFalse(r_bc["passed"])
+            self.assertTrue(any("白角" in e for e in r_bc["errors"]))
+
+            # 4. High-contrast motif sliced at left/right edge triggers advisory warning
+            sliced_cov = Image.new("RGB", COVER_SIZE, (145, 24, 28))
+            ds = ImageDraw.Draw(sliced_cov)
+            for y_pos in range(240, 1020, 64):
+                ds.ellipse((-24, y_pos, 32, y_pos + 38), fill=(255, 226, 130))
+                ds.ellipse((925, y_pos, 981, y_pos + 38), fill=(255, 226, 130))
+            sliced_path = tmp / "sliced_cover.jpg"
+            sliced_cov.save(sliced_path, quality=95)
+            c_sl, r_sl = _run_cli(["validate", str(sliced_path), "--type", "cover"])
+            self.assertEqual(c_sl, 0)
+            self.assertTrue(len(r_sl["warnings"]) > 0)
+
+    def test_animated_pendant_zero_frame_clipping(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Clean thin-border wing/cloud pendant strictly inside safe outer margins
+            raw_clouds = Image.new("RGB", (1040, 1600), (0, 0, 0))
+            d = ImageDraw.Draw(raw_clouds)
+            for cx in range(110, 940, 68):
+                d.ellipse((cx - 56, 56, cx + 56, 200), fill=(240, 195, 85), outline=(255, 235, 160), width=4)
+            for cy in range(160, 1460, 72):
+                d.ellipse((32, cy - 42, 108, cy + 42), fill=(240, 195, 85), outline=(255, 235, 160), width=4)
+                d.ellipse((932, cy - 42, 1008, cy + 42), fill=(240, 195, 85), outline=(255, 235, 160), width=4)
+            raw_path = tmp / "raw_wings.png"
+            raw_clouds.save(raw_path)
+            pend_png = tmp / "pend_wings.png"
+            c_pw, r_pw = _run_cli(
+                [
+                    "prep-pendant",
+                    str(raw_path),
+                    str(pend_png),
+                    "--type",
+                    "cover",
+                    "--bg-mode",
+                    "black",
+                    "--layout",
+                    "wings_wrap",
+                ]
+            )
+            self.assertEqual(c_pw, 0, f"prep-pendant wings_wrap failed: {r_pw}")
+
+            for motion in ("wing_flap", "swing", "gold_explosion"):
+                zpath = tmp / f"anim_{motion}.zip"
+                c_a, _ = _run_cli(
+                    [
+                        "animate-pendant",
+                        str(pend_png),
+                        str(zpath),
+                        "--motion",
+                        motion,
+                        "--frames",
+                        "24",
+                    ]
+                )
+                self.assertEqual(c_a, 0)
+                c_v, r_v = _run_cli(["validate", str(zpath), "--type", "cover_pendant_seq"])
+                self.assertEqual(c_v, 0, f"{motion} sequence validation failed: {r_v}")
+                self.assertTrue(r_v["passed"])
+
+            fw_zip = tmp / "anim_firework.zip"
+            c_fw, _ = _run_cli(
+                [
+                    "animate-pendant",
+                    "none",
+                    str(fw_zip),
+                    "--motion",
+                    "firework_burst",
+                    "--frames",
+                    "24",
+                ]
+            )
+            self.assertEqual(c_fw, 0)
+            c_fwv, r_fwv = _run_cli(["validate", str(fw_zip), "--type", "cover_pendant_seq"])
+            self.assertEqual(c_fwv, 0, f"firework_burst sequence validation failed: {r_fwv}")
+            self.assertTrue(r_fwv["passed"])
+
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                wide_mp4 = tmp / "wide_16_9.mp4"
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=#9A2228:s=1280x720:r=24:d=1.5",
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(wide_mp4),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                out_vid = tmp / "cover_extended.mp4"
+                c_tv, r_tv = _run_cli(
+                    [
+                        "transcode-video",
+                        str(wide_mp4),
+                        str(out_vid),
+                        "--mode",
+                        "cover",
+                        "--fit-mode",
+                        "auto",
+                    ]
+                )
+                self.assertEqual(c_tv, 0)
+                self.assertEqual(r_tv["fit_mode_used"], "auto->extend")
+                c_tvv, r_tvv = _run_cli(["validate", str(out_vid), "--type", "cover_video"])
+                self.assertEqual(c_tvv, 0, f"Extended cover video validation failed: {r_tvv}")
+                self.assertTrue(r_tvv["passed"])
+
+    def test_assemble_modular_pendant_and_guardrails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+
+            # 1. Modular 1:1 components on pure black background with generous outer margins
+            top_im = Image.new("RGB", (960, 260), (0, 0, 0))
+            dt = ImageDraw.Draw(top_im)
+            for cx in range(120, 860, 80):
+                dt.ellipse((cx - 72, 48, cx + 72, 208), fill=(210, 48, 36), outline=(248, 205, 96), width=5)
+            top_p = tmp / "mod_top.png"
+            top_im.save(top_p)
+
+            corner_im = Image.new("RGB", (400, 400), (0, 0, 0))
+            dc = ImageDraw.Draw(corner_im)
+            dc.ellipse((45, 45, 240, 230), fill=(210, 48, 36), outline=(248, 205, 96), width=5)
+            dc.ellipse((150, 45, 340, 175), fill=(210, 48, 36), outline=(248, 205, 96), width=5)
+            dc.ellipse((45, 150, 175, 340), fill=(210, 48, 36), outline=(248, 205, 96), width=5)
+            corner_p = tmp / "mod_corner.png"
+            corner_im.save(corner_p)
+
+            side_a = Image.new("RGB", (300, 400), (0, 0, 0))
+            dsa = ImageDraw.Draw(side_a)
+            dsa.ellipse((65, 50, 235, 350), fill=(210, 48, 36), outline=(248, 205, 96), width=5)
+            side_a_p = tmp / "mod_side_a.png"
+            side_a.save(side_a_p)
+
+            side_b = Image.new("RGB", (300, 380), (0, 0, 0))
+            dsb = ImageDraw.Draw(side_b)
+            dsb.ellipse((70, 50, 230, 330), fill=(224, 64, 42), outline=(252, 214, 110), width=5)
+            side_b_p = tmp / "mod_side_b.png"
+            side_b.save(side_b_p)
+
+            bubble_em = Image.new("RGB", (420, 420), (0, 0, 0))
+            dbe = ImageDraw.Draw(bubble_em)
+            dbe.ellipse((70, 110, 350, 340), fill=(210, 48, 36), outline=(248, 205, 96), width=6)
+            dbe.ellipse((145, 70, 275, 175), fill=(248, 205, 96), outline=(255, 240, 180), width=4)
+            bubble_em_p = tmp / "mod_bubble.png"
+            bubble_em.save(bubble_em_p)
+
+            cov_out = tmp / "asm_cover_pendant.png"
+            bub_out = tmp / "asm_bubble_pendant.png"
+            c_asm, r_asm = _run_cli(
+                [
+                    "assemble-pendant",
+                    "--top",
+                    str(top_p),
+                    "--corner",
+                    str(corner_p),
+                    "--side",
+                    str(side_a_p),
+                    "--side",
+                    str(side_b_p),
+                    "--bubble-src",
+                    str(bubble_em_p),
+                    "--out",
+                    str(cov_out),
+                    "--bubble-out",
+                    str(bub_out),
+                    "--bg-mode",
+                    "black",
+                ]
+            )
+            self.assertEqual(c_asm, 0, f"assemble-pendant failed: {r_asm}")
+            self.assertTrue(r_asm["passed"])
+            self.assertEqual(r_asm["aspect_distortion_max"], 1.0)
+            self.assertEqual(r_asm["cleared_forbidden_pixels"], 0)
+            self.assertEqual(r_asm["top_seating_check"]["floating_pct"], 0.0)
+            self.assertGreaterEqual(r_asm["corner_check"]["left_corner_pct"], 50.0)
+            self.assertGreaterEqual(r_asm["corner_check"]["right_corner_pct"], 50.0)
+
+            c_vc, r_vc = _run_cli(["validate", str(cov_out), "--type", "cover_pendant"])
+            self.assertEqual(c_vc, 0, f"assembled cover pendant validate failed: {r_vc}")
+            self.assertTrue(r_vc["passed"])
+            self.assertEqual(r_vc["warnings"], [])
+
+            c_vb, r_vb = _run_cli(["validate", str(bub_out), "--type", "bubble_pendant"])
+            self.assertEqual(c_vb, 0, f"assembled bubble pendant validate failed: {r_vb}")
+            self.assertTrue(r_vb["passed"])
+            self.assertEqual(r_vb["warnings"], [])
+
+            # Animated sequence from modular cover pendant passes with zero clipping
+            asm_zip = tmp / "asm_anim.zip"
+            c_az, _ = _run_cli(["animate-pendant", str(cov_out), str(asm_zip), "--motion", "sparkle_breathe", "--frames", "24"])
+            self.assertEqual(c_az, 0)
+            c_vz, r_vz = _run_cli(["validate", str(asm_zip), "--type", "cover_pendant_seq"])
+            self.assertEqual(c_vz, 0, f"modular animated zip failed: {r_vz}")
+            self.assertTrue(r_vz["passed"])
+
+            # 2. Floating top band above y=114 must be rejected by validate
+            floating_cov = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+            df = ImageDraw.Draw(floating_cov)
+            df.rounded_rectangle((60, 10, 993, 96), radius=24, fill=(215, 65, 42, 255))
+            df.rounded_rectangle((14, 18, 90, 1620), radius=24, fill=(215, 65, 42, 255))
+            df.rounded_rectangle((963, 18, 1039, 1620), radius=24, fill=(215, 65, 42, 255))
+            floating_p = tmp / "floating_top.png"
+            floating_cov.save(floating_p)
+            c_fl, r_fl = _run_cli(["validate", str(floating_p), "--type", "cover_pendant"])
+            self.assertEqual(c_fl, 1)
+            self.assertFalse(r_fl["passed"])
+            self.assertTrue(any("y=114" in e for e in r_fl["errors"]))
+
+            # 3. Flat-sliver bubble pendant (232x32) must be rejected by validate
+            sliver_bub = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+            dsb2 = ImageDraw.Draw(sliver_bub)
+            dsb2.rounded_rectangle((180, 62, 412, 94), radius=10, fill=(215, 65, 42, 255))
+            sliver_p = tmp / "sliver_bubble.png"
+            sliver_bub.save(sliver_p)
+            c_sb, r_sb = _run_cli(["validate", str(sliver_p), "--type", "bubble_pendant"])
+            self.assertEqual(c_sb, 1)
+            self.assertFalse(r_sb["passed"])
+            self.assertTrue(any("扁" in e for e in r_sb["errors"]))
+
 
 if __name__ == "__main__":
     unittest.main()

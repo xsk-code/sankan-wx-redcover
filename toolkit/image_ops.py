@@ -20,14 +20,21 @@ except ImportError:
 
 from .specs import (
     BUBBLE_PENDANT_FORBIDDEN_RECT,
+    BUBBLE_PENDANT_OUTER_MARGIN_TOP,
+    BUBBLE_PENDANT_OUTER_MARGIN_X,
     BUBBLE_PENDANT_SAFE_BYTES,
     BUBBLE_PENDANT_SIZE,
     COVER_BOTTOM_FLAP_ZONE,
+    COVER_HORIZONTAL_SAFE_INSET,
     COVER_IN_PENDANT_RECT,
     COVER_OPEN_BUTTON_CENTER,
     COVER_OPEN_BUTTON_RADIUS,
     COVER_OPEN_BUTTON_ZONE,
     COVER_PENDANT_FORBIDDEN_RECT,
+    COVER_PENDANT_MAX_ASPECT_DISTORTION,
+    COVER_PENDANT_OUTER_MARGIN_BOTTOM,
+    COVER_PENDANT_OUTER_MARGIN_TOP,
+    COVER_PENDANT_OUTER_MARGIN_X,
     COVER_PENDANT_SAFE_BYTES,
     COVER_PENDANT_SIZE,
     COVER_SAFE_BYTES,
@@ -37,8 +44,10 @@ from .specs import (
     COVER_TOP_OVERLAY,
     GUIDES_DIR,
     REDPACKET_CARD_IN_PENDANT_RECT,
+    STORY_HORIZONTAL_SAFE_INSET,
     STORY_IMAGE_SAFE_BYTES,
     STORY_IMAGE_SIZE,
+    STORY_VERTICAL_SAFE_INSET,
     Rect,
 )
 
@@ -268,6 +277,307 @@ def clear_forbidden_rect(
     return Image.fromarray(arr, mode="RGBA"), cleared_count
 
 
+def _max_contiguous_true_run(mask_1d: np.ndarray) -> int:
+    """Return the longest contiguous True run in a 1D boolean mask."""
+    if mask_1d.size == 0 or not bool(np.any(mask_1d)):
+        return 0
+    padded = np.concatenate(([0], mask_1d.astype(np.uint8), [0]))
+    diffs = np.diff(padded)
+    starts = np.where(diffs == 1)[0]
+    ends = np.where(diffs == -1)[0]
+    return int(np.max(ends - starts)) if len(starts) > 0 else 0
+
+
+def _contain_on_transparent_canvas(
+    img: Image.Image,
+    target_size: tuple[int, int],
+    margin_x: int = 0,
+    margin_top: int = 0,
+    margin_bottom: int = 0,
+) -> Image.Image:
+    """Proportionally fit RGBA image inside transparent target_size with outer margins, never cropping."""
+    rgba = img.convert("RGBA")
+    tw, th = target_size
+    if rgba.size == target_size and margin_x == 0 and margin_top == 0 and margin_bottom == 0:
+        return rgba
+    avail_w = max(2, tw - 2 * margin_x)
+    avail_h = max(2, th - margin_top - margin_bottom)
+    sc = min(avail_w / max(1.0, float(rgba.width)), avail_h / max(1.0, float(rgba.height)))
+    nw = max(2, int(round(rgba.width * sc)))
+    nh = max(2, int(round(rgba.height * sc)))
+    resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS) if (nw, nh) != rgba.size else rgba
+    canvas = Image.new("RGBA", target_size, (0, 0, 0, 0))
+    px = margin_x + (avail_w - nw) // 2
+    py = margin_top + (avail_h - nh) // 2
+    canvas.alpha_composite(resized, dest=(px, py))
+    return canvas
+
+
+def _extend_fullbleed_canvas(
+    src: Image.Image,
+    target_size: tuple[int, int],
+    centering: tuple[float, float] = (0.5, 0.5),
+    bg_color: tuple[int, int, int] = (196, 48, 43),
+) -> Image.Image:
+    """
+    Zero-crop seamless ambient canvas extension for full-bleed cover/story exports:
+    scales `src` proportionally to fit inside `target_size`, pads extended edges with blurred
+    edge-sampled ambient continuity (never duplicating patterns), and softly feathers extended seams.
+    """
+    if src.mode == "RGBA":
+        bg = Image.new("RGBA", src.size, (*bg_color, 255))
+        rgb = Image.alpha_composite(bg, src).convert("RGB")
+    else:
+        rgb = src.convert("RGB")
+
+    tw, th = target_size
+    sc = min(tw / max(1.0, float(rgb.width)), th / max(1.0, float(rgb.height)))
+    nw = max(2, min(tw, int(round(rgb.width * sc))))
+    nh = max(2, min(th, int(round(rgb.height * sc))))
+    resized = rgb.resize((nw, nh), Image.Resampling.LANCZOS) if (nw, nh) != rgb.size else rgb
+    if nw == tw and nh == th:
+        return resized
+
+    px = max(0, min(tw - nw, int(round((tw - nw) * centering[0]))))
+    py = max(0, min(th - nh, int(round((th - nh) * centering[1]))))
+    pad_l, pad_r = px, tw - nw - px
+    pad_t, pad_b = py, th - nh - py
+
+    arr = np.asarray(resized, dtype=np.uint8)
+    padded = np.pad(arr, ((pad_t, pad_b), (pad_l, pad_r), (0, 0)), mode="edge")
+    blur_radius = max(18, min(tw, th) // 22)
+    ambient = Image.fromarray(padded, mode="RGB").filter(ImageFilter.GaussianBlur(radius=blur_radius))
+
+    # Build a feathered mask ONLY on edges that were actually extended so non-extended edges stay 100% crisp
+    mask_arr = np.full((nh, nw), 255.0, dtype=np.float32)
+    if pad_l > 0:
+        fw = min(18, max(4, pad_l // 3), nw // 4)
+        if fw > 1:
+            mask_arr[:, :fw] *= np.linspace(0.0, 1.0, fw, dtype=np.float32)[None, :]
+    if pad_r > 0:
+        fw = min(18, max(4, pad_r // 3), nw // 4)
+        if fw > 1:
+            mask_arr[:, -fw:] *= np.linspace(1.0, 0.0, fw, dtype=np.float32)[None, :]
+    if pad_t > 0:
+        fh = min(18, max(4, pad_t // 3), nh // 4)
+        if fh > 1:
+            mask_arr[:fh, :] *= np.linspace(0.0, 1.0, fh, dtype=np.float32)[:, None]
+    if pad_b > 0:
+        fh = min(18, max(4, pad_b // 3), nh // 4)
+        if fh > 1:
+            mask_arr[-fh:, :] *= np.linspace(1.0, 0.0, fh, dtype=np.float32)[:, None]
+
+    alpha_mask = Image.fromarray(np.clip(mask_arr, 0, 255).astype(np.uint8), mode="L")
+    ambient.paste(resized, (px, py), mask=alpha_mask)
+    return ambient
+
+
+def _strip_detail_score(strip_rgb: np.ndarray) -> float:
+    """Estimate peak localized motif density (%) in a trimmed strip, ignoring smooth gradients."""
+    if strip_rgb.size == 0 or strip_rgb.shape[0] < 4 or strip_rgb.shape[1] < 4:
+        return 0.0
+    dy = np.linalg.norm(strip_rgb[1:, :, :] - strip_rgb[:-1, :, :], axis=2)
+    dx = np.linalg.norm(strip_rgb[:, 1:, :] - strip_rgb[:, :-1, :], axis=2)
+    grad = np.maximum(dy[:, :-1], dx[:-1, :])
+    edge_pct = float(np.mean(grad > 14.0)) * 100.0
+    if edge_pct < 0.35:
+        return 0.0
+    med = np.median(strip_rgb, axis=(0, 1))
+    dev = np.linalg.norm(strip_rgb[:-1, :-1, :] - med[None, None, :], axis=2)
+    row_detail = np.mean((grad > 14.0) | (dev > 26.0), axis=1)
+    top_k = max(1, len(row_detail) // 5)
+    peak_band_pct = float(np.mean(np.sort(row_detail)[-top_k:])) * 100.0
+    return round(peak_band_pct, 1)
+
+
+def _fit_fullbleed_with_guard(
+    src: Image.Image,
+    target_size: tuple[int, int],
+    centering: tuple[float, float] = (0.5, 0.5),
+    fit_mode: Literal["auto", "crop", "extend"] = "auto",
+) -> tuple[Image.Image, dict]:
+    """
+    Fit source artwork to full-bleed `target_size` with anti-clipping protection:
+    - `auto`: crops silently only when aspect mismatch <= 4% or trimmed strips are uniform backdrop;
+      switches to zero-crop ambient extension when trimmed strips contain visible motifs/details.
+    - `extend`: always uses zero-crop ambient extension when aspect ratio differs.
+    - `crop`: performs center-crop via ImageOps.fit and warns if significant motif area is sliced off.
+    """
+    tw, th = target_size
+    sw, sh = src.size
+    src_ratio = sw / max(1.0, float(sh))
+    dst_ratio = tw / max(1.0, float(th))
+    crop_x_pct = round(max(0.0, (1.0 - dst_ratio / max(1e-6, src_ratio)) * 100.0), 1)
+    crop_y_pct = round(max(0.0, (1.0 - src_ratio / max(1e-6, dst_ratio)) * 100.0), 1)
+
+    trimmed_detail = 0.0
+    if crop_x_pct > 4.0 or crop_y_pct > 4.0:
+        proxy_scale = min(1.0, 600.0 / max(1, max(sw, sh)))
+        pw = max(12, int(round(sw * proxy_scale)))
+        ph = max(12, int(round(sh * proxy_scale)))
+        proxy = src.convert("RGB").resize((pw, ph), Image.Resampling.BILINEAR)
+        arr = np.asarray(proxy, dtype=np.float32)
+        scores = [0.0]
+        if crop_x_pct > 4.0:
+            keep_w = max(2, int(round(pw * (dst_ratio / max(1e-6, src_ratio)))))
+            left_cut = max(0, int(round((pw - keep_w) * centering[0])))
+            right_cut = max(0, pw - keep_w - left_cut)
+            if left_cut >= 3:
+                scores.append(_strip_detail_score(arr[:, :left_cut, :]))
+            if right_cut >= 3:
+                scores.append(_strip_detail_score(arr[:, pw - right_cut :, :]))
+        if crop_y_pct > 4.0:
+            keep_h = max(2, int(round(ph * (src_ratio / max(1e-6, dst_ratio)))))
+            top_cut = max(0, int(round((ph - keep_h) * centering[1])))
+            bot_cut = max(0, ph - keep_h - top_cut)
+            if top_cut >= 3:
+                scores.append(_strip_detail_score(arr[:top_cut, :, :]))
+            if bot_cut >= 3:
+                scores.append(_strip_detail_score(arr[ph - bot_cut :, :, :]))
+        trimmed_detail = max(scores)
+
+    crop_warning: Optional[str] = None
+    if fit_mode == "extend":
+        fitted = _extend_fullbleed_canvas(src, target_size, centering=centering)
+        mode_used = "extend"
+        crop_prevented = crop_x_pct > 1.0 or crop_y_pct > 1.0
+    elif fit_mode == "crop":
+        fitted = ImageOps.fit(src, target_size, method=Image.Resampling.LANCZOS, centering=centering)
+        mode_used = "crop"
+        crop_prevented = False
+        if (crop_x_pct > 5.0 or crop_y_pct > 8.0) and trimmed_detail >= 12.0:
+            crop_warning = (
+                f"原图 ({sw}×{sh}) 与目标比例 ({tw}×{th}) 不一致，强行裁切已截掉横向 {crop_x_pct}% / 纵向 {crop_y_pct}% "
+                f"含图案边缘（细节占比 {trimmed_detail}%），建议改用 `--fit-mode extend` 或按目标比例重绘。"
+            )
+    else:
+        if (crop_x_pct > 4.0 or crop_y_pct > 4.0) and trimmed_detail >= 12.0:
+            fitted = _extend_fullbleed_canvas(src, target_size, centering=centering)
+            mode_used = "auto->extend"
+            crop_prevented = True
+            if max(crop_x_pct, crop_y_pct) > 25.0:
+                crop_warning = (
+                    f"原图 ({sw}×{sh}) 与目标画幅 ({tw}×{th}) 比例差异较大（横向 {crop_x_pct}% / 纵向 {crop_y_pct}%），"
+                    "已自动启用无裁切无缝延展避免切图；如需更佳构图，建议按目标比例直接生成原画。"
+                )
+        else:
+            fitted = ImageOps.fit(src, target_size, method=Image.Resampling.LANCZOS, centering=centering)
+            mode_used = "auto->crop"
+            crop_prevented = False
+
+    meta = {
+        "source_size": [sw, sh],
+        "fit_mode_used": mode_used,
+        "crop_x_pct": crop_x_pct,
+        "crop_y_pct": crop_y_pct,
+        "trimmed_detail_pct": trimmed_detail,
+        "crop_prevented": crop_prevented,
+        "crop_warning": crop_warning,
+    }
+    return fitted, meta
+
+
+def check_fullbleed_edge_clipping(
+    img: Image.Image,
+    asset_type: Literal["cover", "story_image"] = "cover",
+) -> dict:
+    """
+    Detect edge-clipping & border artifacts on full-bleed cover (957x1278) or story (750x1250) images:
+    - Hard error on unambiguous residual white corners or solid black/white letterbox bars.
+    - Advisory warning when high-contrast discrete motifs are visibly sliced along left/right edges.
+    """
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    h, w = arr.shape[:2]
+    error_msg: Optional[str] = None
+    warn_msg: Optional[str] = None
+    label = "主封面" if asset_type == "cover" else "封面故事图"
+
+    # Check A1: Unambiguous residual white corners
+    c_sz = max(6, min(12, min(w, h) // 60))
+    ring_in = max(24, min(48, min(w, h) // 20))
+    corners = [
+        (arr[:c_sz, :c_sz], arr[ring_in : ring_in + 16, ring_in : ring_in + 16], "左上角"),
+        (arr[:c_sz, -c_sz:], arr[ring_in : ring_in + 16, -ring_in - 16 : -ring_in], "右上角"),
+        (arr[-c_sz:, :c_sz], arr[-ring_in - 16 : -ring_in, ring_in : ring_in + 16], "左下角"),
+        (arr[-c_sz:, -c_sz:], arr[-ring_in - 16 : -ring_in, -ring_in - 16 : -ring_in], "右下角"),
+    ]
+    bad_corners = []
+    for c_patch, i_patch, cname in corners:
+        c_mean = float(np.mean(c_patch))
+        c_std = float(np.std(c_patch))
+        i_med = np.median(i_patch, axis=(0, 1))
+        c_med = np.median(c_patch, axis=(0, 1))
+        dist = float(np.linalg.norm(c_med - i_med))
+        if c_mean > 246.0 and c_std < 5.0 and dist > 55.0:
+            bad_corners.append(cname)
+    if bad_corners:
+        error_msg = (
+            f"检测到{label}四角存在疑似残留白角（{'、'.join(bad_corners)}），"
+            "上传后可能露白穿帮，请重绘满幅底图或微调裁切去除白角。"
+        )
+
+    # Check A2: Solid black or white letterbox bars on opposing edges
+    if error_msg is None:
+        bar_w = max(8, min(14, w // 60))
+        bar_h = max(8, min(14, h // 60))
+        l_bar, r_bar = arr[:, :bar_w], arr[:, -bar_w:]
+        l_in, r_in = arr[:, bar_w + 8 : bar_w + 24], arr[:, -bar_w - 24 : -bar_w - 8]
+        t_bar, b_bar = arr[:bar_h, :], arr[-bar_h:, :]
+        t_in, b_in = arr[bar_h + 8 : bar_h + 24, :], arr[-bar_h - 24 : -bar_h - 8, :]
+
+        def _is_letterbox(b1: np.ndarray, b2: np.ndarray, i1: np.ndarray, i2: np.ndarray) -> bool:
+            m1, s1 = float(np.mean(b1)), float(np.std(b1))
+            m2, s2 = float(np.mean(b2)), float(np.std(b2))
+            is_black = m1 < 8.0 and m2 < 8.0 and s1 < 3.0 and s2 < 3.0
+            is_white = m1 > 248.0 and m2 > 248.0 and s1 < 3.0 and s2 < 3.0
+            if not (is_black or is_white):
+                return False
+            d1 = float(np.linalg.norm(np.median(b1, axis=(0, 1)) - np.median(i1, axis=(0, 1))))
+            d2 = float(np.linalg.norm(np.median(b2, axis=(0, 1)) - np.median(i2, axis=(0, 1))))
+            return d1 > 50.0 and d2 > 50.0
+
+        if _is_letterbox(l_bar, r_bar, l_in, r_in):
+            error_msg = f"检测到{label}左右两侧存在纯黑/纯白黑边（letterbox），请导出无边框满幅画面。"
+        elif _is_letterbox(t_bar, b_bar, t_in, b_in):
+            error_msg = f"检测到{label}上下两端存在纯黑/纯白黑边（letterbox），请导出无边框满幅画面。"
+
+    # Check B: High-contrast discrete motifs sliced along left/right edges (advisory warning)
+    y0 = int(round(h * (0.18 if asset_type == "cover" else 0.12)))
+    y1 = int(round(h * (0.86 if asset_type == "cover" else 0.88)))
+    band = arr[y0:y1, :, :]
+    dy = np.linalg.norm(band[1:, :, :] - band[:-1, :, :], axis=2)
+
+    def _edge_stats(strip_dy: np.ndarray, strip_rgb: np.ndarray, margin_rgb: np.ndarray) -> float:
+        crossings = int(np.count_nonzero(np.max(strip_dy, axis=1) > 24.0))
+        col_range = float(np.max(np.percentile(strip_rgb, 95, axis=(0, 1)) - np.percentile(strip_rgb, 5, axis=(0, 1))))
+        if crossings < 2 or col_range <= 45.0:
+            return 0.0
+        bg_med = np.median(margin_rgb, axis=(0, 1))
+        dist = np.linalg.norm(strip_rgb - bg_med[None, None, :], axis=2)
+        cut_pct = float(np.mean(np.max(dist, axis=1) > 45.0)) * 100.0
+        return round(cut_pct, 1)
+
+    left_pct = _edge_stats(dy[:, :4], band[:, :4, :], band[:, :16, :])
+    right_pct = _edge_stats(dy[:, -4:], band[:, -4:, :], band[:, -16:, :])
+    sliced_sides = []
+    if left_pct >= 20.0:
+        sliced_sides.append(f"左侧({left_pct}%)")
+    if right_pct >= 20.0:
+        sliced_sides.append(f"右侧({right_pct}%)")
+    if sliced_sides and error_msg is None:
+        warn_msg = (
+            f"检测到{label}{'、'.join(sliced_sides)}边缘存在高反差图案被直接贴边截断的风险，"
+            "建议检查原图比例并用 `--fit-mode extend` 无裁切延展，或重绘时为左右保留 ≥8% 安全留白。"
+        )
+
+    return {
+        "passed": error_msg is None,
+        "error": error_msg,
+        "warning": warn_msg,
+        "edge_detail_pct": {"left": left_pct, "right": right_pct},
+    }
+
+
 def _make_checkerboard(size: tuple[int, int], tile: int = 20) -> Image.Image:
     w, h = size
     bg = Image.new("RGB", (w, h), (236, 236, 238))
@@ -328,6 +638,13 @@ def diagnose_pendant_violations(
     if fsize > max_bytes + 12_200:  # > 300 KB
         errors.append(f"文件体积 {fsize / 1024:.1f} KB 超过 300 KB 上限。")
 
+    clip_chk = check_pendant_clipping_defect(img, pendant_type=pendant_type)
+    if clip_chk["error"]:
+        errors.append(clip_chk["error"])
+    seat_chk = check_pendant_top_seating(img) if pendant_type == "cover" else None
+    if seat_chk and seat_chk.get("error"):
+        errors.append(seat_chk["error"])
+
     if diag_out is not None:
         w, h = expected_size
         header_h = 84
@@ -336,20 +653,46 @@ def diagnose_pendant_violations(
         f_title = load_font(24 if w >= 800 else 15)
         f_sub = load_font(17 if w >= 800 else 12)
         label = "封面挂件" if pendant_type == "cover" else "气泡挂件"
-        status_txt = "通过（禁区 0 越界）" if viol_count == 0 else f"拦截：发现 {viol_count} 个越界像素（品红高亮）"
-        status_col = (72, 214, 126) if viol_count == 0 else (255, 76, 142)
+        if viol_count == 0 and clip_chk["error"] is None and not (seat_chk and seat_chk.get("error")):
+            status_txt = "通过（禁区 0 越界 · 边缘完整 · 压边稳固）" if pendant_type == "cover" else "通过（禁区 0 越界 · 边缘完整）"
+            status_col = (72, 214, 126)
+        elif viol_count > 0:
+            status_txt = f"拦截：发现 {viol_count} 个禁区越界像素（品红高亮）"
+            status_col = (255, 76, 142)
+        elif seat_chk and seat_chk.get("error"):
+            status_txt = "拦截：顶部中段悬空脱离 y=114 卡片顶边（露出黑缝）"
+            status_col = (255, 168, 56)
+        else:
+            status_txt = "拦截：检测到挂件外框边缘被硬裁切（橙色高亮）"
+            status_col = (255, 168, 56)
 
         draw.text((18, 14), f"{label} 官方禁区诊断：{status_txt}", fill=status_col, font=f_title)
         draw.text(
             (18, 48),
-            f"蓝区=2026官方不可编辑禁区 {forbidden.box} | 品红=越界违规像素",
+            (
+                f"蓝区=不可编辑禁区 {forbidden.box} | 绿框=主卡轮廓(y=114顶边) | 品红=禁区越界 | 橙框=外围安全留白"
+                if pendant_type == "cover"
+                else f"蓝区=不可编辑禁区 {forbidden.box} | 品红=禁区越界 | 橙框=外围安全留白"
+            ),
             fill=(200, 204, 214),
             font=f_sub,
         )
 
         board = _make_checkerboard((w, h), tile=24 if w >= 800 else 16).convert("RGBA")
         blue = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ImageDraw.Draw(blue).rectangle(forbidden.box, fill=(32, 124, 255, 74), outline=(32, 124, 255, 220), width=3)
+        b_draw = ImageDraw.Draw(blue)
+        b_draw.rectangle(forbidden.box, fill=(32, 124, 255, 74), outline=(32, 124, 255, 220), width=3)
+        if pendant_type == "cover":
+            b_draw.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.box, radius=28, outline=(52, 212, 138, 220), width=3)
+            b_draw.line(
+                [(REDPACKET_CARD_IN_PENDANT_RECT.x, REDPACKET_CARD_IN_PENDANT_RECT.y), (REDPACKET_CARD_IN_PENDANT_RECT.right, REDPACKET_CARD_IN_PENDANT_RECT.y)],
+                fill=(52, 232, 152, 240),
+                width=2,
+            )
+        mx = COVER_PENDANT_OUTER_MARGIN_X if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_X
+        mt = COVER_PENDANT_OUTER_MARGIN_TOP if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_TOP
+        mb = COVER_PENDANT_OUTER_MARGIN_BOTTOM if pendant_type == "cover" else 0
+        b_draw.rectangle((mx, mt, w - 1 - mx, h - 1 - mb), outline=(255, 190, 64, 175), width=2)
         board = Image.alpha_composite(board, blue)
         board = Image.alpha_composite(board, img)
 
@@ -364,6 +707,17 @@ def diagnose_pendant_violations(
                     outline=(255, 0, 170, 255),
                     width=4 if w >= 800 else 2,
                 )
+
+        if clip_chk["error"] is not None:
+            border_mask_arr = np.zeros((h, w), dtype=np.uint8)
+            border_mask_arr[:, :4] = np.where(alpha[:, :4] > 45, 255, 0)
+            border_mask_arr[:, -4:] = np.maximum(border_mask_arr[:, -4:], np.where(alpha[:, -4:] > 45, 255, 0))
+            border_mask_arr[:4, :] = np.maximum(border_mask_arr[:4, :], np.where(alpha[:4, :] > 45, 255, 0))
+            border_mask_arr[-4:, :] = np.maximum(border_mask_arr[-4:, :], np.where(alpha[-4:, :] > 45, 255, 0))
+            if np.any(border_mask_arr):
+                orange = Image.new("RGBA", (w, h), (255, 156, 24, 230))
+                empty = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                board = Image.alpha_composite(board, Image.composite(orange, empty, Image.fromarray(border_mask_arr, mode="L")))
 
         canvas.paste(board.convert("RGB"), (0, header_h))
         out_p = Path(diag_out)
@@ -381,6 +735,8 @@ def diagnose_pendant_violations(
         "forbidden_box": list(forbidden.box),
         "violation_pixels": viol_count,
         "violation_bbox": list(viol_bbox) if viol_bbox else None,
+        "clipping_check": clip_chk,
+        "top_seating_check": seat_chk,
         "errors": errors,
     }
 
@@ -390,28 +746,38 @@ def export_static_cover(
     out_path: Path | str,
     centering: tuple[float, float] = (0.5, 0.5),
     as_png: bool = False,
+    fit_mode: Literal["auto", "crop", "extend"] = "auto",
 ) -> dict:
-    """Fit source image to 957x1278 sRGB and export compliant <=500KB cover."""
+    """Fit source image to 957x1278 sRGB (guarding against accidental side clipping) and export <=500KB cover."""
     src = load_rgba(src_path)
-    fitted = ImageOps.fit(src, COVER_SIZE, method=Image.Resampling.LANCZOS, centering=centering)
+    fitted, fit_meta = _fit_fullbleed_with_guard(src, COVER_SIZE, centering=centering, fit_mode=fit_mode)
     out = Path(out_path)
     if as_png or out.suffix.lower() == ".png":
-        return save_png_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES, preserve_alpha=False)
-    return save_jpeg_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES)
+        info = save_png_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES, preserve_alpha=False)
+    else:
+        info = save_jpeg_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES)
+    info.update(fit_meta)
+    info["edge_clipping_check"] = check_fullbleed_edge_clipping(fitted, asset_type="cover")
+    return info
 
 
 def export_story_image(
     src_path: Path | str,
     out_path: Path | str,
     centering: tuple[float, float] = (0.5, 0.5),
+    fit_mode: Literal["auto", "crop", "extend"] = "auto",
 ) -> dict:
-    """Fit source image to 750x1250 sRGB and export compliant <=300KB story image."""
+    """Fit source image to 750x1250 sRGB (guarding against accidental side clipping) and export <=300KB story image."""
     src = load_rgba(src_path)
-    fitted = ImageOps.fit(src, STORY_IMAGE_SIZE, method=Image.Resampling.LANCZOS, centering=centering)
+    fitted, fit_meta = _fit_fullbleed_with_guard(src, STORY_IMAGE_SIZE, centering=centering, fit_mode=fit_mode)
     out = Path(out_path)
     if out.suffix.lower() == ".png":
-        return save_png_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES, preserve_alpha=False)
-    return save_jpeg_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES)
+        info = save_png_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES, preserve_alpha=False)
+    else:
+        info = save_jpeg_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES)
+    info.update(fit_meta)
+    info["edge_clipping_check"] = check_fullbleed_edge_clipping(fitted, asset_type="story_image")
+    return info
 
 
 def cutout_solid_background(
@@ -619,82 +985,339 @@ def check_pendant_corner_coverage(img: Image.Image) -> dict:
     }
 
 
+def check_pendant_top_seating(img: Image.Image) -> dict:
+    """
+    Detect floating-gap defects on 1053x1746 wide/three-sided cover pendants:
+    The underlying red-packet card starts at y=114. If the middle top ornament ends
+    above y=116, it leaves an awkward black gap above the card on the Open-Packet screen.
+    """
+    rgba = img.convert("RGBA")
+    if rgba.size != COVER_PENDANT_SIZE:
+        return {"checked": False, "median_bottom_y": 0.0, "floating_pct": 0.0, "error": None, "warning": None}
+
+    alpha = np.asarray(rgba, dtype=np.uint8)[:, :, 3]
+    top_band = alpha[:342, :] > 45
+    cols_hit = np.where(top_band.any(axis=0))[0]
+    span_w = int(cols_hit[-1] - cols_hit[0]) if len(cols_hit) > 1 else 0
+    has_sides = (int(np.count_nonzero(alpha[350:1200, :82] > 45)) > 300) and (
+        int(np.count_nonzero(alpha[350:1200, 971:] > 45)) > 300
+    )
+    is_wide_or_frame = has_sides or (span_w > 530)
+    if not is_wide_or_frame:
+        return {"checked": False, "median_bottom_y": 0.0, "floating_pct": 0.0, "error": None, "warning": None}
+
+    mid_band = alpha[:342, 180:873] > 45
+    active_cols = np.where(mid_band.any(axis=0))[0]
+    if len(active_cols) < 160:
+        return {"checked": False, "median_bottom_y": 0.0, "floating_pct": 0.0, "error": None, "warning": None}
+
+    col_bot_y = np.array([int(np.where(mid_band[:, c])[0].max()) for c in active_cols], dtype=np.float32)
+    median_bot = round(float(np.median(col_bot_y)), 1)
+    floating_pct = round(float(np.mean(col_bot_y < 116.0)) * 100.0, 1)
+
+    err_msg: Optional[str] = None
+    warn_msg: Optional[str] = None
+    if median_bot < 116.0 or floating_pct >= 35.0:
+        err_msg = (
+            f"检测到封面挂件顶部中段下缘悬空在 y={median_bot:.0f}（{floating_pct:.1f}% 列未触及主卡顶边 y=114），"
+            "拆红包页卡片上方会露出明显黑色悬空缝隙！请改用 `hb.py assemble-pendant --top-seat-y 165 ...` "
+            "或把顶部装饰下缘稳固压住 y=130..220。"
+        )
+    elif median_bot < 124.0 or floating_pct >= 15.0:
+        warn_msg = (
+            f"提醒：封面挂件顶部中段下缘偏高（中位 y={median_bot:.0f}，仅略微搭住 y=114 顶边），"
+            "建议下移至 y=130..180 压边更稳固。"
+        )
+    return {
+        "checked": True,
+        "median_bottom_y": median_bot,
+        "floating_pct": floating_pct,
+        "error": err_msg,
+        "warning": warn_msg,
+    }
+
+
 def check_pendant_clipping_defect(
     img: Image.Image,
     pendant_type: Literal["cover", "bubble"] = "bubble",
 ) -> dict:
     """
-    Detect TWO common real-world pendant defects on floating subjects (bubble icons & compact top mascots):
-    1. Unremoved solid opaque rectangle (left/right/top edges all >= 85% flat opaque wall -> cutout failed!)
-    2. Severed / half-sliced subject (e.g., off-center manual crop slicing half a face/ear -> >= 55% straight
-       opaque cliff along left/right bbox edge or >= 65% along top edge).
-    Bottom edge is intentionally exempt because peeking mascots naturally sit flush on y=95 / y=341.
+    Detect real-world pendant clipping & background-removal defects across ALL layouts:
+    1. Outer canvas-border truncation (x=0, x=W-1, y=0, y=H-1) on compact, wide, three-sided, or wings pendants.
+    2. Unremoved solid opaque rectangle (>=85% flat opaque walls -> cutout failed).
+    3. Straight-cliff severed edges (including pre-clipped AI raw inputs even when inset inside safe margins).
+    4. Inner forbidden-rect vertical knife-cut warning on side wings lacking smooth side feathering.
     """
     rgba = img.convert("RGBA")
     alpha = np.asarray(rgba, dtype=np.uint8)[:, :, 3]
-    if pendant_type == "bubble":
-        # Focus primarily on top editable band y=0..96 if non-empty, else full canvas
-        top_sub = alpha[:96, :]
-        scan = top_sub if int(np.count_nonzero(top_sub > 45)) > 30 else alpha
-        full_banner_w = 420
-    else:
-        scan = alpha[:342, :]
-        full_banner_w = 820
+    h, w = alpha.shape
+    ys_f, xs_f = np.where(alpha > 45)
+    if len(xs_f) < 16:
+        return {
+            "passed": True,
+            "error": None,
+            "warning": None,
+            "inner_cliff_warning": None,
+            "bbox": None,
+            "edge_cliff_pct": {"left": 0.0, "right": 0.0, "top": 0.0},
+            "canvas_border_hits": {"left": 0, "right": 0, "top": 0, "bottom": 0},
+        }
 
-    ys, xs = np.where(scan > 45)
-    if len(xs) < 16:
-        return {"passed": True, "error": None, "warning": None, "edge_cliff_pct": {"left": 0.0, "right": 0.0, "top": 0.0}}
-
-    x0, x1 = int(xs.min()), int(xs.max()) + 1
-    y0, y1 = int(ys.min()), int(ys.max()) + 1
-    bw, bh = x1 - x0, y1 - y0
-
-    # Exempt intentional full-width frames/wings/ribbons spanning across the canvas
-    if bw >= full_banner_w:
-        return {"passed": True, "error": None, "warning": None, "edge_cliff_pct": {"left": 0.0, "right": 0.0, "top": 0.0}}
-
-    sub = scan[y0:y1, x0:x1] > 45
-    l1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
-    r1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
-    t1 = round(float(np.mean(sub[0, :])) * 100.0, 1)
-
+    fx0, fx1 = int(xs_f.min()), int(xs_f.max()) + 1
+    fy0, fy1 = int(ys_f.min()), int(ys_f.max()) + 1
     label = "气泡挂件" if pendant_type == "bubble" else "封面挂件"
+
     error_msg: Optional[str] = None
     warn_msg: Optional[str] = None
+    inner_cliff_warning: Optional[str] = None
 
-    if l1 >= 85.0 and r1 >= 85.0 and t1 >= 85.0:
-        error_msg = (
-            f"检测到{label}主体呈实心矩形色块（左 {l1}% / 右 {r1}% / 顶 {t1}% 均为直边），背景疑似未成功抠除透明！"
-            f"请用 `prep-pendant --type {pendant_type} --bg-mode white/black` 重新去背。"
-        )
+    # Layer 1: Outer canvas-border truncation (works for ALL layouts including three_sided/wings_wrap)
+    b_l = alpha[:, 0] > 45
+    b_r = alpha[:, w - 1] > 45
+    b_t = alpha[0, :] > 45
+    b_b = alpha[h - 1, :] > 45
+    hits_l, hits_r = int(np.count_nonzero(b_l)), int(np.count_nonzero(b_r))
+    hits_t, hits_b = int(np.count_nonzero(b_t)), int(np.count_nonzero(b_b))
+    run_l, run_r = _max_contiguous_true_run(b_l), _max_contiguous_true_run(b_r)
+    run_t, run_b = _max_contiguous_true_run(b_t), _max_contiguous_true_run(b_b)
+    border_hits = {"left": hits_l, "right": hits_r, "top": hits_t, "bottom": hits_b}
+
+    if pendant_type == "cover":
+        left_active = int(np.count_nonzero((alpha[:, :96] > 45).any(axis=1)))
+        right_active = int(np.count_nonzero((alpha[:, max(0, w - 96) :] > 45).any(axis=1)))
+        top_active = int(np.count_nonzero((alpha[: min(342, h), :] > 45).any(axis=0)))
+        bot_active = int(np.count_nonzero((alpha[max(0, h - 96) :, :] > 45).any(axis=0)))
+
+        pct_l = round(hits_l / max(1, left_active) * 100.0, 1)
+        pct_r = round(hits_r / max(1, right_active) * 100.0, 1)
+        pct_t = round(hits_t / max(1, top_active) * 100.0, 1)
+        pct_b = round(hits_b / max(1, bot_active) * 100.0, 1)
+
+        border_err_sides = []
+        border_warn_sides = []
+        if hits_l >= 40 and (pct_l >= 20.0 or run_l >= 32):
+            border_err_sides.append(f"左侧画布边缘(触边 {hits_l}px / {pct_l}%)")
+        elif hits_l >= 16 and (pct_l >= 10.0 or run_l >= 18):
+            border_warn_sides.append(f"左侧({hits_l}px)")
+        if hits_r >= 40 and (pct_r >= 20.0 or run_r >= 32):
+            border_err_sides.append(f"右侧画布边缘(触边 {hits_r}px / {pct_r}%)")
+        elif hits_r >= 16 and (pct_r >= 10.0 or run_r >= 18):
+            border_warn_sides.append(f"右侧({hits_r}px)")
+        if hits_t >= 40 and (pct_t >= 25.0 or run_t >= 48):
+            border_err_sides.append(f"顶部画布边缘(触边 {hits_t}px / {pct_t}%)")
+        elif hits_t >= 20 and (pct_t >= 12.0 or run_t >= 24):
+            border_warn_sides.append(f"顶部({hits_t}px)")
+        if hits_b >= 40 and (pct_b >= 25.0 or run_b >= 48):
+            border_err_sides.append(f"底部画布边缘(触边 {hits_b}px / {pct_b}%)")
+        elif hits_b >= 20 and (pct_b >= 12.0 or run_b >= 24):
+            border_warn_sides.append(f"底部({hits_b}px)")
     else:
-        bad_sides = []
-        if l1 >= 55.0:
-            bad_sides.append(f"左侧({l1}%)")
-        if r1 >= 55.0:
-            bad_sides.append(f"右侧({r1}%)")
-        if t1 >= 65.0:
-            bad_sides.append(f"顶部({t1}%)")
+        row_active = int(np.count_nonzero((alpha > 45).any(axis=1)))
+        top_active = int(np.count_nonzero((alpha[: min(96, h), :] > 45).any(axis=0)))
+        bot_active = int(np.count_nonzero((alpha[min(312, h) :, :] > 45).any(axis=0)))
+        pct_l = round(hits_l / max(1, row_active) * 100.0, 1)
+        pct_r = round(hits_r / max(1, row_active) * 100.0, 1)
+        pct_t = round(hits_t / max(1, top_active) * 100.0, 1)
+        pct_b = round(hits_b / max(1, bot_active) * 100.0, 1)
 
-        if bad_sides:
-            fix_hint = (
-                "请勿手工盲裁原图！建议直接用已定稿的完整封面挂件跑 `prep-pendant <封面挂件> <输出> --type bubble --layout bubble_top`，"
-                "或重生成四周留白 ≥20% 的 1:1 完整头像图。"
-                if pendant_type == "bubble"
-                else "请检查原图是否四边被切边或手工裁剪偏移，换用四周留白完整的原图重跑 `prep-pendant`。"
-            )
-            error_msg = f"检测到{label}{'、'.join(bad_sides)}边缘呈平直硬切断面，主体疑似被裁切残缺！{fix_hint}"
-        elif l1 >= 38.0 or r1 >= 38.0 or t1 >= 48.0:
-            warn_msg = (
-                f"提醒：{label}边缘直边占比偏高（左 {l1}% / 右 {r1}% / 顶 {t1}%），请放大检查主体是否完整无切耳/缺边。"
-            )
+        border_err_sides = []
+        border_warn_sides = []
+        if hits_l >= 14 and (pct_l >= 25.0 or run_l >= 14):
+            border_err_sides.append(f"左侧画布边缘(触边 {hits_l}px / {pct_l}%)")
+        elif hits_l >= 8 and (pct_l >= 12.0 or run_l >= 8):
+            border_warn_sides.append(f"左侧({hits_l}px)")
+        if hits_r >= 14 and (pct_r >= 25.0 or run_r >= 14):
+            border_err_sides.append(f"右侧画布边缘(触边 {hits_r}px / {pct_r}%)")
+        elif hits_r >= 8 and (pct_r >= 12.0 or run_r >= 8):
+            border_warn_sides.append(f"右侧({hits_r}px)")
+        if hits_t >= 24 and (pct_t >= 30.0 or run_t >= 24):
+            border_err_sides.append(f"顶部画布边缘(触边 {hits_t}px / {pct_t}%)")
+        elif hits_t >= 12 and (pct_t >= 15.0 or run_t >= 14):
+            border_warn_sides.append(f"顶部({hits_t}px)")
+        if hits_b >= 24 and (pct_b >= 30.0 or run_b >= 24):
+            border_err_sides.append(f"底部画布边缘(触边 {hits_b}px / {pct_b}%)")
+        elif hits_b >= 12 and (pct_b >= 15.0 or run_b >= 14):
+            border_warn_sides.append(f"底部({hits_b}px)")
+
+    if border_err_sides:
+        error_msg = (
+            f"检测到{label}{'、'.join(border_err_sides)}发生图案硬裁切截断（紧贴画布外框被直接切平）！"
+            f"请用 `prep-pendant --type {pendant_type} --outer-margin {COVER_PENDANT_OUTER_MARGIN_X if pendant_type == 'cover' else BUBBLE_PENDANT_OUTER_MARGIN_X}` "
+            "保留外围安全边距并确保原图图案四边完整闭环。"
+        )
+    elif border_warn_sides:
+        warn_msg = f"提醒：{label}{'、'.join(border_warn_sides)}贴近画布外框边缘，请确认外侧图案轮廓完整未被截断。"
+
+    # Layer 2: BBox straight-cliff check (catches unremoved rects & pre-clipped AI inputs)
+    l1 = r1 = t1 = 0.0
+    rep_bbox = [fx0, fy0, fx1, fy1]
+
+    if pendant_type == "bubble":
+        bands = []
+        if int(np.count_nonzero(alpha[: min(96, h), :] > 45)) > 30:
+            bands.append(alpha[: min(96, h), :])
+        if int(np.count_nonzero(alpha[min(312, h) :, :] > 45)) > 30:
+            bands.append(alpha[min(312, h) :, :])
+        if not bands:
+            bands.append(alpha)
+
+        for band in bands:
+            bys, bxs = np.where(band > 45)
+            if len(bxs) < 16:
+                continue
+            bx0, bx1 = int(bxs.min()), int(bxs.max()) + 1
+            by0, by1 = int(bys.min()), int(bys.max()) + 1
+            sub = band[by0:by1, bx0:bx1] > 45
+            bl1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
+            br1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
+            bt1 = round(float(np.mean(sub[0, :])) * 100.0, 1)
+            l1, r1, t1 = max(l1, bl1), max(r1, br1), max(t1, bt1)
+            rep_bbox = [bx0, by0, bx1, by1]
+
+            if error_msg is None:
+                bh = by1 - by0
+                bw = bx1 - bx0
+                aspect = bw / max(1.0, float(bh))
+                if bh < 44 and aspect >= 4.2:
+                    error_msg = (
+                        f"检测到{label}过扁残缺（仅高 {bh}px、宽高比 {aspect:.1f}:1），"
+                        "疑似从宽幅三面挂件顶缘硬截出的扁条！请改用 1:1/4:3 独立小图标原图跑 "
+                        "`prep-pendant --type bubble --layout bubble_top` 或 `assemble-pendant --bubble-out ...`。"
+                    )
+                elif bl1 >= 85.0 and br1 >= 85.0 and bt1 >= 85.0:
+                    error_msg = (
+                        f"检测到{label}主体呈实心矩形色块（左 {bl1}% / 右 {br1}% / 顶 {bt1}% 均为直边），背景疑似未成功抠除透明！"
+                        f"请用 `prep-pendant --type bubble --bg-mode white/black` 重新去背。"
+                    )
+                else:
+                    bad_sides = []
+                    if bl1 >= 55.0:
+                        bad_sides.append(f"左侧({bl1}%)")
+                    if br1 >= 55.0:
+                        bad_sides.append(f"右侧({br1}%)")
+                    if bt1 >= 65.0:
+                        bad_sides.append(f"顶部({bt1}%)")
+                    if bad_sides:
+                        error_msg = (
+                            f"检测到{label}{'、'.join(bad_sides)}边缘呈平直硬切断面，主体疑似被裁切残缺！"
+                            "请勿手工盲裁原图！建议改用 1:1 独立气泡小图标原图跑 `prep-pendant --type bubble --layout bubble_top`，"
+                            "或通过 `assemble-pendant --bubble-out` 自动生成。"
+                        )
+                    elif warn_msg is None and by1 < 58:
+                        warn_msg = (
+                            f"提醒：{label}底缘位于 y={by1}，悬空在聊天气泡顶边 y=60 上方，建议适当下移压住 y=72..94。"
+                        )
+                    elif warn_msg is None and (bl1 >= 38.0 or br1 >= 38.0 or bt1 >= 48.0):
+                        warn_msg = (
+                            f"提醒：{label}边缘直边占比偏高（左 {bl1}% / 右 {br1}% / 顶 {bt1}%），请放大检查主体是否完整无切耳/缺边。"
+                        )
+    else:
+        top_scan = alpha[: min(342, h), :]
+        tys, txs = np.where(top_scan > 45)
+        top_bw = (int(txs.max()) + 1 - int(txs.min())) if len(txs) >= 16 else 0
+        has_sides = (
+            int(np.count_nonzero(alpha[min(342, h) : min(1650, h), : min(96, w)] > 45)) > 200
+            or int(np.count_nonzero(alpha[min(342, h) : min(1650, h), max(0, w - 96) :] > 45)) > 200
+        )
+
+        if not has_sides and top_bw < 820 and len(txs) >= 16:
+            tx0, tx1 = int(txs.min()), int(txs.max()) + 1
+            ty0, ty1 = int(tys.min()), int(tys.max()) + 1
+            sub = top_scan[ty0:ty1, tx0:tx1] > 45
+            l1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
+            r1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
+            t1 = round(float(np.mean(sub[0, :])) * 100.0, 1)
+            rep_bbox = [tx0, ty0, tx1, ty1]
+
+            if error_msg is None:
+                if l1 >= 85.0 and r1 >= 85.0 and t1 >= 85.0:
+                    error_msg = (
+                        f"检测到{label}主体呈实心矩形色块（左 {l1}% / 右 {r1}% / 顶 {t1}% 均为直边），背景疑似未成功抠除透明！"
+                        "请用 `prep-pendant --type cover --bg-mode white/black` 重新去背。"
+                    )
+                else:
+                    bad_sides = []
+                    if l1 >= 55.0:
+                        bad_sides.append(f"左侧({l1}%)")
+                    if r1 >= 55.0:
+                        bad_sides.append(f"右侧({r1}%)")
+                    if t1 >= 65.0:
+                        bad_sides.append(f"顶部({t1}%)")
+                    if bad_sides:
+                        error_msg = (
+                            f"检测到{label}{'、'.join(bad_sides)}边缘呈平直硬切断面，主体疑似被裁切残缺！"
+                            "请检查原图是否四边被切边或手工裁剪偏移，换用四周留白完整的原图重跑 `prep-pendant`。"
+                        )
+                    elif warn_msg is None and (l1 >= 38.0 or r1 >= 38.0 or t1 >= 48.0):
+                        warn_msg = (
+                            f"提醒：{label}边缘直边占比偏高（左 {l1}% / 右 {r1}% / 顶 {t1}%），请放大检查主体是否完整无切耳/缺边。"
+                        )
+        else:
+            l_wall = alpha[:, fx0] > 45
+            r_wall = alpha[:, fx1 - 1] > 45
+            t_wall = alpha[fy0, :] > 45
+            wl_hits, wr_hits, wt_hits = int(np.count_nonzero(l_wall)), int(np.count_nonzero(r_wall)), int(np.count_nonzero(t_wall))
+            wl_run, wr_run, wt_run = _max_contiguous_true_run(l_wall), _max_contiguous_true_run(r_wall), _max_contiguous_true_run(t_wall)
+            l_act = int(np.count_nonzero((alpha[:, :96] > 45).any(axis=1)))
+            r_act = int(np.count_nonzero((alpha[:, max(0, w - 96) :] > 45).any(axis=1)))
+            t_act = int(np.count_nonzero((alpha[: min(342, h), :] > 45).any(axis=0)))
+            l1 = round(wl_hits / max(1, l_act) * 100.0, 1)
+            r1 = round(wr_hits / max(1, r_act) * 100.0, 1)
+            t1 = round(wt_hits / max(1, t_act) * 100.0, 1)
+
+            if error_msg is None:
+                if l1 >= 85.0 and r1 >= 85.0 and t1 >= 85.0:
+                    error_msg = (
+                        f"检测到{label}外框呈实心矩形块（左 {l1}% / 右 {r1}% / 顶 {t1}% 均为直边），背景疑似未成功抠除透明！"
+                    )
+                else:
+                    bad_sides = []
+                    if (wl_hits >= 60 and l1 >= 55.0) or (wl_run >= 120 and l1 >= 45.0):
+                        bad_sides.append(f"左侧({l1}%)")
+                    if (wr_hits >= 60 and r1 >= 55.0) or (wr_run >= 120 and r1 >= 45.0):
+                        bad_sides.append(f"右侧({r1}%)")
+                    if (wt_hits >= 70 and t1 >= 55.0) or (wt_run >= 140 and t1 >= 45.0):
+                        bad_sides.append(f"顶部({t1}%)")
+                    if bad_sides:
+                        error_msg = (
+                            f"检测到{label}宽幅/三面外框在{'、'.join(bad_sides)}呈平直硬切断面，原图左右或顶部图案疑似已被提前截断！"
+                            "请换用四边留白 ≥8%、两侧花纹完整闭环的原图重新生成并跑 `prep-pendant`。"
+                        )
+                    elif warn_msg is None and (
+                        (wl_hits >= 45 and l1 >= 48.0)
+                        or (wr_hits >= 45 and r1 >= 48.0)
+                        or (wt_hits >= 55 and t1 >= 48.0)
+                    ):
+                        warn_msg = (
+                            f"提醒：{label}外框边缘直边占比较高（左 {l1}% / 右 {r1}% / 顶 {t1}%），请确认两侧云纹/羽翼轮廓完整未被切平。"
+                        )
+
+        # Layer 3: Inner forbidden-rect vertical knife-cut warning on side wings (y=342..1650)
+        if has_sides and w >= 960 and h >= 1650:
+            l_in_mask = alpha[342:1650, 95] > 180
+            r_in_mask = alpha[342:1650, 957] > 180
+            l_in_hits = int(np.count_nonzero(l_in_mask))
+            r_in_hits = int(np.count_nonzero(r_in_mask))
+            l_in_run = _max_contiguous_true_run(l_in_mask)
+            r_in_run = _max_contiguous_true_run(r_in_mask)
+            l_in_act = int(np.count_nonzero((alpha[342:1650, :96] > 45).any(axis=1)))
+            r_in_act = int(np.count_nonzero((alpha[342:1650, 957:] > 45).any(axis=1)))
+            l_in_bad = l_in_hits >= 50 and l_in_run >= 40 and (l_in_hits / max(1, l_in_act) >= 0.35)
+            r_in_bad = r_in_hits >= 50 and r_in_run >= 40 and (r_in_hits / max(1, r_in_act) >= 0.35)
+            if l_in_bad or r_in_bad:
+                inner_cliff_warning = (
+                    "检测到封面挂件左右内侧紧贴禁区边线 (x=96 / x=957) 存在较高硬截断面，"
+                    "建议重新运行 `prep-pendant --layout three_sided --feather-side 18` 让侧翼向卡片内柔和羽化过渡。"
+                )
 
     return {
         "passed": error_msg is None,
         "error": error_msg,
         "warning": warn_msg,
-        "bbox": [x0, y0, x1, y1],
+        "inner_cliff_warning": inner_cliff_warning,
+        "bbox": rep_bbox,
         "edge_cliff_pct": {"left": l1, "right": r1, "top": t1},
+        "canvas_border_hits": border_hits,
     }
 
 
@@ -710,6 +1333,240 @@ def _safe_alpha_composite(dst: Image.Image, src: Image.Image, dx: int, dy: int) 
         dst.alpha_composite(src.crop((sx, sy, sx + cw, sy + ch)), dest=(px, py))
 
 
+def _detect_raw_input_edge_clipping(cut: Image.Image) -> Optional[str]:
+    """Warn if an input foreground cutout already hits its own source borders with hard straight cuts."""
+    alpha = np.asarray(cut.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+    h, w = alpha.shape
+    if h < 16 or w < 16:
+        return None
+    row_act = max(1, int(np.count_nonzero((alpha > 45).any(axis=1))))
+    col_act = max(1, int(np.count_nonzero((alpha > 45).any(axis=0))))
+    l_pct = round(float(np.count_nonzero(alpha[:, 0] > 45)) / row_act * 100.0, 1)
+    r_pct = round(float(np.count_nonzero(alpha[:, w - 1] > 45)) / row_act * 100.0, 1)
+    t_pct = round(float(np.count_nonzero(alpha[0, :] > 45)) / col_act * 100.0, 1)
+    hit_sides = []
+    if l_pct >= 35.0:
+        hit_sides.append(f"左侧({l_pct}%)")
+    if r_pct >= 35.0:
+        hit_sides.append(f"右侧({r_pct}%)")
+    if t_pct >= 45.0:
+        hit_sides.append(f"顶部({t_pct}%)")
+    if hit_sides:
+        return (
+            f"原图前景在{'、'.join(hit_sides)}已贴近自身画布边缘被裁断，建议换用四周留白完整未裁切的原图。"
+        )
+    return None
+
+
+def _detect_hollow_frame_bounds(cropped: Image.Image) -> Optional[dict]:
+    """
+    Detect whether a transparent cutout is a hollow 3-sided/4-sided frame (side columns + empty center).
+    Returns inner/outer boundary landmarks or None if the input is a solid/compact subject.
+    """
+    alpha = np.asarray(cropped.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+    h, w = alpha.shape
+    if h < 64 or w < 64:
+        return None
+
+    y0, y1 = int(h * 0.35), int(h * 0.92)
+    mid_band = alpha[y0:y1, :] > 45
+    left_half = mid_band[:, : w // 2]
+    right_half = mid_band[:, w // 2 :]
+    if int(np.count_nonzero(left_half)) < 150 or int(np.count_nonzero(right_half)) < 150:
+        return None
+
+    left_cols = np.where(left_half.any(axis=0))[0]
+    right_cols = np.where(right_half.any(axis=0))[0]
+    if len(left_cols) == 0 or len(right_cols) == 0:
+        return None
+
+    s_lx = int(left_cols.max()) + 1
+    s_rx = (w // 2) + int(right_cols.min())
+    if s_rx - s_lx < int(w * 0.38):
+        return None
+
+    inner = alpha[int(h * 0.42) : int(h * 0.88), s_lx + 4 : s_rx - 4] > 45
+    if inner.size == 0 or float(np.mean(inner)) >= 0.05:
+        return None
+
+    top_inner = alpha[: int(h * 0.55), s_lx + 2 : s_rx - 2] > 45
+    top_ys = np.where(top_inner.any(axis=1))[0]
+    s_ty = (int(top_ys.max()) + 1) if len(top_ys) > 0 else int(h * 0.20)
+    s_ty = max(4, min(int(h * 0.50), s_ty))
+
+    bot_inner = alpha[int(h * 0.82) :, s_lx + 2 : s_rx - 2] > 45
+    if int(np.count_nonzero(bot_inner)) > 120:
+        bot_ys = np.where(bot_inner.any(axis=1))[0]
+        s_by = int(h * 0.82) + int(bot_ys.min())
+    else:
+        s_by = h
+
+    mid_span_x0 = s_lx + max(2, int(round((s_rx - s_lx) * 0.18)))
+    mid_span_x1 = s_rx - max(2, int(round((s_rx - s_lx) * 0.18)))
+    if mid_span_x1 > mid_span_x0 + 8:
+        top_mid_band = alpha[:s_ty, mid_span_x0:mid_span_x1] > 45
+        mid_ys = np.where(top_mid_band.any(axis=1))[0]
+        s_top_mid_top = int(mid_ys.min()) if len(mid_ys) > 0 else 0
+        s_top_mid_bot = (int(mid_ys.max()) + 1) if len(mid_ys) > 0 else s_ty
+    else:
+        s_top_mid_top = 0
+        s_top_mid_bot = s_ty
+
+    return {
+        "s_lx": s_lx,
+        "s_rx": s_rx,
+        "s_ty": s_ty,
+        "s_by": s_by,
+        "s_top_mid_top": s_top_mid_top,
+        "s_top_mid_bot": s_top_mid_bot,
+        "w": w,
+        "h": h,
+    }
+
+
+def _fit_hollow_frame_to_editable_zones(
+    cropped: Image.Image,
+    bounds: dict,
+    mx: int = 8,
+    mt: int = 8,
+    mb: int = 10,
+    scale: float = 1.0,
+) -> tuple[Optional[Image.Image], Optional[dict]]:
+    """
+    Strictly aspect-preserving fitter for a thin-border hollow 3-sided/4-sided frame into WeChat's
+    1053x1746 editable perimeter. Rejects (returns error dict instead of squishing) any monolithic
+    frame whose side borders exceed 1.15x compression or whose top-middle arch floats above y=114.
+    """
+    W, H = COVER_PENDANT_SIZE
+    sw, sh = bounds["w"], bounds["h"]
+    s_lx, s_rx, s_ty, s_by = bounds["s_lx"], bounds["s_rx"], bounds["s_ty"], bounds["s_by"]
+    s_top_mid_top = bounds.get("s_top_mid_top", 0)
+    s_top_mid_bot = bounds.get("s_top_mid_bot", s_ty)
+
+    dst_x0 = max(4, min(40, mx))
+    dst_x1 = W - dst_x0
+    dst_lx = COVER_PENDANT_FORBIDDEN_RECT.x - 2   # 94px
+    dst_rx = COVER_PENDANT_FORBIDDEN_RECT.right + 2  # 959px
+    dst_y0 = max(4, min(40, mt))
+    dst_ty = COVER_PENDANT_FORBIDDEN_RECT.y - 2   # 340px
+
+    dst_side_w = max(1, dst_lx - dst_x0)
+    dst_w = max(1, dst_x1 - dst_x0)
+    s_uniform = dst_w / max(1.0, float(sw))
+    w_left_u = float(s_lx) * s_uniform
+    w_right_u = float(sw - s_rx) * s_uniform
+    w_side_u = max(w_left_u, w_right_u)
+    side_compression = w_side_u / float(dst_side_w)
+
+    side_l_pct = round(float(s_lx) / max(1.0, float(sw)) * 100.0, 1)
+    side_r_pct = round(float(sw - s_rx) / max(1.0, float(sw)) * 100.0, 1)
+
+    if side_compression > COVER_PENDANT_MAX_ASPECT_DISTORTION:
+        return None, {
+            "code": "HOLLOW_FRAME_SIDE_TOO_WIDE",
+            "side_left_pct": side_l_pct,
+            "side_right_pct": side_r_pct,
+            "uniform_side_px": round(w_side_u, 1),
+            "legal_side_px": dst_side_w,
+            "required_compression": round(side_compression, 2),
+            "max_allowed_compression": COVER_PENDANT_MAX_ASPECT_DISTORTION,
+            "message": (
+                f"原图两侧边框过宽（左 {side_l_pct}% / 右 {side_r_pct}%，等比缩放后单侧宽 {w_side_u:.0f}px，"
+                f"超过微信 96px 侧边可编辑区允许的 {dst_side_w}px，需 {side_compression:.2f}x 非等比压扁 > 上限 {COVER_PENDANT_MAX_ASPECT_DISTORTION}x）！"
+                "强行压扁会严重变形且破坏顶角衔接。请二选一：\n"
+                "1) 【推荐】拆分为「顶冠 + 转角 + 侧边独立小元件」，运行 `hb.py assemble-pendant --top ... --corner ... --side ... --bubble-out ...` 1:1 零畸变拼装；\n"
+                "2) 重绘 9:16 细边镂空整框（单侧边宽 ≤8.5%，顶部云带厚实下延至能稳稳压住 y=114 顶边）。"
+            ),
+        }
+
+    sx_l = dst_side_w / max(1.0, float(s_lx))
+    sx_r = dst_side_w / max(1.0, float(sw - s_rx))
+    sx_side = min(sx_l, sx_r, s_uniform * 1.10)
+    sy = min(s_uniform * 1.10, max(s_uniform / 1.12, sx_side * 1.05))
+    has_bottom = s_by < sh - 8
+    dst_by = COVER_PENDANT_FORBIDDEN_RECT.bottom + 2  # 1652px
+
+    # Seat the top-middle band across card top edge y=114 (aiming bottom >= 134, while keeping s_ty <= dst_ty)
+    max_y0_for_ty = max(dst_y0, int(round(dst_ty - s_ty * sy)))
+    target_y0_for_seat = int(round(136.0 - float(s_top_mid_bot) * sy))
+    placed_y0 = max(dst_y0, min(max_y0_for_ty, target_y0_for_seat))
+    seated_mid_bot_y = placed_y0 + float(s_top_mid_bot) * sy
+    if seated_mid_bot_y < 118.0:
+        return None, {
+            "code": "HOLLOW_FRAME_TOP_FLOATING",
+            "seated_mid_bot_y": round(seated_mid_bot_y, 1),
+            "top_mid_thickness_px": round((s_top_mid_bot - s_top_mid_top) * sy, 1),
+            "message": (
+                f"原图顶部中段云带/边框偏高偏薄，等比对位后底缘最高只能落到 y={seated_mid_bot_y:.0f}，"
+                "无法稳稳压住主卡顶边 y=114（会在卡片上方露出黑色悬空缝隙）！请改用 `hb.py assemble-pendant` 模块化 1:1 拼装，"
+                "或重绘顶部下缘更厚实饱满的原图。"
+            ),
+        }
+
+    ys = np.arange(H, dtype=np.float32)
+    map_y_1d = np.full(H, -1.0, dtype=np.float32)
+
+    if has_bottom:
+        dst_bot = min(H - mb, int(round(placed_y0 + sh * sy)))
+        top_end_y = min(dst_ty, placed_y0 + float(s_ty) * sy)
+        bot_start_y = max(dst_by, dst_bot - float(sh - 1 - s_by) * sy)
+        top_mask = (ys >= placed_y0) & (ys <= top_end_y)
+        mid_mask = (ys > top_end_y) & (ys <= bot_start_y)
+        bot_mask = (ys > bot_start_y) & (ys <= dst_bot)
+        map_y_1d[top_mask] = (ys[top_mask] - placed_y0) / max(1.0, float(top_end_y - placed_y0)) * float(s_ty)
+        map_y_1d[mid_mask] = float(s_ty) + (ys[mid_mask] - top_end_y) / max(1.0, float(bot_start_y - top_end_y)) * float(s_by - s_ty)
+        map_y_1d[bot_mask] = float(s_by) + (ys[bot_mask] - bot_start_y) / max(1.0, float(dst_bot - bot_start_y)) * float(sh - 1 - s_by)
+    else:
+        top_end_y = min(dst_ty, placed_y0 + float(s_ty) * sy)
+        dst_bot = min(H - mb, int(round(top_end_y + float(sh - s_ty) * sy * scale)))
+        top_mask = (ys >= placed_y0) & (ys <= top_end_y)
+        side_mask = (ys > top_end_y) & (ys <= dst_bot)
+        map_y_1d[top_mask] = (ys[top_mask] - placed_y0) / max(1.0, float(top_end_y - placed_y0)) * float(s_ty)
+        map_y_1d[side_mask] = float(s_ty) + (ys[side_mask] - top_end_y) / max(1.0, float(dst_bot - top_end_y)) * float(sh - 1 - s_ty)
+
+    xs = np.arange(W, dtype=np.float32)
+    u_uniform = np.full(W, -1.0, dtype=np.float32)
+    in_x = (xs >= dst_x0) & (xs <= dst_x1)
+    u_uniform[in_x] = (xs[in_x] - dst_x0) / max(1.0, float(dst_x1 - dst_x0)) * float(sw - 1)
+
+    u_side = np.full(W, -1.0, dtype=np.float32)
+    l_m = (xs >= dst_x0) & (xs <= dst_lx)
+    c_m = (xs > dst_lx) & (xs < dst_rx)
+    r_m = (xs >= dst_rx) & (xs <= dst_x1)
+    u_side[l_m] = (xs[l_m] - dst_x0) / max(1.0, float(dst_lx - dst_x0)) * float(s_lx)
+    u_side[c_m] = float(s_lx) + (xs[c_m] - dst_lx) / max(1.0, float(dst_rx - dst_lx)) * float(s_rx - s_lx)
+    u_side[r_m] = float(s_rx) + (xs[r_m] - dst_rx) / max(1.0, float(dst_x1 - dst_rx)) * float(sw - 1 - s_rx)
+
+    blend_start = max(float(placed_y0) + 40.0, 120.0)
+    t_blend = np.clip((ys - blend_start) / max(1.0, float(dst_ty - blend_start)), 0.0, 1.0)
+    blend = (t_blend * t_blend * (3.0 - 2.0 * t_blend))[:, None]
+
+    map_x = np.where(u_uniform[None, :] >= 0.0, u_uniform[None, :] * (1.0 - blend) + u_side[None, :] * blend, -1.0)
+    map_y = np.broadcast_to(map_y_1d[:, None], (H, W))
+
+    src_arr = np.asarray(cropped.convert("RGBA"), dtype=np.float32)
+    valid = (map_x >= 0.0) & (map_x <= sw - 1.001) & (map_y >= 0.0) & (map_y <= sh - 1.001)
+    mx_c = np.clip(map_x, 0.0, sw - 1.001)
+    my_c = np.clip(map_y, 0.0, sh - 1.001)
+
+    x0_i = np.floor(mx_c).astype(np.int32)
+    y0_i = np.floor(my_c).astype(np.int32)
+    x1_i = np.minimum(x0_i + 1, sw - 1)
+    y1_i = np.minimum(y0_i + 1, sh - 1)
+
+    wx = (mx_c - x0_i)[:, :, None]
+    wy = (my_c - y0_i)[:, :, None]
+
+    c00 = src_arr[y0_i, x0_i]
+    c10 = src_arr[y0_i, x1_i]
+    c01 = src_arr[y1_i, x0_i]
+    c11 = src_arr[y1_i, x1_i]
+
+    sampled = c00 * (1.0 - wx) * (1.0 - wy) + c10 * wx * (1.0 - wy) + c01 * (1.0 - wx) * wy + c11 * wx * wy
+    sampled *= valid[:, :, None]
+    return Image.fromarray(np.clip(sampled + 0.5, 0, 255).astype(np.uint8), mode="RGBA"), None
+
+
 def prepare_pendant_from_raw(
     src_path: Path | str,
     out_path: Path | str,
@@ -720,20 +1577,27 @@ def prepare_pendant_from_raw(
     dx: int = 0,
     dy: int = 0,
     feather_top: int = -1,
+    feather_side: int = -1,
+    outer_margin: int = -1,
 ) -> dict:
     """
     End-to-end universal pendant processor from ANY raw AI image (pure black / pure white / transparent):
     1. Auto-cutout solid backdrop with zero dark/white halo
-    2. Smart placement into 1053x1746 (cover) or 480x384 (bubble) official editable zones
-    3. Optional wings_wrap corner blanketing + smooth top-edge feathering before y=342 (no harsh cut line!)
-    4. Strict forbidden-rect clearing, <=300KB sRGB PNG compression, and bare-corner coverage check
+    2. Smart placement strictly inside outer safe margins (ZERO canvas-edge clipping!)
+    3. Optional wings_wrap corner blanketing + smooth top & side forbidden-edge feathering
+    4. Strict forbidden-rect clearing, <=300KB sRGB PNG compression, and clipping + bare-corner checks
     """
     raw = load_rgba(src_path)
     cut, cutout_mode = cutout_solid_background(raw, bg_mode=bg_mode)
+    raw_clip_warning = _detect_raw_input_edge_clipping(cut)
 
     target_size = COVER_PENDANT_SIZE if pendant_type == "cover" else BUBBLE_PENDANT_SIZE
     forbidden = COVER_PENDANT_FORBIDDEN_RECT if pendant_type == "cover" else BUBBLE_PENDANT_FORBIDDEN_RECT
     max_bytes = COVER_PENDANT_SAFE_BYTES if pendant_type == "cover" else BUBBLE_PENDANT_SAFE_BYTES
+
+    mx = (COVER_PENDANT_OUTER_MARGIN_X if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_X) if outer_margin < 0 else max(0, outer_margin)
+    mt = (COVER_PENDANT_OUTER_MARGIN_TOP if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_TOP) if outer_margin < 0 else max(0, outer_margin)
+    mb = (COVER_PENDANT_OUTER_MARGIN_BOTTOM if pendant_type == "cover" else 0) if outer_margin < 0 else max(0, outer_margin)
 
     eff_layout = layout
     if eff_layout == "auto":
@@ -744,85 +1608,524 @@ def prepare_pendant_from_raw(
         else:
             eff_layout = "top_center"
 
+    hollow_frame_fitted = False
+
     if eff_layout == "keep":
-        canvas = cut if cut.size == target_size else ImageOps.fit(cut, target_size, method=Image.Resampling.LANCZOS)
+        if cut.size == target_size and outer_margin <= 0:
+            canvas = cut
+        else:
+            canvas = _contain_on_transparent_canvas(cut, target_size, margin_x=mx, margin_top=mt, margin_bottom=mb)
     else:
         bb = cut.getbbox()
         cropped = cut.crop(bb) if bb else cut
         canvas = Image.new("RGBA", target_size, (0, 0, 0, 0))
 
         if pendant_type == "bubble" or eff_layout == "bubble_top":
-            # If user passes a tall wings image (>1.45 aspect) take top 36% crown;
-            # if passing a tall full-body sitting pet (1.15..1.45 aspect) take top 48% head+ears+bowtie cleanly!
-            if cropped.height > cropped.width * 1.45:
-                src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.36)))
-            elif cropped.height > cropped.width * 1.15:
-                src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.48)))
-            else:
-                src_b = cropped
+            src_b = None
+            if cut.size == COVER_PENDANT_SIZE:
+                cut_alpha = np.asarray(cut, dtype=np.uint8)[:, :, 3]
+                has_side_cols = (
+                    int(np.count_nonzero(cut_alpha[600:1450, :96] > 45)) > 300
+                    or int(np.count_nonzero(cut_alpha[600:1450, 957:] > 45)) > 300
+                )
+                if has_side_cols:
+                    return {
+                        "passed": False,
+                        "type": pendant_type,
+                        "out_path": str(out_path),
+                        "cutout_mode": cutout_mode,
+                        "layout": eff_layout,
+                        "geometry_error": {
+                            "code": "BUBBLE_FROM_WIDE_FRAME",
+                            "message": (
+                                "检测到输入是带左右侧边的宽幅三面封面挂件！硬切顶缘只会导致气泡挂件变成一条极扁残片。"
+                                "请改用独立的 1:1 / 4:3 小图标原图运行 `prep-pendant --type bubble --layout bubble_top`，"
+                                "或通过 `assemble-pendant --bubble-out ...` 传入独立角饰/徽章元素生成。"
+                            ),
+                        },
+                    }
+                if (
+                    int(np.count_nonzero(cut_alpha[342:1650, 96:957] > 45)) == 0
+                    and int(np.count_nonzero(cut_alpha[:342, :] > 45)) > 200
+                ):
+                    mid_ys = np.where(cut_alpha[:342, 200:853] > 45)[0]
+                    crown_bottom = min(342, int(mid_ys.max()) + 10) if len(mid_ys) > 0 else 342
+                    src_b = cut.crop((0, 0, COVER_PENDANT_SIZE[0], crown_bottom))
+            if src_b is None:
+                if cropped.height > cropped.width * 1.45:
+                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.36)))
+                elif cropped.height > cropped.width * 1.15:
+                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.48)))
+                else:
+                    src_b = cropped
             bb2 = src_b.getbbox()
             if bb2:
                 src_b = src_b.crop(bb2)
-            max_bw = min(BUBBLE_PENDANT_SIZE[0] - 28, int(round(232.0 * scale)))
-            max_bh = min(92, int(round(90.0 * scale)))
+            src_aspect = src_b.width / max(1.0, float(src_b.height))
+            if src_aspect > 3.6:
+                return {
+                    "passed": False,
+                    "type": pendant_type,
+                    "out_path": str(out_path),
+                    "cutout_mode": cutout_mode,
+                    "layout": eff_layout,
+                    "geometry_error": {
+                        "code": "BUBBLE_INPUT_TOO_FLAT",
+                        "aspect": round(src_aspect, 2),
+                        "message": (
+                            f"气泡挂件输入前景宽高比过扁（{src_aspect:.1f}:1），等比缩入气泡顶区后高度不足 44px 会显得残缺！"
+                            "请换用 1:1 / 4:3 完整独立小图标或角饰元件重跑。"
+                        ),
+                    },
+                }
+            max_bw = min(BUBBLE_PENDANT_SIZE[0] - 2 * mx, int(round(240.0 * scale)))
+            max_bh = min(94 - mt, int(round(88.0 * scale)))
             sc = min(max_bw / max(1.0, float(src_b.width)), max_bh / max(1.0, float(src_b.height)))
             nw, nh = max(2, int(round(src_b.width * sc))), max(2, int(round(src_b.height * sc)))
             res_b = src_b.resize((nw, nh), Image.Resampling.LANCZOS)
-            # Clamp strictly inside [14 .. 480-14] horizontally so bubble icon can NEVER be sliced by right/left canvas border!
-            ideal_x = 310 - nw // 2 + dx
-            clamped_x = max(14, min(BUBBLE_PENDANT_SIZE[0] - nw - 14, ideal_x))
-            clamped_y = max(2, min(95 - nh, 95 - nh + dy))
+            ideal_x = 304 - nw // 2 + dx
+            clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
+            clamped_y = max(mt, min(95 - nh, 94 - nh + dy))
             _safe_alpha_composite(canvas, res_b, clamped_x, clamped_y)
 
         elif eff_layout == "top_center":
-            sc = min((740.0 * scale) / max(1.0, float(cropped.width)), (318.0 * scale) / max(1.0, float(cropped.height)))
-            nw, nh = max(2, int(round(cropped.width * sc))), max(2, int(round(cropped.height * sc)))
+            max_tw = COVER_PENDANT_SIZE[0] - 2 * mx
+            max_th = max(20, 336 - mt)
+            sc = min((min(740.0, float(max_tw)) * scale) / max(1.0, float(cropped.width)), (min(318.0, float(max_th)) * scale) / max(1.0, float(cropped.height)))
+            nw = min(max_tw, max(2, int(round(cropped.width * sc))))
+            nh = min(max_th, max(2, int(round(cropped.height * sc))))
             res_t = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
-            _safe_alpha_composite(canvas, res_t, (COVER_PENDANT_SIZE[0] - nw) // 2 + dx, max(4, 330 - nh) + dy)
+            px = max(mx, min(COVER_PENDANT_SIZE[0] - mx - nw, (COVER_PENDANT_SIZE[0] - nw) // 2 + dx))
+            py = max(mt, min(max(mt, 336 - nh), max(mt, 330 - nh) + dy))
+            _safe_alpha_composite(canvas, res_t, px, py)
 
         elif eff_layout in ("three_sided", "wings_wrap"):
-            tw = max(4, int(round(1138 * scale)))
-            if eff_layout == "wings_wrap":
-                th = max(4, min(1720, int(round(1660 * scale))))
+            hollow_bounds = _detect_hollow_frame_bounds(cropped) if pendant_type == "cover" else None
+            if hollow_bounds is not None:
+                eff_mx = 8 if outer_margin < 0 else max(0, outer_margin)
+                eff_mt = 8 if outer_margin < 0 else max(0, outer_margin)
+                eff_mb = 10 if outer_margin < 0 else max(0, outer_margin)
+                mx, mt, mb = eff_mx, eff_mt, eff_mb
+                fitted, fit_err = _fit_hollow_frame_to_editable_zones(
+                    cropped,
+                    hollow_bounds,
+                    mx=eff_mx,
+                    mt=eff_mt,
+                    mb=eff_mb,
+                    scale=scale,
+                )
+                if fit_err is not None or fitted is None:
+                    return {
+                        "passed": False,
+                        "type": pendant_type,
+                        "out_path": str(out_path),
+                        "cutout_mode": cutout_mode,
+                        "layout": eff_layout,
+                        "geometry_error": fit_err,
+                    }
+                if dx != 0 or dy != 0:
+                    _safe_alpha_composite(canvas, fitted, dx, dy)
+                else:
+                    canvas = fitted
+                hollow_frame_fitted = True
+
+                if eff_layout == "wings_wrap":
+                    cc = check_pendant_corner_coverage(canvas)
+                    if cc["left_corner_pct"] < 45.0 or cc["right_corner_pct"] < 45.0:
+                        cw_s, ch_s = cropped.size
+                        l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.36), int(ch_s * 0.30)))
+                        if l_shoulder.getbbox():
+                            sh_arr = np.array(l_shoulder.convert("RGBA"), dtype=np.float32)
+                            sh_h, sh_w = sh_arr.shape[:2]
+                            fw_cap = max(4, int(round(sh_w * 0.24)))
+                            fh_cap = max(4, int(round(sh_h * 0.24)))
+                            sh_arr[:, -fw_cap:, 3] *= np.linspace(1.0, 0.0, fw_cap, dtype=np.float32)[None, :]
+                            sh_arr[-fh_cap:, :, 3] *= np.linspace(1.0, 0.0, fh_cap, dtype=np.float32)[:, None]
+                            l_shoulder_soft = Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8), mode="RGBA")
+                            l_cap = l_shoulder_soft.resize((260, 280), Image.Resampling.LANCZOS).rotate(
+                                12, resample=Image.Resampling.BICUBIC, expand=True
+                            )
+                            r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                            lx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - l_cap.width, mx + 4 + dx))
+                            rx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - r_cap.width, COVER_PENDANT_SIZE[0] - mx - 4 - r_cap.width + dx))
+                            cap_y = max(mt, min(COVER_PENDANT_SIZE[1] - mb - l_cap.height, mt + 6 + dy))
+                            _safe_alpha_composite(canvas, l_cap, lx, cap_y)
+                            _safe_alpha_composite(canvas, r_cap, rx, cap_y)
             else:
-                th = max(4, min(1720, int(round(tw * (cropped.height / max(1.0, float(cropped.width)))))))
-                if th < 1450 and cropped.height >= cropped.width * 0.85:
-                    th = max(th, int(round(1660 * scale)))
-            base_res = cropped.resize((tw, th), Image.Resampling.LANCZOS)
-            _safe_alpha_composite(canvas, base_res, (COVER_PENDANT_SIZE[0] - tw) // 2 + dx, dy)
+                max_w = COVER_PENDANT_SIZE[0] - 2 * mx
+                max_h = COVER_PENDANT_SIZE[1] - mt - mb
+                tw = min(max_w, max(4, int(round(max_w * scale))))
+                th = max(4, int(round(tw * (cropped.height / max(1.0, float(cropped.width))))))
+                if th > max_h:
+                    sc_fit = min(max_w / max(1.0, float(cropped.width)), max_h / max(1.0, float(cropped.height))) * scale
+                    tw = min(max_w, max(4, int(round(cropped.width * sc_fit))))
+                    th = min(max_h, max(4, int(round(cropped.height * sc_fit))))
+                base_res = cropped.resize((tw, th), Image.Resampling.LANCZOS)
+                px = max(mx, min(COVER_PENDANT_SIZE[0] - mx - tw, (COVER_PENDANT_SIZE[0] - tw) // 2 + dx))
+                default_py = max(mt, 150 - th) if th <= 332 else mt
+                py = max(mt, min(COVER_PENDANT_SIZE[1] - mb - th, default_py + dy))
+                _safe_alpha_composite(canvas, base_res, px, py)
 
-            # For wings_wrap: guarantee ZERO bare rectangular top corners at (48,115) & (1005,115)!
-            if eff_layout == "wings_wrap":
-                cw_s, ch_s = cropped.size
-                l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.36), int(ch_s * 0.30)))
-                if l_shoulder.getbbox():
-                    l_cap = l_shoulder.resize((320, 340), Image.Resampling.LANCZOS).rotate(
-                        14, resample=Image.Resampling.BICUBIC, expand=True
-                    )
-                    r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                    _safe_alpha_composite(canvas, l_cap, -32 + dx, 8 + dy)
-                    _safe_alpha_composite(canvas, r_cap, COVER_PENDANT_SIZE[0] - r_cap.width + 32 + dx, 8 + dy)
+                # For wings_wrap: wrap both top card corners (48,115) & (1005,115) WITHOUT overflowing canvas bounds!
+                if eff_layout == "wings_wrap":
+                    cw_s, ch_s = cropped.size
+                    l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.36), int(ch_s * 0.30)))
+                    if l_shoulder.getbbox():
+                        sh_arr = np.array(l_shoulder.convert("RGBA"), dtype=np.float32)
+                        sh_h, sh_w = sh_arr.shape[:2]
+                        fw_cap = max(4, int(round(sh_w * 0.24)))
+                        fh_cap = max(4, int(round(sh_h * 0.24)))
+                        sh_arr[:, -fw_cap:, 3] *= np.linspace(1.0, 0.0, fw_cap, dtype=np.float32)[None, :]
+                        sh_arr[-fh_cap:, :, 3] *= np.linspace(1.0, 0.0, fh_cap, dtype=np.float32)[:, None]
+                        l_shoulder_soft = Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8), mode="RGBA")
+                        l_cap = l_shoulder_soft.resize((260, 280), Image.Resampling.LANCZOS).rotate(
+                            12, resample=Image.Resampling.BICUBIC, expand=True
+                        )
+                        r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                        lx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - l_cap.width, mx + 4 + dx))
+                        rx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - r_cap.width, COVER_PENDANT_SIZE[0] - mx - 4 - r_cap.width + dx))
+                        cap_y = max(mt, min(COVER_PENDANT_SIZE[1] - mb - l_cap.height, mt + 6 + dy))
+                        _safe_alpha_composite(canvas, l_cap, lx, cap_y)
+                        _safe_alpha_composite(canvas, r_cap, rx, cap_y)
 
-    # Smooth directional vertical feather right above y=342 so 3-sided/wing pendants blend without a harsh cut line
-    eff_feather_top = (44 if eff_layout in ("three_sided", "wings_wrap") else 0) if feather_top < 0 else feather_top
-    if pendant_type == "cover" and eff_feather_top > 0:
+    # Smooth directional vertical & side feather only when the frame wasn't already non-destructively fitted
+    auto_f_top = 0 if hollow_frame_fitted else (44 if eff_layout in ("three_sided", "wings_wrap") else 0)
+    auto_f_side = 0 if hollow_frame_fitted else (18 if eff_layout in ("three_sided", "wings_wrap") else 0)
+    eff_feather_top = auto_f_top if feather_top < 0 else feather_top
+    eff_feather_side = auto_f_side if feather_side < 0 else feather_side
+    if pendant_type == "cover" and (eff_feather_top > 0 or eff_feather_side > 0):
         arr_c = np.array(canvas, dtype=np.float32)
-        fh = min(eff_feather_top, COVER_PENDANT_FORBIDDEN_RECT.y)
-        y0 = COVER_PENDANT_FORBIDDEN_RECT.y - fh
-        y1 = COVER_PENDANT_FORBIDDEN_RECT.y
-        ramp = (np.linspace(1.0, 0.0, fh, dtype=np.float32)[:, None]) ** 1.4
-        arr_c[y0:y1, COVER_PENDANT_FORBIDDEN_RECT.x : COVER_PENDANT_FORBIDDEN_RECT.right, 3] *= ramp
+        fx0, fy0, fx1, fy1 = (
+            COVER_PENDANT_FORBIDDEN_RECT.x,
+            COVER_PENDANT_FORBIDDEN_RECT.y,
+            COVER_PENDANT_FORBIDDEN_RECT.right,
+            COVER_PENDANT_FORBIDDEN_RECT.bottom,
+        )
+        if eff_feather_top > 0:
+            fh = min(eff_feather_top, fy0)
+            if fh > 1:
+                ramp_t = (np.linspace(1.0, 0.0, fh, dtype=np.float32)[:, None]) ** 1.4
+                arr_c[fy0 - fh : fy0, fx0:fx1, 3] *= ramp_t
+        if eff_feather_side > 0:
+            fs_l = min(eff_feather_side, fx0)
+            fs_r = min(eff_feather_side, COVER_PENDANT_SIZE[0] - fx1)
+            fs_b = min(eff_feather_side, COVER_PENDANT_SIZE[1] - fy1)
+            if fs_l > 1:
+                ramp_l = (np.linspace(1.0, 0.0, fs_l, dtype=np.float32)[None, :]) ** 1.3
+                arr_c[fy0:fy1, fx0 - fs_l : fx0, 3] *= ramp_l
+            if fs_r > 1:
+                ramp_r = (np.linspace(0.0, 1.0, fs_r, dtype=np.float32)[None, :]) ** 1.3
+                arr_c[fy0:fy1, fx1 : fx1 + fs_r, 3] *= ramp_r
+            if fs_b > 1:
+                ramp_b = (np.linspace(0.0, 1.0, fs_b, dtype=np.float32)[:, None]) ** 1.3
+                arr_c[fy1 : fy1 + fs_b, fx0:fx1, 3] *= ramp_b
         canvas = Image.fromarray(np.clip(arr_c, 0, 255).astype(np.uint8), mode="RGBA")
 
     canvas, cleared = clear_forbidden_rect(canvas, forbidden, feather_px=0)
+    vis_px = int(np.count_nonzero(np.asarray(canvas, dtype=np.uint8)[:, :, 3] > 20))
+    cleared_ratio_pct = round(cleared / max(1, vis_px + cleared) * 100.0, 1)
     info = save_png_under_limit(canvas, Path(out_path), max_bytes=max_bytes, preserve_alpha=True)
     info["cutout_mode"] = cutout_mode
     info["layout"] = eff_layout
+    info["hollow_frame_fitted"] = hollow_frame_fitted
+    info["outer_margin_px"] = {"x": mx, "top": mt, "bottom": mb}
     info["feather_top_px"] = eff_feather_top
+    info["feather_side_px"] = eff_feather_side
     info["cleared_forbidden_pixels"] = cleared
+    info["cleared_forbidden_ratio_pct"] = cleared_ratio_pct
+    if cleared_ratio_pct > 12.0:
+        info["inner_clipping_warning"] = (
+            f"检测到挂件有 {cleared_ratio_pct}% 像素落入中央禁区而被强制裁剪，"
+            "建议使用细边镂空比例原图（两侧边宽 ≤8.5%、顶部 ≤19%、中央净空 ≥82%）以保留 100% 完整描边。"
+        )
+    if raw_clip_warning:
+        info["raw_input_clipped_warning"] = raw_clip_warning
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type=pendant_type)
     if pendant_type == "cover":
         info["corner_check"] = check_pendant_corner_coverage(canvas)
+        info["top_seating_check"] = check_pendant_top_seating(canvas)
+    info["passed"] = (
+        info["clipping_check"]["passed"]
+        and not (pendant_type == "cover" and info["top_seating_check"].get("error"))
+    )
+    return info
+
+
+def _load_clean_component(
+    src_path: Path | str,
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+) -> tuple[Image.Image, str, Optional[str]]:
+    """Load an independent ornament component, remove its backdrop, and trim strictly to alpha > 15."""
+    raw = load_rgba(src_path)
+    cut, cutout_mode = cutout_solid_background(raw, bg_mode=bg_mode)
+    clip_warn = _detect_raw_input_edge_clipping(cut)
+    alpha = np.asarray(cut, dtype=np.uint8)[:, :, 3]
+    ys, xs = np.where(alpha > 15)
+    if len(xs) > 0:
+        cropped = cut.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+    else:
+        cropped = cut
+    return cropped, cutout_mode, clip_warn
+
+
+def _resize_uniform(img: Image.Image, max_w: int, max_h: int) -> Image.Image:
+    """Strictly uniform 1:1 aspect-preserving Lanczos resize fitting inside (max_w, max_h)."""
+    sc = min(max_w / max(1.0, float(img.width)), max_h / max(1.0, float(img.height)))
+    nw = max(2, int(round(img.width * sc)))
+    nh = max(2, int(round(img.height * sc)))
+    return img.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def assemble_modular_pendant(
+    out_path: Path | str,
+    top_path: Optional[Path | str] = None,
+    corner_path: Optional[Path | str] = None,
+    corner_right_path: Optional[Path | str] = None,
+    side_paths: Optional[list[Path | str]] = None,
+    side_strip_path: Optional[Path | str] = None,
+    bottom_path: Optional[Path | str] = None,
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+    top_width: int = 860,
+    top_seat_y: int = 160,
+    corner_size: int = 260,
+    side_width: int = 84,
+    side_start_y: int = 318,
+    side_end_y: int = 1646,
+    side_overlap_ratio: float = 0.14,
+    side_taper_bottom: bool = True,
+    outer_margin: int = 8,
+    bubble_out: Optional[Path | str] = None,
+    bubble_src: Optional[Path | str] = None,
+) -> dict:
+    """
+    Assemble a 1053x1746 WeChat cover pendant (and optional 480x384 bubble pendant) from
+    modular, intact independent components using STRICT 1:1 uniform scaling:
+    - Zero aspect-ratio distortion (1.000x)
+    - Zero clipping along outer canvas edges (x=outer_margin..1053-outer_margin)
+    - Zero clipping along inner forbidden edges (x=96..957, y=342..1650)
+    - Top crown seated firmly across y=114 with lush corners blanketing (48,114) and (1005,114).
+    """
+    if not any([top_path, corner_path, corner_right_path, side_paths, side_strip_path, bottom_path]):
+        raise ValueError("assemble_modular_pendant 至少需要提供 top/corner/side/bottom 之一。")
+
+    W, H = COVER_PENDANT_SIZE
+    mx = max(4, min(32, int(outer_margin)))
+    mt = max(4, min(32, int(outer_margin)))
+    mb = max(4, min(32, int(outer_margin)))
+
+    canvas = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    component_warnings: list[str] = []
+    cutout_modes: dict[str, str] = {}
+    placed_summary: dict = {"side_count_per_edge": 0}
+
+    # 1. Side Columns (placed first so corner clusters overlap naturally over the top-side junction)
+    legal_side_max_w = max(16, (COVER_PENDANT_FORBIDDEN_RECT.x - 2) - mx)  # 86px when mx=8
+    eff_side_w = max(16, min(int(side_width), legal_side_max_w))
+    eff_side_start_y = max(mt, min(COVER_PENDANT_FORBIDDEN_RECT.y - 4, int(side_start_y)))
+    eff_side_end_y = max(eff_side_start_y + 40, min(COVER_PENDANT_FORBIDDEN_RECT.bottom - 2, int(side_end_y)))
+    side_cx_left = (mx + (COVER_PENDANT_FORBIDDEN_RECT.x - 2)) // 2  # ~51px, straddling card edge x=48
+
+    loaded_sides: list[Image.Image] = []
+    if side_paths:
+        for idx, sp in enumerate(side_paths):
+            comp, cm, cw = _load_clean_component(sp, bg_mode=bg_mode)
+            cutout_modes[f"side_{idx}"] = cm
+            if cw:
+                component_warnings.append(f"side_{idx}: {cw}")
+            loaded_sides.append(comp)
+
+        max_unit_h = min(220, int(round(eff_side_w * 2.4)))
+        base_units = [_resize_uniform(c, eff_side_w, max_unit_h) for c in loaded_sides]
+        avg_h = float(np.mean([u.height for u in base_units]))
+        overlap_r = max(0.0, min(0.45, float(side_overlap_ratio)))
+        avail_h = eff_side_end_y - eff_side_start_y
+        if avail_h >= avg_h:
+            nom_step = max(12.0, avg_h * (1.0 - overlap_r))
+            n_units = max(1, int(round((avail_h - avg_h) / nom_step)) + 1)
+            # Ensure last unit bottom never overshoots eff_side_end_y
+            while n_units > 1:
+                step_test = (avail_h - avg_h) / (n_units - 1)
+                if step_test >= avg_h * 0.45:
+                    break
+                n_units -= 1
+
+            # Choose exact uniform scale rhythm + optional bottom taper
+            placements: list[tuple[Image.Image, int]] = []
+            unit_list: list[Image.Image] = []
+            single_rhythm = (1.00, 0.94, 0.98, 0.92)
+            for k in range(n_units):
+                src_comp = loaded_sides[k % len(loaded_sides)]
+                r_fac = single_rhythm[k % len(single_rhythm)] if len(loaded_sides) == 1 else 1.0
+                if side_taper_bottom and n_units >= 4:
+                    if k == n_units - 2:
+                        r_fac *= 0.90
+                    elif k == n_units - 1:
+                        r_fac *= 0.78
+                uw_cap = max(14, int(round(eff_side_w * r_fac)))
+                uh_cap = max(14, int(round(max_unit_h * r_fac)))
+                unit_list.append(_resize_uniform(src_comp, uw_cap, uh_cap))
+
+            if n_units == 1:
+                placements.append((unit_list[0], eff_side_start_y))
+            else:
+                last_h = unit_list[-1].height
+                step_y = (eff_side_end_y - last_h - eff_side_start_y) / float(n_units - 1)
+                for k, u_img in enumerate(unit_list):
+                    uy = int(round(eff_side_start_y + k * step_y))
+                    uy = max(mt, min(eff_side_end_y - u_img.height, uy))
+                    placements.append((u_img, uy))
+
+            for u_img, uy in placements:
+                lx = max(mx, min(COVER_PENDANT_FORBIDDEN_RECT.x - 2 - u_img.width, side_cx_left - u_img.width // 2))
+                _safe_alpha_composite(canvas, u_img, lx, uy)
+                r_img = u_img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                rx = W - (lx + u_img.width)
+                _safe_alpha_composite(canvas, r_img, rx, uy)
+            placed_summary["side_count_per_edge"] = len(placements)
+            placed_summary["side_width_px"] = eff_side_w
+
+    elif side_strip_path:
+        strip_comp, cm, cw = _load_clean_component(side_strip_path, bg_mode=bg_mode)
+        cutout_modes["side_strip"] = cm
+        if cw:
+            component_warnings.append(f"side_strip: {cw}")
+        avail_h = eff_side_end_y - eff_side_start_y
+        strip_u = _resize_uniform(strip_comp, eff_side_w, avail_h)
+        n_tiles = max(1, int(round(avail_h / max(1.0, float(strip_u.height)))))
+        while n_tiles > 1 and n_tiles * strip_u.height > avail_h * 1.18:
+            n_tiles -= 1
+        tile_max_h = max(16, int(avail_h // n_tiles))
+        if strip_u.height > tile_max_h:
+            strip_u = _resize_uniform(strip_comp, eff_side_w, tile_max_h)
+        step_y = (avail_h - strip_u.height) / float(max(1, n_tiles - 1)) if n_tiles > 1 else 0.0
+        for k in range(n_tiles):
+            uy = int(round(eff_side_start_y + k * step_y))
+            lx = max(mx, min(COVER_PENDANT_FORBIDDEN_RECT.x - 2 - strip_u.width, side_cx_left - strip_u.width // 2))
+            _safe_alpha_composite(canvas, strip_u, lx, uy)
+            r_img = strip_u.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            rx = W - (lx + strip_u.width)
+            _safe_alpha_composite(canvas, r_img, rx, uy)
+        placed_summary["side_count_per_edge"] = n_tiles
+        placed_summary["side_width_px"] = strip_u.width
+
+    # 2. Top Crown (1:1 uniform scaling, seated cleanly across y=114)
+    top_y_anchor: Optional[int] = None
+    top_comp_for_bubble: Optional[Image.Image] = None
+    if top_path:
+        top_comp, cm, cw = _load_clean_component(top_path, bg_mode=bg_mode)
+        cutout_modes["top"] = cm
+        if cw:
+            component_warnings.append(f"top: {cw}")
+        top_comp_for_bubble = top_comp
+        eff_top_max_w = W - 2 * mx if (corner_path is None and top_width == 860) else min(W - 2 * mx, int(top_width))
+        eff_top_max_h = max(40, COVER_PENDANT_FORBIDDEN_RECT.y - 6 - mt)  # <= 336 - mt
+        top_res = _resize_uniform(top_comp, eff_top_max_w, eff_top_max_h)
+
+        # Measure visual bottom edge of middle 50% of top crown to seat firmly on y=114
+        ta = np.asarray(top_res, dtype=np.uint8)[:, :, 3]
+        mx0, mx1 = int(top_res.width * 0.25), int(top_res.width * 0.75)
+        mid_ta = ta[:, mx0:mx1] > 45
+        mid_cols = np.where(mid_ta.any(axis=0))[0]
+        if len(mid_cols) > 0:
+            col_bots = np.array([int(np.where(mid_ta[:, c])[0].max()) + 1 for c in mid_cols], dtype=np.float32)
+            mid_bot = float(np.median(col_bots))
+        else:
+            mid_bot = float(top_res.height)
+
+        max_py = max(mt, (COVER_PENDANT_FORBIDDEN_RECT.y - 6) - top_res.height)
+        py = int(round(float(top_seat_y) - mid_bot))
+        if py + mid_bot < 134.0 and max_py > py:
+            py = min(max_py, int(round(136.0 - mid_bot)))
+        py = max(mt, min(max_py, py))
+        px = (W - top_res.width) // 2
+        _safe_alpha_composite(canvas, top_res, px, py)
+        top_y_anchor = py
+        placed_summary["top_bbox"] = [px, py, px + top_res.width, py + top_res.height]
+        placed_summary["top_mid_bottom_y"] = round(py + mid_bot, 1)
+
+    # 3. Corner Ornaments (1:1 uniform, strictly above y=338, covering (48,114) and (1005,114))
+    corner_comp_for_bubble: Optional[Image.Image] = None
+    if corner_path:
+        c_left_raw, cm, cw = _load_clean_component(corner_path, bg_mode=bg_mode)
+        cutout_modes["corner_left"] = cm
+        if cw:
+            component_warnings.append(f"corner_left: {cw}")
+        corner_comp_for_bubble = c_left_raw
+        eff_c_max_h = min(int(corner_size), COVER_PENDANT_FORBIDDEN_RECT.y - 4 - mt)
+        c_left = _resize_uniform(c_left_raw, int(corner_size), eff_c_max_h)
+        if corner_right_path:
+            c_right_raw, cm_r, cw_r = _load_clean_component(corner_right_path, bg_mode=bg_mode)
+            cutout_modes["corner_right"] = cm_r
+            if cw_r:
+                component_warnings.append(f"corner_right: {cw_r}")
+            c_right = _resize_uniform(c_right_raw, int(corner_size), eff_c_max_h)
+        else:
+            c_right = c_left.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+        ideal_ly = (top_y_anchor - 4) if top_y_anchor is not None else (114 - int(round(c_left.height * 0.36)))
+        ly = max(mt, min(COVER_PENDANT_FORBIDDEN_RECT.y - 4 - c_left.height, ideal_ly))
+        lx = mx
+        rx = W - mx - c_right.width
+        _safe_alpha_composite(canvas, c_left, lx, ly)
+        _safe_alpha_composite(canvas, c_right, rx, ly)
+        placed_summary["corner_left_bbox"] = [lx, ly, lx + c_left.width, ly + c_left.height]
+        placed_summary["corner_right_bbox"] = [rx, ly, rx + c_right.width, ly + c_right.height]
+
+    # 4. Optional Bottom Ornament (y=1654..1746-mb)
+    if bottom_path:
+        bot_comp, cm, cw = _load_clean_component(bottom_path, bg_mode=bg_mode)
+        cutout_modes["bottom"] = cm
+        if cw:
+            component_warnings.append(f"bottom: {cw}")
+        avail_bh = max(16, H - mb - (COVER_PENDANT_FORBIDDEN_RECT.bottom + 4))
+        bot_res = _resize_uniform(bot_comp, W - 2 * mx, avail_bh)
+        bx = (W - bot_res.width) // 2
+        by = (COVER_PENDANT_FORBIDDEN_RECT.bottom + 4) + (avail_bh - bot_res.height) // 2
+        _safe_alpha_composite(canvas, bot_res, bx, by)
+        placed_summary["bottom_bbox"] = [bx, by, bx + bot_res.width, by + bot_res.height]
+
+    canvas, cleared = clear_forbidden_rect(canvas, COVER_PENDANT_FORBIDDEN_RECT, feather_px=0)
+    info = save_png_under_limit(canvas, Path(out_path), max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True)
+    info["assembly_mode"] = "modular_1to1"
+    info["aspect_distortion_max"] = 1.0
+    info["cutout_modes"] = cutout_modes
+    info["outer_margin_px"] = {"x": mx, "top": mt, "bottom": mb}
+    info["placed"] = placed_summary
+    info["cleared_forbidden_pixels"] = cleared
+    if component_warnings:
+        info["component_warnings"] = component_warnings
+    info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type="cover")
+    info["corner_check"] = check_pendant_corner_coverage(canvas)
+    info["top_seating_check"] = check_pendant_top_seating(canvas)
+    info["passed"] = (
+        info["clipping_check"]["passed"]
+        and not info["top_seating_check"].get("error")
+        and cleared == 0
+    )
+
+    if bubble_out is not None:
+        chosen_bubble_src: Optional[Path | str] = bubble_src
+        if chosen_bubble_src is None:
+            candidates = [p for p in [corner_path, *(side_paths or []), top_path] if p is not None]
+            for cand_p in candidates:
+                c_img, _, _ = _load_clean_component(cand_p, bg_mode=bg_mode)
+                if c_img.width / max(1.0, float(c_img.height)) <= 3.5:
+                    chosen_bubble_src = cand_p
+                    break
+            if chosen_bubble_src is None and candidates:
+                chosen_bubble_src = candidates[0]
+        if chosen_bubble_src is not None:
+            b_res = prepare_pendant_from_raw(
+                chosen_bubble_src,
+                bubble_out,
+                pendant_type="bubble",
+                bg_mode=bg_mode,
+                layout="bubble_top",
+            )
+            info["bubble_pendant"] = b_res
+            if b_res.get("passed") is False:
+                info["passed"] = False
+
     return info
 
 
@@ -832,15 +2135,22 @@ def export_cover_pendant(
     auto_clean_forbidden: bool = True,
     feather_px: int = 0,
 ) -> dict:
-    """Fit/validate 1053x1746 transparent cover pendant and compress <=300KB."""
+    """Fit/validate 1053x1746 transparent cover pendant (never cropping outer art) and compress <=300KB."""
     src = load_rgba(src_path)
     if src.size != COVER_PENDANT_SIZE:
-        src = ImageOps.fit(src, COVER_PENDANT_SIZE, method=Image.Resampling.LANCZOS)
+        src = _contain_on_transparent_canvas(
+            src,
+            COVER_PENDANT_SIZE,
+            margin_x=COVER_PENDANT_OUTER_MARGIN_X,
+            margin_top=COVER_PENDANT_OUTER_MARGIN_TOP,
+            margin_bottom=COVER_PENDANT_OUTER_MARGIN_BOTTOM,
+        )
     cleared = 0
     if auto_clean_forbidden:
         src, cleared = clear_forbidden_rect(src, COVER_PENDANT_FORBIDDEN_RECT, feather_px=feather_px)
     info = save_png_under_limit(src, Path(out_path), max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True)
     info["cleared_forbidden_pixels"] = cleared
+    info["clipping_check"] = check_pendant_clipping_defect(src, pendant_type="cover")
     return info
 
 
@@ -850,15 +2160,22 @@ def export_bubble_pendant(
     auto_clean_forbidden: bool = True,
     feather_px: int = 0,
 ) -> dict:
-    """Fit/validate 480x384 transparent bubble pendant and compress <=300KB."""
+    """Fit/validate 480x384 transparent bubble pendant (never cropping outer art) and compress <=300KB."""
     src = load_rgba(src_path)
     if src.size != BUBBLE_PENDANT_SIZE:
-        src = ImageOps.fit(src, BUBBLE_PENDANT_SIZE, method=Image.Resampling.LANCZOS)
+        src = _contain_on_transparent_canvas(
+            src,
+            BUBBLE_PENDANT_SIZE,
+            margin_x=BUBBLE_PENDANT_OUTER_MARGIN_X,
+            margin_top=BUBBLE_PENDANT_OUTER_MARGIN_TOP,
+            margin_bottom=0,
+        )
     cleared = 0
     if auto_clean_forbidden:
         src, cleared = clear_forbidden_rect(src, BUBBLE_PENDANT_FORBIDDEN_RECT, feather_px=feather_px)
     info = save_png_under_limit(src, Path(out_path), max_bytes=BUBBLE_PENDANT_SAFE_BYTES, preserve_alpha=True)
     info["cleared_forbidden_pixels"] = cleared
+    info["clipping_check"] = check_pendant_clipping_defect(src, pendant_type="bubble")
     return info
 
 
@@ -869,6 +2186,7 @@ def split_layered_shaped_master(
     prefix: str = "shaped",
     fg_scale: float = 1.0,
     fg_offset: tuple[int, int] = (0, 0),
+    fit_mode: Literal["auto", "crop", "extend"] = "auto",
 ) -> dict:
     """
     Core "Layered Master -> Seamless Shaped Cover" Auto-Splitter!
@@ -880,7 +2198,8 @@ def split_layered_shaped_master(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     bg_raw = load_rgba(bg_path)
-    bg_cover = ImageOps.fit(bg_raw, COVER_SIZE, method=Image.Resampling.LANCZOS)
+    bg_fitted, bg_fit_meta = _fit_fullbleed_with_guard(bg_raw, COVER_SIZE, fit_mode=fit_mode)
+    bg_cover = bg_fitted.convert("RGBA")
 
     fg_raw = load_rgba(fg_pendant_path)
     master_fg = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
@@ -888,21 +2207,29 @@ def split_layered_shaped_master(
     if fg_raw.size == COVER_PENDANT_SIZE and fg_scale == 1.0 and fg_offset == (0, 0):
         master_fg = fg_raw
     else:
-        target_w = max(1, int(fg_raw.width * fg_scale))
-        target_h = max(1, int(fg_raw.height * fg_scale))
+        max_w = COVER_PENDANT_SIZE[0] - 2 * COVER_PENDANT_OUTER_MARGIN_X
+        max_h = COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_TOP - COVER_PENDANT_OUTER_MARGIN_BOTTOM
+        target_w = max(1, int(round(fg_raw.width * fg_scale)))
+        target_h = max(1, int(round(fg_raw.height * fg_scale)))
+        if target_w > max_w or target_h > max_h:
+            fit_sc = min(max_w / float(target_w), max_h / float(target_h))
+            target_w = max(2, int(round(target_w * fit_sc)))
+            target_h = max(2, int(round(target_h * fit_sc)))
         fg_resized = (
             fg_raw.resize((target_w, target_h), Image.Resampling.LANCZOS)
             if (target_w, target_h) != fg_raw.size
             else fg_raw
         )
-        px = (COVER_PENDANT_SIZE[0] - target_w) // 2 + fg_offset[0]
-        py = 24 + fg_offset[1]
-        master_fg.alpha_composite(fg_resized, dest=(px, py))
+        px = max(COVER_PENDANT_OUTER_MARGIN_X, min(COVER_PENDANT_SIZE[0] - COVER_PENDANT_OUTER_MARGIN_X - target_w, (COVER_PENDANT_SIZE[0] - target_w) // 2 + fg_offset[0]))
+        py = max(COVER_PENDANT_OUTER_MARGIN_TOP, min(COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_BOTTOM - target_h, 24 + fg_offset[1]))
+        _safe_alpha_composite(master_fg, fg_resized, px, py)
 
     fg_in_cover = master_fg.crop(COVER_IN_PENDANT_RECT.box)
     merged_cover = Image.alpha_composite(bg_cover, fg_in_cover)
     cover_out = out_dir / f"{prefix}_cover.jpg"
     cover_info = save_jpeg_under_limit(merged_cover, cover_out, max_bytes=COVER_SAFE_BYTES)
+    cover_info.update(bg_fit_meta)
+    cover_info["edge_clipping_check"] = check_fullbleed_edge_clipping(merged_cover, asset_type="cover")
 
     pendant_clean, cleared_px = clear_forbidden_rect(
         master_fg, COVER_PENDANT_FORBIDDEN_RECT, feather_px=0
@@ -912,6 +2239,7 @@ def split_layered_shaped_master(
         pendant_clean, pendant_out, max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True
     )
     pendant_info["cleared_forbidden_pixels"] = cleared_px
+    pendant_info["clipping_check"] = check_pendant_clipping_defect(pendant_clean, pendant_type="cover")
 
     return {
         "cover": cover_info,
@@ -933,32 +2261,46 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     d1.rectangle(COVER_SAFE_SUBJECT.box, fill=(60, 185, 110, 65), outline=(30, 150, 80, 255), width=4)
     d1.rectangle(COVER_SAFE_TEXT_BAND.box, outline=(40, 110, 220, 220), width=2)
     d1.rectangle(COVER_BOTTOM_FLAP_ZONE.box, fill=(220, 60, 60, 75), outline=(190, 40, 40, 220), width=3)
+    # Horizontal safe inset lines (x=76..881) keeping discrete decorative motifs away from left/right edges
+    d1.line([(COVER_HORIZONTAL_SAFE_INSET, 0), (COVER_HORIZONTAL_SAFE_INSET, COVER_SIZE[1])], fill=(24, 140, 190, 200), width=2)
+    d1.line([(COVER_SIZE[0] - COVER_HORIZONTAL_SAFE_INSET, 0), (COVER_SIZE[0] - COVER_HORIZONTAL_SAFE_INSET, COVER_SIZE[1])], fill=(24, 140, 190, 200), width=2)
     ocx, ocy = COVER_OPEN_BUTTON_CENTER
     orad = COVER_OPEN_BUTTON_RADIUS
     d1.ellipse((ocx - orad, ocy - orad, ocx + orad, ocy + orad), fill=(235, 185, 95, 175), outline=(160, 100, 30, 255), width=4)
 
     d1.text((478, 130), "顶部安全留白区 (y=0~468, 占 36.6%)\n实机头像/昵称/祝福语位于 y=250~465\n【禁放人脸与花哨高光，保持净面衬白字】", font=f_title, fill=(140, 70, 0, 255), anchor="mm", align="center")
-    d1.text((478, 760), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n角色主体 / 扭蛋仓 / 雕塑核心放这里", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
+    d1.text((478, 760), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n独立装饰图案收进 x=76~881，底纹铺满四边", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
     d1.text((478, 1190), "2026实机“開”按钮圆心\n(y=1258 / 98.4%, r=149px)\n借位圆环/旋钮严格对齐此处", font=f_small, fill=(100, 45, 5, 255), anchor="mm", align="center")
 
     p1 = out_dir / "guide_cover_957x1278.png"
     g1.save(p1)
     generated.append(str(p1))
 
-    # 2. Cover Pendant Guide (1053 x 1746) — includes top-corner anti-gap warning zones!
+    # 2. Cover Pendant Guide (1053 x 1746) — includes top-corner anti-gap & outer non-clipping boundary!
     g2 = Image.new("RGBA", COVER_PENDANT_SIZE, (210, 236, 255, 160))
     d2 = ImageDraw.Draw(g2)
     d2.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.box, radius=32, outline=(210, 60, 60, 230), width=4)
     d2.rectangle(COVER_IN_PENDANT_RECT.box, outline=(60, 120, 200, 180), width=2)
     d2.rectangle(COVER_PENDANT_FORBIDDEN_RECT.box, fill=(255, 150, 90, 210), outline=(200, 60, 10, 255), width=4)
+    # Outer non-clipping safe boundary (x=12..1041, y=10..1734)
+    d2.rectangle(
+        (
+            COVER_PENDANT_OUTER_MARGIN_X,
+            COVER_PENDANT_OUTER_MARGIN_TOP,
+            COVER_PENDANT_SIZE[0] - 1 - COVER_PENDANT_OUTER_MARGIN_X,
+            COVER_PENDANT_SIZE[1] - 1 - COVER_PENDANT_OUTER_MARGIN_BOTTOM,
+        ),
+        outline=(20, 155, 95, 235),
+        width=3,
+    )
     # Mark the two card top corners (48,114) and (1005,114) to prevent bare-corner arch artifacts
     d2.rectangle((28, 94, 148, 214), fill=(255, 60, 140, 80), outline=(220, 20, 100, 240), width=3)
     d2.rectangle((905, 94, 1025, 214), fill=(255, 60, 140, 80), outline=(220, 20, 100, 240), width=3)
 
-    d2.text((526, 56), "顶部破框出界区 (y=0~114, 超出红包顶边 114px，主体跨坐顶边或双翼全包两角)", font=f_small, fill=(10, 75, 150, 255), anchor="mm")
+    d2.text((526, 56), "顶部破框出界区 (y=0~114) | 绿框内(x=12..1041, y=10..1734)绘制完整闭环，严禁外边被裁切！", font=f_small, fill=(10, 75, 150, 255), anchor="mm")
     d2.text((526, 235), "挂件顶部衔接编辑区 (y=114~342)\n【防露角铁律】若做拱形/三面框，必须用实体角饰/羽翼完全包住左右品红方角！", font=f_small, fill=(150, 15, 70, 255), anchor="mm", align="center")
-    d2.text((526, 980), "【官方挂件不可编辑禁区】\nx=96~957, y=342~1650 (861×1308 px)\n\n导出挂件时此区域必须 100% 纯透明 (Alpha=0)\n否则上传后台直接报错拦截！\n(左右各留 96px 可编辑边，适合大天使翅膀/流光翼三面破框)", font=f_title, fill=(130, 35, 0, 255), anchor="mm", align="center")
-    d2.text((526, 1700), "底部挂件可编辑区 (y=1650~1746, 含框外 48px)", font=f_small, fill=(10, 75, 150, 255), anchor="mm")
+    d2.text((526, 980), "【官方挂件不可编辑禁区】\nx=96~957, y=342~1650 (861×1308 px)\n\n导出挂件时此区域必须 100% 纯透明 (Alpha=0)\n否则上传后台直接报错拦截！\n(左右各留 96px 可编辑边\n侧饰须收在绿框 x=12..1041 内完整收口)", font=f_title, fill=(130, 35, 0, 255), anchor="mm", align="center")
+    d2.text((526, 1674), "底部挂件可编辑区 (y=1650~1734，外留 12px 防底边切平)", font=f_small, fill=(10, 75, 150, 255), anchor="mm")
 
     p2 = out_dir / "guide_cover_pendant_1053x1746.png"
     g2.save(p2)
@@ -970,10 +2312,20 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     d3 = ImageDraw.Draw(g3)
     d3.line([(0, 60), (480, 60)], fill=(230, 130, 30, 220), width=2)
     d3.line([(0, 324), (480, 324)], fill=(230, 130, 30, 220), width=2)
+    d3.rectangle(
+        (
+            BUBBLE_PENDANT_OUTER_MARGIN_X,
+            BUBBLE_PENDANT_OUTER_MARGIN_TOP,
+            BUBBLE_PENDANT_SIZE[0] - 1 - BUBBLE_PENDANT_OUTER_MARGIN_X,
+            BUBBLE_PENDANT_SIZE[1] - 1 - BUBBLE_PENDANT_OUTER_MARGIN_TOP,
+        ),
+        outline=(20, 155, 95, 230),
+        width=2,
+    )
     d3.rectangle(BUBBLE_PENDANT_FORBIDDEN_RECT.box, fill=(255, 165, 95, 225), outline=(200, 70, 10, 255), width=3)
-    d3.text((240, 48), "气泡顶部挂件编辑区 (y=0~96, 探出气泡顶边 60px)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
+    d3.text((240, 48), "气泡顶部挂件编辑区 (y=4~96, 左右收在绿框 x=14..466 内防切边)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
     d3.text((240, 204), "【不可编辑禁区 y=96~312 (216px)】\n必须 100% 透明 (Alpha=0)", font=f_b, fill=(135, 35, 0, 255), anchor="mm", align="center")
-    d3.text((240, 350), "气泡底部挂件编辑区 (y=312~384)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
+    d3.text((240, 350), "气泡底部挂件编辑区 (y=312~380)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
 
     p3 = out_dir / "guide_bubble_pendant_480x384.png"
     g3.save(p3)
@@ -1162,29 +2514,34 @@ def build_gpt_layered_prompts(
 
     prompts = {
         "1_普通/视频底图_AI提示词 (支持附参考图)": (
-            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张 3:4 竖版全画幅节庆插画原画{style_tag}（非手机界面、非卡片mockup）。\n"
+            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 竖版全画幅节庆插画原画{style_tag}（非手机界面、非卡片mockup）。\n"
             f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。\n"
             f"【严格构图与留白约束（已校准 2026 官方像素坐标）】：\n"
             f"{preset['cover_extra']}\n"
+            f"4. 【左右零裁切完整构图铁律】：底色氛围自然铺满画布四边，但所有独立前景图案（角色肢体/耳朵/祥云/花枝/两侧装饰）必须完整收束在左右 ≥8% 安全留白以内，严禁贴左右边缘画半朵云、半只角或被画布切平的装饰！\n"
             f"【绝对禁止】：禁止出现任何文字、字母、水印、圆角边框、内嵌画框、底部弧线分割、圆形按钮、“开”字、手机界面或二维码，画面必须无边框铺满四边。"
         ),
         "2_异形封面挂件组件_AI提示词 (透明底PNG，用于合成破框效果)": (
-            f"请严格参考主画面风格，生成一张【纯透明/纯黑单色孤立背景】的破框装饰组件{style_tag}。\n"
+            f"请严格参考主画面风格，生成【纯透明/纯黑单色孤立背景】的破框装饰组件{style_tag}。\n"
             f"【画面内容】：{preset['pendant_extra']}（主体设定：{mascot_desc}；风格：{theme_desc}；配色：{palette}）。\n"
-            f"【防穿帮美学铁律】：\n"
-            f"1. 微信红包本体永远是实心矩形！严禁画单薄的圆拱弧线斜切顶角导致露出两个尴尬的空白方角；要么用实体羽翼/云角完全包覆左右顶角，要么让主角紧凑跨坐在顶边中段；\n"
-            f"2. 严禁与主封面重复画两个一模一样的主角大头（遵循“一体破框”或“叙事分工”原则）；\n"
-            f"3. 背景 100% 纯净无脏边，四边留出充足安全边距不裁切光尖/羽尖，禁止包含任何文字、矩形外框或手机按钮。"
+            f"【先定裁切线再生图 · 防穿帮与零畸变铁律】：\n"
+            f"1. 【三面/云纹/花边框首选「模块化 1:1 零畸变元件组」】：微信官方侧边合法通道单侧最大仅 96px（扣除外边距约 86px / 占画宽 8.2%），直接生成整张 2:3 宽边三面框必被压扁或切半！请按裁切线直接独立生成 4 枚正常比例、轮廓 100% 闭合的元件，再用 `hb.py assemble-pendant --top ... --corner ... --side ... --bubble-out ... --bg-mode edge`（实心插画用 edge，发光特效用 black）1:1 等比拼装：\n"
+            f"   - (a) 顶冠横条（16:9 或 3:1 横图，四周留白 ≥15%）：左右对称、沿水平一字或微弧排布（勿画陡峭倒 V 尖拱），厚度均匀且中段下缘稳实无缺口；\n"
+            f"   - (b) 左上包角元件（1:1 正方，四周留白 ≥12%）：呈实心紧密 L 形包住左上角（云叶间严禁夹出封闭黑洞），向右/向下自然收细衔接；\n"
+            f"   - (c) 侧边独立小单元（3:4 竖图 1~2 款，四周留白 ≥18%）：单枚比例自然正常、上下左右轮廓 100% 闭合的小云纹/花纹单元（绝非切平的半朵云或预压瘦长条）。\n"
+            f"2. 若做跨坐顶中主角或整框：微信红包本体永远是实心矩形，顶部下缘须厚实稳固压住卡片顶边（`y=114`）不留黑缝；若做整框须用 9:16 竖图且单侧边宽 ≤8.5%（压缩比 ≤1.15×，超标将被脚本拦截）；\n"
+            f"3. 严禁与主封面重复画两个一模一样的主角大头（遵循“一体破框”或“叙事分工”原则）；\n"
+            f"4. 背景 100% 纯净无脏边，禁止包含任何文字、矩形外框或手机按钮。"
         ),
         "3_异形气泡挂件小图标_AI提示词 (透明底PNG，480x384聊天框小挂饰)": (
-            f"【首选更省事做法】：若已生成完整的封面挂件原图，可直接复用来跑 `hb.py prep-pendant <封面挂件> build/my_bubble_pendant.png --type bubble --layout bubble_top`，100% 画风一致且绝不切残。\n"
+            f"【推荐做法】：使用 `hb.py assemble-pendant ... --bubble-out build/my_bubble_pendant.png --bubble-src <1:1独立气泡徽章>` 或直接用 1:1/4:3 独立角饰/徽章跑 `hb.py prep-pendant ... --type bubble --layout bubble_top`（严禁从宽幅三面封面挂件硬截顶缘，否则会变成极扁残片！）。\n"
             f"如需单独生图，请使用【1:1 正方画幅】（禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成迷你高反差气泡破框小图标{style_tag}：\n"
             f"【画面内容】：{preset['bubble_extra']}（主体设定：{mascot_desc}；{theme_desc}风格；配色：{palette}）。\n"
-            f"【防残缺铁律】：仅画探头半身/头像/顶饰（禁止画落地全身或底座），主体居中且四周留出 ≥20% 纯净空白边距（左/右/顶三边绝不触边被裁），无阴影脏边、无任何文字。"
+            f"【防残缺铁律】：仅画探头半身/头像/顶饰（禁止画落地全身或底座），主体居中且四周留出 ≥20% 纯净空白边距（左/右/顶三边绝不触边被裁），轮廓完整闭合、无阴影脏边、无任何文字。"
         ),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
-            f"请保持参考图中角色形象一致，绘制一张 3:5 竖版全景故事感插画{style_tag}。\n"
-            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富，核心角色与视觉焦点集中在画面中央安全区（上下两端各留 15% 延伸背景以防机型裁切）。\n"
+            f"请保持参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感插画{style_tag}。\n"
+            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富，核心角色与独立装饰图案（祥云、灯笼、花枝等）全部收束在左右 ≥8%–10% 安全留白以内，上下两端各留 15% 延伸背景以防机型裁切，绝不把独立图案切在左右边缘。\n"
             f"【禁止项】：禁止出现任何文字、Logo、边框或 UI 控件。"
         ),
         "5_即梦Seedance_可灵Kling_3秒无缝循环视频提示词 (首帧=尾帧=定稿封面图)": (

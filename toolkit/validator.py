@@ -16,7 +16,12 @@ import zipfile
 import numpy as np
 from PIL import Image, ImageCms
 
-from .image_ops import check_pendant_clipping_defect, check_pendant_corner_coverage
+from .image_ops import (
+    check_fullbleed_edge_clipping,
+    check_pendant_clipping_defect,
+    check_pendant_corner_coverage,
+    check_pendant_top_seating,
+)
 from .zip_safety import validate_zip_archive
 from .specs import (
     BRAND_NAME_MAX_CHARS,
@@ -101,6 +106,13 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                 errors.append(f"色彩空间异常：{srgb_desc}，请重新导出为 sRGB")
             if im.size != COVER_SIZE:
                 errors.append(f"封面图尺寸应为 957x1278，当前: {im.width}x{im.height}")
+            else:
+                edge_chk = check_fullbleed_edge_clipping(im, asset_type="cover")
+                meta["edge_clipping_check"] = edge_chk
+                if edge_chk["error"]:
+                    errors.append(edge_chk["error"])
+                elif edge_chk["warning"]:
+                    warnings.append(edge_chk["warning"])
 
     elif asset_type in ("cover_pendant", "bubble_pendant"):
         expected_size = COVER_PENDANT_SIZE if asset_type == "cover_pendant" else BUBBLE_PENDANT_SIZE
@@ -129,15 +141,24 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
                     clip_chk = check_pendant_clipping_defect(im, pendant_type=ptype_short)
                     meta["edge_cliff_pct"] = clip_chk["edge_cliff_pct"]
+                    meta["canvas_border_hits"] = clip_chk.get("canvas_border_hits")
                     if clip_chk["error"]:
                         errors.append(clip_chk["error"])
                     elif clip_chk["warning"]:
                         warnings.append(clip_chk["warning"])
+                    if clip_chk.get("inner_cliff_warning"):
+                        warnings.append(clip_chk["inner_cliff_warning"])
                     if asset_type == "cover_pendant":
                         cc = check_pendant_corner_coverage(im)
                         meta["corner_coverage_pct"] = [cc["left_corner_pct"], cc["right_corner_pct"]]
                         if cc["bare_corner_warning"]:
                             warnings.append(cc["bare_corner_warning"])
+                        seat_chk = check_pendant_top_seating(im)
+                        meta["top_seating_check"] = seat_chk
+                        if seat_chk.get("error"):
+                            errors.append(seat_chk["error"])
+                        elif seat_chk.get("warning"):
+                            warnings.append(seat_chk["warning"])
 
     elif asset_type in ("cover_seq", "cover_pendant_seq"):
         expected_size = COVER_PENDANT_SIZE if asset_type == "cover_pendant_seq" else COVER_SIZE
@@ -167,7 +188,13 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                 if any("/" in n for n in names):
                     warnings.append("建议将 PNG 直接打包在 ZIP 根目录，避免嵌套子文件夹。")
                 total_bad_frames = 0
-                for n in names:
+                clipped_frames: list[str] = []
+                sample_indices: set[int] = set()
+                if zip_safe and names:
+                    n_cnt = len(names)
+                    sample_count = min(12, n_cnt)
+                    sample_indices = {int(round(k * (n_cnt - 1) / max(1, sample_count - 1))) for k in range(sample_count)}
+                for idx, n in enumerate(names):
                     with zf.open(n) as fp:
                         with Image.open(fp) as fim:
                             if fim.size != expected_size:
@@ -176,8 +203,18 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                             if asset_type == "cover_pendant_seq":
                                 if _count_forbidden_violations(fim, COVER_PENDANT_FORBIDDEN_RECT) > 0:
                                     total_bad_frames += 1
+                                elif idx in sample_indices:
+                                    f_clip = check_pendant_clipping_defect(fim, pendant_type="cover")
+                                    if not f_clip["passed"]:
+                                        clipped_frames.append(Path(n).name)
                 if total_bad_frames > 0:
                     errors.append(f"动态挂件共有 {total_bad_frames} 帧侵入了中央不可编辑禁区！")
+                if clipped_frames:
+                    meta["clipped_frames"] = clipped_frames
+                    errors.append(
+                        f"动态挂件抽检帧 {clipped_frames[:4]} 检测到外框边缘裁切截断（紧贴画布外边），"
+                        "请先修复静帧挂件外边距后重跑 `animate-pendant`！"
+                    )
         else:
             errors.append("无效的 ZIP 压缩文件")
 
@@ -292,6 +329,13 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
             meta["dimensions"] = f"{im.width}x{im.height}"
             if im.size != STORY_IMAGE_SIZE:
                 errors.append(f"封面故事图片尺寸应为 750x1250，当前: {im.width}x{im.height}")
+            else:
+                edge_chk = check_fullbleed_edge_clipping(im, asset_type="story_image")
+                meta["edge_clipping_check"] = edge_chk
+                if edge_chk["error"]:
+                    errors.append(edge_chk["error"])
+                elif edge_chk["warning"]:
+                    warnings.append(edge_chk["warning"])
 
     elif asset_type == "logo":
         if fsize > LOGO_MAX_BYTES:

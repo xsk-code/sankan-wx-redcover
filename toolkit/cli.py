@@ -17,6 +17,7 @@ from .audio_ops import (
 )
 from .image_ops import (
     PROMPT_STYLE_CHOICES,
+    assemble_modular_pendant,
     build_gpt_layered_prompts,
     diagnose_pendant_violations,
     export_bubble_pendant,
@@ -91,6 +92,12 @@ def main(argv: list[str] | None = None) -> int:
     p_cover.add_argument("input", help="输入原图路径")
     p_cover.add_argument("output", help="输出封面路径 (.jpg 或 .png)")
     p_cover.add_argument("--center-y", type=float, default=0.5, help="纵向裁切重心 0.0(顶)~1.0(底)，默认 0.5")
+    p_cover.add_argument(
+        "--fit-mode",
+        choices=["auto", "crop", "extend"],
+        default="auto",
+        help="比例适配模式：auto(默认，检测到边缘含图案被裁切时自动无裁切延展) | crop(中心裁切) | extend(强制无裁切无缝延展)",
+    )
 
     # 4. export-pendant
     p_pend = sub.add_parser("export-pendant", help="导出合规静态异形挂件（自动清空 2026 官方禁区并压至 <=300KB）")
@@ -123,6 +130,38 @@ def main(argv: list[str] | None = None) -> int:
     p_prep.add_argument("--dx", type=int, default=0, help="水平微调像素（默认 0）")
     p_prep.add_argument("--dy", type=int, default=0, help="垂直微调像素（默认 0）")
     p_prep.add_argument("--feather-top", type=int, default=-1, help="禁区顶边 y=342 上方柔和羽化高度（-1=自动，wings_wrap/three_sided默认44px）")
+    p_prep.add_argument("--feather-side", type=int, default=-1, help="禁区左右及底边柔和羽化像素（-1=自动，wings_wrap/three_sided默认18px）")
+    p_prep.add_argument("--outer-margin", type=int, default=-1, help="外围画布安全留白像素（-1=自动，封面挂件默认12px/气泡14px，防画布外边硬裁切）")
+
+    # 4c. assemble-pendant
+    p_asm = sub.add_parser(
+        "assemble-pendant",
+        help="【三面/云纹/花边挂件首选】用独立完整元件（顶冠+转角+侧边单元）严格 1:1 等比拼装 1053x1746 封面挂件（零压扁/零裁切/零悬空缝隙）",
+    )
+    p_asm.add_argument("--top", help="可选：独立顶部冠饰/横幅云纹原图路径")
+    p_asm.add_argument("--corner", help="可选：左上角包角装饰原图路径（自动镜像至右上角）")
+    p_asm.add_argument("--corner-right", help="可选：单独指定右上角装饰（不传则镜像 --corner）")
+    p_asm.add_argument("--side", action="append", help="可选：侧边独立完整小图案单元（可重复传入多次轮换，自动 1:1 排入 96px 侧边带并镜像到右侧）")
+    p_asm.add_argument("--side-strip", help="可选：竖条状侧边完整装饰原图路径（与 --side 二选一）")
+    p_asm.add_argument("--bottom", help="可选：底部装饰原图路径（y=1654..1738）")
+    p_asm.add_argument("--out", required=True, help="输出 1053x1746 透明封面挂件 PNG 路径")
+    p_asm.add_argument("--bubble-out", help="可选：同步导出 480x384 气泡挂件 PNG 路径")
+    p_asm.add_argument("--bubble-src", help="可选：指定独立气泡徽章原图（不传则自动从角饰/侧边独立元件选取）")
+    p_asm.add_argument(
+        "--bg-mode",
+        choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
+        default="auto",
+        help="背景抠除模式（默认 auto）",
+    )
+    p_asm.add_argument("--top-width", type=int, default=860, help="顶冠等比最大宽度（默认 860；无 --corner 时自动放宽至全宽）")
+    p_asm.add_argument("--top-seat-y", type=int, default=160, help="顶冠中段底缘目标压边 y 坐标（主卡顶边在 y=114，默认 160 稳固压边消黑缝）")
+    p_asm.add_argument("--corner-size", type=int, default=260, help="左上/右上包角元件等比最大尺寸（默认 260）")
+    p_asm.add_argument("--side-width", type=int, default=84, help="单侧元件最大宽度（受 96px 禁区约束，自动限幅 <= 94-outer_margin，默认 84）")
+    p_asm.add_argument("--side-start-y", type=int, default=318, help="侧边链起始 y 坐标（默认 318，自然衔接转角后方）")
+    p_asm.add_argument("--side-end-y", type=int, default=1646, help="侧边链结束 y 坐标（默认 1646，刚好收在禁区底缘上方防截断）")
+    p_asm.add_argument("--side-overlap", type=float, default=0.14, help="侧边相邻独立元件纵向搭接比例（0.0~0.45，默认 0.14）")
+    p_asm.add_argument("--no-taper", action="store_true", help="关闭侧边最末 2 枚元件的渐细收尾缩放")
+    p_asm.add_argument("--outer-margin", type=int, default=8, help="外围画布安全留白像素（默认 8，留足 86px 侧边合规通道）")
 
     # 5. diagnose-pendant
     p_diag = sub.add_parser("diagnose-pendant", help="扫描异形挂件官方不可编辑禁区越界像素并输出品红标红诊断图")
@@ -145,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
     p_story = sub.add_parser("export-story", help="导出合规封面故事静态图 (750x1250, <=300KB)")
     p_story.add_argument("input", help="输入原图路径")
     p_story.add_argument("output", help="输出路径 (.jpg 或 .png)")
+    p_story.add_argument(
+        "--fit-mode",
+        choices=["auto", "crop", "extend"],
+        default="auto",
+        help="比例适配模式：auto(默认，检测到边缘含图案被裁切时自动无裁切延展) | crop(中心裁切) | extend(强制无裁切无缝延展)",
+    )
 
     # 8. animate-pendant
     p_anim = sub.add_parser("animate-pendant", help="【零AE门槛】静态透明封面挂件（或 none 纯程序化烟花）一键渲染 24fps 无缝循环动态序列帧 ZIP (<=20MB)")
@@ -176,6 +221,12 @@ def main(argv: list[str] | None = None) -> int:
     p_vid.add_argument("--duration", type=float, help="截取时长秒数")
     p_vid.add_argument("--mute", action="store_true", help="强制导出静音视频（cover 模式默认静音）")
     p_vid.add_argument("--keep-audio", action="store_true", help="强制保留 44.1kHz AAC-LC 音轨（story 模式默认保留）")
+    p_vid.add_argument(
+        "--fit-mode",
+        choices=["auto", "crop", "extend"],
+        default="auto",
+        help="比例适配模式：auto(默认，横向裁切 >6%% 时自动柔焦延展防切边) | crop(中心裁切) | extend(强制无裁切延展)",
+    )
 
     # 11. quick-video
     p_qvid = sub.add_parser("quick-video", help="由静态封面图直出 1~3 秒合规无缝循环动态封面 MP4（含 3D 扑面金箔/物理烟花受光/神圣光翼爆发预设）")
@@ -361,24 +412,52 @@ def main(argv: list[str] | None = None) -> int:
             save_p.write_text("\n".join(md_lines), encoding="utf-8")
         _print_json(prompts)
     elif args.cmd == "export-cover":
-        _print_json(export_static_cover(args.input, args.output, centering=(0.5, args.center_y)))
+        _print_json(export_static_cover(args.input, args.output, centering=(0.5, args.center_y), fit_mode=args.fit_mode))
     elif args.cmd == "export-pendant":
         fn = export_cover_pendant if args.type == "cover" else export_bubble_pendant
         _print_json(fn(args.input, args.output, feather_px=args.feather))
     elif args.cmd == "prep-pendant":
-        _print_json(
-            prepare_pendant_from_raw(
-                args.input,
-                args.output,
-                pendant_type=args.type,
-                bg_mode=args.bg_mode,
-                layout=args.layout,
-                scale=args.scale,
-                dx=args.dx,
-                dy=args.dy,
-                feather_top=args.feather_top,
-            )
+        res = prepare_pendant_from_raw(
+            args.input,
+            args.output,
+            pendant_type=args.type,
+            bg_mode=args.bg_mode,
+            layout=args.layout,
+            scale=args.scale,
+            dx=args.dx,
+            dy=args.dy,
+            feather_top=args.feather_top,
+            feather_side=args.feather_side,
+            outer_margin=args.outer_margin,
         )
+        _print_json(res)
+        if res.get("passed") is False or res.get("geometry_error"):
+            return 1
+    elif args.cmd == "assemble-pendant":
+        res = assemble_modular_pendant(
+            out_path=args.out,
+            top_path=args.top,
+            corner_path=args.corner,
+            corner_right_path=args.corner_right,
+            side_paths=args.side,
+            side_strip_path=args.side_strip,
+            bottom_path=args.bottom,
+            bg_mode=args.bg_mode,
+            top_width=args.top_width,
+            top_seat_y=args.top_seat_y,
+            corner_size=args.corner_size,
+            side_width=args.side_width,
+            side_start_y=args.side_start_y,
+            side_end_y=args.side_end_y,
+            side_overlap_ratio=args.side_overlap,
+            side_taper_bottom=not args.no_taper,
+            outer_margin=args.outer_margin,
+            bubble_out=args.bubble_out,
+            bubble_src=args.bubble_src,
+        )
+        _print_json(res)
+        if not res.get("passed", False):
+            return 1
     elif args.cmd == "diagnose-pendant":
         res = diagnose_pendant_violations(
             args.input,
@@ -400,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     elif args.cmd == "export-story":
-        _print_json(export_story_image(args.input, args.output))
+        _print_json(export_story_image(args.input, args.output, fit_mode=args.fit_mode))
     elif args.cmd == "animate-pendant":
         _print_json(
             generate_animated_pendant_zip(
@@ -431,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 duration_sec=args.duration,
                 keep_audio=keep_audio,
+                fit_mode=args.fit_mode,
             )
         )
     elif args.cmd == "quick-video":

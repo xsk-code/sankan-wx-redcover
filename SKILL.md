@@ -18,6 +18,7 @@ description: 三看·微信红包封面助手。给一张图或一句话，做�
 2. **不锁死单一画图/视频模型**：无论用户使用 GPT Image、Gemini、即梦、Midjourney、可灵、Rive、AE 还是手绘原图，均可从对应阶段直接切入。
 3. **先过门禁再交付**：打包提审前必须通过 `uv run scripts/hb.py validate <素材目录> --short-name <简称>`（`all_passed: true`）；存在任意错误项时阻断打包并给出修复命令。
 4. **2D 与 3D 路径互不干扰**：`dreamy_3d` 与 `living-cover` 仅用于显式需要「3D 立体质感 / 整机弹性扭摆」的风格；常规 2D 扁平/工笔/插画/像素/剪纸封面仍走标准流程，画风不受任何影响。
+5. **先定裁切线再生图（禁止先画满再硬裁/压扁）**：调用任何画图模型前，必须先把下表「官方裁切线与安全区内边距」写入 Prompt 与构图规划，确保**所有独立图案在原图阶段就处于合法范围内、呈 1:1 自然正常造型且轮廓 100% 完整闭合**——严禁靠后期压扁变形（`>1.15×`）或一刀切半来凑尺寸。
 
 ---
 
@@ -75,28 +76,50 @@ uv run scripts/hb.py prompts \
 ```
 - **【仅 3D 立体风格适用 · 静帧双方案择优闸门】**（2D 扁平/工笔/插画/像素等风格跳过本条，不受影响）：制作 3D 机台/潮玩封面时，先用 AI 光追（Octane/C4D 质感）并行出 **2 版不同结构静帧**择优定型，再进动效流水线——切勿用纯代码 WebGL 低模硬建模替代光追质感，也勿把实体做成瘦长圆柱或单调平色块（详见 [prompt-playbook.md](references/prompt-playbook.md)「3D 立体质感防翻车 5 条铁律」）。
 
+#### 生图前强制裁切线与正常造型约束（Agent 执行生图必读）
+
+| 素材类型 | 合法图案可编辑边界（裁切线内） | 正常造型与防裁切硬约束 |
+| :--- | :--- | :--- |
+| **主封面 (`957×1278`)** | 前景图案收在 `x=76..881, y=468..1088`；顶部 `y=0..468` 保持净面衬白字 | 底纹铺满四边不留白，**严禁在左右边缘出现半朵云/半只角**；非 3:4 原图自动走 `--fit-mode auto` 无裁切延展 |
+| **封面挂件 (`1053×1746`)** | 外框安全边距 `x=8..1045, y=8..1738`；中央禁区 `x=96..957, y=342..1650` (`Alpha=0`)；**单侧合法通道最大仅 `86px` (`x=8..94` / `x=959..1045`)** | 1. **优先用 `assemble-pendant` 模块化 1:1 拼装**：拆成「水平一字/微弧顶冠（非倒 V 尖拱）+ 无内部黑洞的实心 L 形包角 + 1~2 款 3:4 独立完整正常比例侧边小单元」分别生图，不压扁、不拉伸、不切半；<br>2. 顶部下缘必须稳固压住主卡顶边 `y=114`（`y=130..210` 零黑缝），转角满包 `(48,114)` 与 `(1005,114)`；<br>3. 若画整框必须用 `9:16` 细边（单侧 `≤8.5%`，形变 `≤1.15×`，超标会被阻断）；实心插画用 `--bg-mode edge` 防暗部误抠，发光特效用 `black` |
+| **气泡挂件 (`480×384`)** | 顶部可编辑带 `x=14..466, y=4..95`，底缘稳跨气泡顶边 `y=60`（中部 `y=96..312` 禁区 `Alpha=0`） | 必须用 **1:1 / 4:3 独立饱满小徽章或探头头像**生图（高度 `≥44px`，四周留白 `≥20%`），**严禁从宽幅三面挂件顶缘硬截扁条** |
+| **封面故事 (`750×1250`)** | 独立前景收在 `x=60..690`，上下各留 `15%` 延展区 | 主体与装饰左右不贴边截断；非 3:5 原图自动走 `--fit-mode auto` 延展防裁切 |
+
 ---
 
 ### 阶段 3：确定性本地工程处理（全形态统一入口 `scripts/hb.py`）
 
 #### 3.1 普通静态封面与封面故事
 ```bash
-# 主封面：957×1278, sRGB, ≤500KB
-uv run scripts/hb.py export-cover <原图> <工作目录>/build/my_cover.jpg --center-y 0.5
+# 主封面：957×1278, sRGB, ≤500KB（--fit-mode auto 检测到非 3:4 原图边缘含图案时自动无裁切无缝延展）
+uv run scripts/hb.py export-cover <原图> <工作目录>/build/my_cover.jpg --center-y 0.5 --fit-mode auto
 
-# 封面故事（选填）：750×1250, sRGB, ≤300KB
-uv run scripts/hb.py export-story <故事图> <工作目录>/build/my_story.jpg
+# 封面故事（选填）：750×1250, sRGB, ≤300KB（--fit-mode auto 自动保护左右侧边图案不被切平）
+uv run scripts/hb.py export-story <故事图> <工作目录>/build/my_story.jpg --fit-mode auto
 ```
 
-#### 3.2 破框异形套装（通用抠图防露角排版 + 像素拆分 + 越界品红诊断）
+#### 3.2 破框异形套装（模块化 1:1 零畸变拼装 + 通用抠图排版 + 像素拆分 + 越界诊断）
 ```bash
-# 方案 A（最常用 · 支持纯黑/纯白/纯蓝绿幕/纯色/透明 AI 原图直出）：一键抠底 + 防露角排版 + 顶缘羽化 + 禁区清理 + 压至 ≤300KB
-# --bg-mode: auto | black | white | edge | chroma_blue(纯蓝幕光学抠图) | chroma_green(纯绿幕光学抠图) | keep
-# --layout: top_center(萌宠/零食跨坐顶中) | wings_wrap(天使双翼全包两顶角+顶缘44px羽化) | three_sided(三面框) | bubble_top(气泡顶饰)
+# 方案 A1（三面外框 / 祥云 / 花边挂件首选 · 严禁压扁变形！）：
+# 用独立完整元件（水平顶冠 + 实心L形转角 + 侧边独立小图案单元）严格 1:1 等比拼装 1053×1746 封面挂件，
+# 自动压住卡片顶边 y=114（零悬空黑缝）、满包两顶角、侧边完整落入 96px 合法通道，并同步生成独立饱满的气泡挂件；
+# 注：实心不透明插画/工笔组件（如红金祥云）推荐 `--bg-mode edge`（防暗红纹理半透），纯黑发光特效用 `black`：
+uv run scripts/hb.py assemble-pendant \
+  --top <水平顶冠横条原图> \
+  --corner <左上实心L形包角原图> \
+  --side <侧边独立小单元A> --side <侧边独立小单元B> \
+  --bubble-src <1:1气泡小徽章原图> \
+  --out <工作目录>/build/my_cover_pendant.png \
+  --bubble-out <工作目录>/build/my_bubble_pendant.png \
+  --bg-mode edge
+
+# 方案 A2（单件破框主角/双翼 · 支持纯黑/纯白/纯蓝绿幕/透明 AI 原图直出）：
+# --bg-mode: auto | black | white | edge | chroma_blue | chroma_green | keep
+# --layout: top_center(萌宠/零食跨坐顶中) | wings_wrap(双翼全包两顶角) | three_sided(仅限<=1.15x细边9:16整框，宽边整框会被直接拦截并引导用 assemble-pendant) | bubble_top(独立1:1气泡顶饰)
 uv run scripts/hb.py prep-pendant <AI原图.jpg> <工作目录>/build/my_cover_pendant.png \
-  --type cover --bg-mode auto --layout wings_wrap
-# 【气泡挂件防残缺铁律】优先直接复用已定稿的完整封面挂件（或同源原图）生成气泡挂件，100% 画风一致且严禁手写脚本盲裁原图：
-uv run scripts/hb.py prep-pendant <工作目录>/build/my_cover_pendant.png <工作目录>/build/my_bubble_pendant.png \
+  --type cover --bg-mode auto --layout top_center
+# 【气泡挂件防残缺铁律】使用独立 1:1/4:3 气泡徽章或角饰原图生成（严禁从宽幅三面封面挂件顶缘硬截成扁条！）：
+uv run scripts/hb.py prep-pendant <独立1:1气泡徽章或角饰原图> <工作目录>/build/my_bubble_pendant.png \
   --type bubble --bg-mode auto --layout bubble_top
 
 # 方案 B：用「背景底图 + 透明破框前景」一键对齐拆分为严丝合缝的主封面 + 封面挂件
@@ -134,8 +157,8 @@ uv run scripts/hb.py animate-pendant none \
 # 处理 Rive / AE 导出序列帧目录（可选 --fix-rive-1px 修复左侧 1px 偏移）
 uv run scripts/hb.py pack-sequence <序列帧目录> <工作目录>/build/my_pendant_seq.zip --target cover_pendant --fix-rive-1px
 
-# 可灵 / 即梦原视频一键转微信合规 MP4（H.264 / yuv420p / 24fps；cover 默认静音，story 默认保留 44.1kHz AAC-LC 音轨）
-uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover
+# 可灵 / 即梦原视频一键转微信合规 MP4（H.264 / yuv420p / 24fps；cover 默认静音，story 默认保留 44.1kHz AAC-LC 音轨；--fit-mode auto 横向裁切 >6% 时自动柔焦延展防切边）
+uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover --fit-mode auto
 
 # 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动）
 # 经典预设: gold_bokeh | gold_sweep | firework_glow | breathing_rim
@@ -204,8 +227,8 @@ uv run scripts/hb.py preview-flow \
 - **视觉验收闸门（必须亲自看图/抽帧核验全部 6 项，再进入阶段 4）**：
   1. **顶部文字清晰**：`y=250~465` 白色昵称与祝福语高反差清晰可读，无杂乱高光压字；
   2. **「開」按钮对位准确**：按钮位于主封面底中 `y=98.4%` (`1258px`)，不遮挡主角五官；借位旋钮/圆环严丝合缝居中；
-  3. **深浅气泡完整无残缺**：必须核验 `suite_board.png` 中的**「气泡挂件放大特写」**（或直接读 `my_bubble_pendant.png`），确认角色双耳/全脸完整无平直切边残缺、浅/深双底边缘干净无白边杂点或未去背矩形块；
-  4. **零露方角 / 零静态弧形假烟花**：宽幅/双翼/三面挂件必须完全包覆卡片左上 `(48,115)` 与右上 `(1005,115)` 两顶角（`validate` 若报顶角预警须用 `prep-pendant --layout wings_wrap` 修复）；烟花款必须用 `animate-pendant none --motion firework_burst` 铺满顶部全宽与左右两侧；
+  3. **深浅气泡完整无残缺**：必须核验 `suite_board.png` 中的**「气泡挂件放大特写」**（或直接读 `my_bubble_pendant.png`），确认造型饱满立体（高度 `≥44px`、非宽扁硬截残条）、角色双耳/全脸完整无平直切边残缺、底缘稳稳压住气泡顶边 `y=60`、浅/深双底边缘干净无白边杂点；
+  4. **零露方角 / 零畸变 / 零顶缝 / 零边缘硬裁切**：宽幅/双翼/三面挂件必须完全包覆卡片左上 `(48,114)` 与右上 `(1005,114)` 两顶角，**顶部中段下缘必须稳稳压住 `y=114` 卡片顶边（严禁悬空露出黑缝）**，侧边装饰必须保持 **1:1 自然比例无大幅压扁/拉长（形变 ≤ 1.15×，三面云纹框首选 `assemble-pendant` 模块化拼装）** 且收在 `x=8..94` / `x=959..1045` 完整闭环、不触碰画布外边也不侵越 `x=96..957` 禁区；主图（`957×1278`）与故事图（`750×1250`）独立前景装饰同样需保留左右 ≥8% 安全留白（非原生比例原图自动走 `--fit-mode auto` 无裁切延展）；烟花款必须用 `animate-pendant none --motion firework_burst` 铺满顶部全宽与左右两侧；
   5. **零重复双主角 & 零硬切黑线 & 零白角**：顶部破框挂件已有主角头时，主封面不可重复画同一张主角大头；双翼/外框在 `y=342` 禁区前须自然羽化过渡，无生硬水平截断线；裁切或生成满幅底图时四角严禁残留原图白角；
   6. **动效底图稳固 & 3D 独立主体无蓝绿边**：对 `live_open_1080p.mp4` 抽 2–3 帧检查，粒子模式底图主体须稳固不抖动缩放，`living-cover` 整机扭动时主体边缘干净无蓝/绿溢色，外框发光粒子清晰通透无发白成块；
   7. **封面故事音频与实机播放核验**：有声故事 MP4 须通过 `validate` 确认 `AAC 44.1kHz` 且总码率 `≤1600 kbps`；实机扫码无声时按 [submission-checklist.md](references/submission-checklist.md) 核查手机物理静音键、下拉全屏小喇叭与「先发视频号再从视频号添加」最稳链路。
