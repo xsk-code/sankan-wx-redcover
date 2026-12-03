@@ -152,3 +152,6 @@ STORY_VIDEO_SPEC = {
 LOGO_MAX_SIZE = (200, 200)
 LOGO_MAX_BYTES = 100 * 1024
 BRAND_NAME_MAX_CHARS = 8
+STORY_DESC_MAX_CHARS = 40
+STORY_MAX_ITEMS = 5
+STORY_JUMP_TYPES = ("miniprogram", "channels", "official_account", "sticker")

@@ -40,8 +40,10 @@ from .specs import (
     LOGO_MAX_SIZE,
     SEQ_MAX_FRAMES,
     SEQ_MIN_FRAMES,
+    STORY_DESC_MAX_CHARS,
     STORY_IMAGE_MAX_BYTES,
     STORY_IMAGE_SIZE,
+    STORY_MAX_ITEMS,
     STORY_VIDEO_SPEC,
     Rect,
 )
@@ -57,6 +59,43 @@ AssetType = Literal[
     "story_video",
     "logo",
 ]
+
+NON_FILE_ASSET_TYPES = {"brand_short_name", "story_description", "story_item_count"}
+
+_INDUCEMENT_OR_DIVERSION_KEYWORDS = (
+    "点击下方",
+    "点击查看",
+    "点击领取",
+    "点击关注",
+    "点这里",
+    "戳这里",
+    "戳下方",
+    "长按",
+    "扫码",
+    "二维码",
+    "小程序码",
+    "条形码",
+    "微信号",
+    "加微信",
+    "加群",
+    "关注领",
+    "分享解锁",
+    "转发领",
+    "http://",
+    "https://",
+    "www.",
+)
+
+
+def _check_compliance_text_warnings(text: str, field_label: str) -> list[str]:
+    """Check text fields for high-confidence inducement or external diversion keywords."""
+    low = text.strip().lower()
+    hits = [kw for kw in _INDUCEMENT_OR_DIVERSION_KEYWORDS if kw in low]
+    if not hits:
+        return []
+    return [
+        f"{field_label}包含疑似诱导操作或引流风险词（{', '.join(hits)}），极易触犯微信审核红线并被驳回，建议改为客观简洁描述。"
+    ]
 
 
 def _count_forbidden_violations(img: Image.Image, rect: Rect) -> int:
@@ -348,7 +387,11 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
     return {"passed": len(errors) == 0, "errors": errors, "warnings": warnings, "meta": meta}
 
 
-def validate_directory(bundle_dir: Path | str, short_name: Optional[str] = None) -> dict:
+def validate_directory(
+    bundle_dir: Path | str,
+    short_name: Optional[str] = None,
+    story_desc: Optional[str] = None,
+) -> dict:
     """Auto-detect and validate all standard red packet cover files inside a directory."""
     bdir = Path(bundle_dir)
     results = []
@@ -370,7 +413,9 @@ def validate_directory(bundle_dir: Path | str, short_name: Optional[str] = None)
         ("*story*.jpg", "story_image"),
         ("*story*.png", "story_image"),
         ("*封面故事*.jpg", "story_image"),
+        ("*封面故事*.png", "story_image"),
         ("*story_video*.mp4", "story_video"),
+        ("*封面故事视频*.mp4", "story_video"),
         ("*logo*.png", "logo"),
         ("*Logo*.png", "logo"),
     ]
@@ -384,6 +429,17 @@ def validate_directory(bundle_dir: Path | str, short_name: Optional[str] = None)
             seen.add(p)
             results.append(validate_asset(p, atype))
 
+    story_count = sum(1 for r in results if r["meta"]["asset_type"] in ("story_image", "story_video"))
+    if story_count > STORY_MAX_ITEMS:
+        results.append(
+            {
+                "passed": False,
+                "errors": [f"封面故事素材共 {story_count} 个，超过微信官方最多 {STORY_MAX_ITEMS} 个的上限"],
+                "warnings": [],
+                "meta": {"file": "封面故事素材总数", "asset_type": "story_item_count", "count": story_count},
+            }
+        )
+
     if short_name is not None:
         blen = len(short_name.strip())
         ok = 1 <= blen <= BRAND_NAME_MAX_CHARS
@@ -391,8 +447,21 @@ def validate_directory(bundle_dir: Path | str, short_name: Optional[str] = None)
             {
                 "passed": ok,
                 "errors": [] if ok else [f"封面简称「{short_name}」共 {blen} 字，超过 {BRAND_NAME_MAX_CHARS} 字上限"],
-                "warnings": [],
+                "warnings": _check_compliance_text_warnings(short_name, "封面简称"),
                 "meta": {"file": f"简称：{short_name}", "asset_type": "brand_short_name", "length": blen},
+            }
+        )
+
+    if story_desc is not None:
+        dtext = story_desc.strip()
+        dlen = len(dtext)
+        ok = dlen <= STORY_DESC_MAX_CHARS
+        results.append(
+            {
+                "passed": ok,
+                "errors": [] if ok else [f"封面故事描述共 {dlen} 字，超过 {STORY_DESC_MAX_CHARS} 字上限"],
+                "warnings": _check_compliance_text_warnings(dtext, "封面故事描述") if dtext else [],
+                "meta": {"file": f"故事描述：{dtext or '（空）'}", "asset_type": "story_description", "length": dlen},
             }
         )
 
@@ -433,6 +502,8 @@ def render_validation_markdown(report: dict) -> str:
                 parts.append("静音")
         if "forbidden_violation_pixels" in m:
             parts.append(f"禁区越界 {m['forbidden_violation_pixels']}px")
+        if "count" in m:
+            parts.append(f"{m['count']} 个")
         if "length" in m:
             parts.append(f"{m['length']} 字")
         summary = " · ".join(parts) or "—"
@@ -448,9 +519,10 @@ def package_submission_kit(
     account_name: str,
     work_title: Optional[str] = None,
     force: bool = False,
+    story_desc: Optional[str] = None,
 ) -> dict:
     """Gate-enforced packager: validates source_dir, copies clean assets into dist/, generates checklist."""
-    report = validate_directory(source_dir, short_name=account_name)
+    report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc)
     if not report["all_passed"] and not force:
         failed = [r for r in report["results"] if not r["passed"]]
         raise ValueError("提审前硬体检未通过，已阻断打包：\n" + json.dumps(failed, ensure_ascii=False, indent=2))
@@ -474,7 +546,7 @@ def package_submission_kit(
     copied: list[tuple[str, str]] = []
     for r in report["results"]:
         atype = r["meta"]["asset_type"]
-        if atype == "brand_short_name":
+        if atype in NON_FILE_ASSET_TYPES:
             continue
         src_p = Path(r["meta"]["file"])
         prefix, cn_label = label_map.get(atype, (src_p.stem, atype))
@@ -486,13 +558,19 @@ def package_submission_kit(
         f"# 提审操作清单 · {title_label}",
         "",
         f"- **封面简称**：`{account_name}`",
-        "- **开放平台地址**：`https://cover.weixin.qq.com/`（上传动态素材建议使用 Chrome / Edge）",
-        "",
-        "## 待上传文件对照表（纯净素材，不含预览 UI）",
-        "",
-        "| 平台模块 | 本目录对应文件 |",
-        "| :--- | :--- |",
     ]
+    if story_desc and story_desc.strip():
+        checklist.append(f"- **封面故事描述**：`{story_desc.strip()}`")
+    checklist.extend(
+        [
+            "- **开放平台地址**：`https://cover.weixin.qq.com/`（上传动态素材建议使用 Chrome / Edge）",
+            "",
+            "## 待上传文件对照表（纯净素材，不含预览 UI）",
+            "",
+            "| 平台模块 | 本目录对应文件 |",
+            "| :--- | :--- |",
+        ]
+    )
     for cn_label, fname in copied:
         checklist.append(f"| {cn_label} | `{fname}` |")
     checklist.extend(
@@ -502,6 +580,13 @@ def package_submission_kit(
             "1. 按上表顺序拖入本目录中的纯净素材，切勿误传 `preview/` 目录下的模拟预览图。",
             "2. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边。",
             "3. 确认顶部白色昵称/祝福语清晰可读，圆形「开」字按钮不遮挡主角五官或核心细节，再按平台页面提示提交审核。",
+            "",
+            "## 内容合规与官方设定终检（防驳回红线）",
+            "1. **封面故事严禁诱导操作元素**：确认故事图/视频每一帧均**无**截屏、手机状态栏、聊天界面、鼠标手/光标、播放按钮（三角播放键）、进度条、指引箭头、假按钮及「点击/关注/长按」引导文案；故事素材最多 5 个。",
+            "2. **严禁引流触点与商品实物硬广**：全套素材**无**二维码、小程序码、条形码、口令、微信号/手机号/网址，**无**商品实物实拍图或服务实景、促销价及违反《广告法》的夸大宣传。",
+            "3. **文案与命名合规**：封面简称（`≤ 8` 字）仅限主体字号或注册商标；故事描述（`≤ 40` 字）客观简洁无诱导词；主封面无多余广告字；含外文或少数民族文字须附完整中文翻译。",
+            "4. **证明材料齐全**：按需备好原创 PSD 源文件/《作品登记证书》、《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期需覆盖提审后 ≥ 6 个月）及宗教/民族特殊元素说明。",
+            "5. **平台生命周期提醒**：**审核通过即锁定，不可直接在线修改**封面、故事或跳转链接（修改须重提审）；常规审核 `1~3` 工作日；官方定价 `1 元/个` 且严禁向用户收费售卖；购买后 6 个月内须发放完毕，用户领取后 3 个月有效。",
             "",
         ]
     )

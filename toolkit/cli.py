@@ -387,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
         ],
     )
     p_val.add_argument("--short-name", help="可选：同时校验封面简称字数（≤8字）")
+    p_val.add_argument("--story-desc", help="可选：同时校验封面故事描述字数（≤40字）与诱导/引流风险词")
     p_val.add_argument("--report-out", help="可选：输出 Markdown 体检报告路径")
 
     # 14. package
@@ -395,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--out-dir", required=True, help="输出纯净提审目录（如 dist/）")
     p_pkg.add_argument("--account", required=True, help="封面简称（≤8字）")
     p_pkg.add_argument("--title", help="可选：作品名称（默认同封面简称）")
+    p_pkg.add_argument("--story-desc", help="可选：封面故事描述（≤40字，一并校验并写入提审操作清单）")
     p_pkg.add_argument("--force", action="store_true", help="忽略红灯强行打包（不推荐）")
 
     args = parser.parse_args(argv)
@@ -650,7 +652,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "validate":
         target = Path(args.target)
         if target.is_dir():
-            res = validate_directory(target, short_name=args.short_name)
+            res = validate_directory(target, short_name=args.short_name, story_desc=args.story_desc)
             if args.report_out:
                 rp = Path(args.report_out)
                 rp.parent.mkdir(parents=True, exist_ok=True)
@@ -670,6 +672,7 @@ def main(argv: list[str] | None = None) -> int:
                 account_name=args.account,
                 work_title=args.title,
                 force=args.force,
+                story_desc=args.story_desc,
             )
         )
 

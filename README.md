@@ -88,9 +88,10 @@ uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out previe
 ## 详细文档与能力清单
 
 - [SKILL.md](SKILL.md)：给 AI 看的完整工作流与全部子命令手册
+- [references/review-rules.md](references/review-rules.md)：微信红包封面官方审核红线、防诱导规范、证明材料与平台设定全手册
 - [references/wechat-spec.md](references/wechat-spec.md)：2026 微信红包封面全形态像素规范与禁区坐标
 - [references/prompt-playbook.md](references/prompt-playbook.md)：防 UI 污染、防露方角的分层提示词范式
-- [references/submission-checklist.md](references/submission-checklist.md)：前置资质核对、真机复查与常见技术驳回避坑清单
+- [references/submission-checklist.md](references/submission-checklist.md)：前置资质与平台设定核对、内容合规自查、真机复查与常见驳回避坑清单
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---

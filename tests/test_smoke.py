@@ -144,6 +144,9 @@ class SmokeTestSuite(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertTrue(md_path.is_file())
                 self.assertGreaterEqual(len(prompts), 4)
+                story_key = next(k for k in prompts.keys() if k.startswith("4_"))
+                for forbidden_kw in ("截屏", "鼠标手", "播放按钮", "指引箭头", "二维码"):
+                    self.assertIn(forbidden_kw, prompts[story_key])
                 if style in ("studio_3d", "dreamy_3d"):
                     self.assertTrue(any("1b_" in k for k in prompts.keys()))
 
@@ -1446,6 +1449,90 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(c_sb, 1)
             self.assertFalse(r_sb["passed"])
             self.assertTrue(any("扁" in e for e in r_sb["errors"]))
+
+    def test_story_compliance_validation_and_package_checklist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            build_dir = tmp / "build"
+            dist_dir = tmp / "dist"
+            build_dir.mkdir()
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+
+            _run_cli(["export-cover", str(raw_cover), str(build_dir / "demo_cover.jpg")])
+            _run_cli(["export-story", str(raw_cover), str(build_dir / "demo_story_1.jpg")])
+
+            # 1. Valid story description passes without inducement warning
+            c_ok, r_ok = _run_cli(
+                [
+                    "validate",
+                    str(build_dir),
+                    "--short-name",
+                    "测试封面",
+                    "--story-desc",
+                    "讲述原创国潮插画创作灵感",
+                ]
+            )
+            self.assertEqual(c_ok, 0, f"Valid story validation failed: {r_ok}")
+            self.assertTrue(r_ok["all_passed"])
+            desc_item = next(r for r in r_ok["results"] if r["meta"]["asset_type"] == "story_description")
+            self.assertEqual(desc_item["warnings"], [])
+
+            # 2. Inducement keywords in story description trigger warning
+            c_warn, r_warn = _run_cli(
+                [
+                    "validate",
+                    str(build_dir),
+                    "--short-name",
+                    "测试封面",
+                    "--story-desc",
+                    "点击下方关注领取更多福利",
+                ]
+            )
+            self.assertEqual(c_warn, 0)
+            self.assertTrue(r_warn["all_passed"])
+            desc_warn_item = next(r for r in r_warn["results"] if r["meta"]["asset_type"] == "story_description")
+            self.assertTrue(len(desc_warn_item["warnings"]) >= 1)
+
+            # 3. Over-length (>40 chars) story description fails validation
+            c_long, r_long = _run_cli(
+                [
+                    "validate",
+                    str(build_dir),
+                    "--short-name",
+                    "测试封面",
+                    "--story-desc",
+                    "一" * 41,
+                ]
+            )
+            self.assertEqual(c_long, 1)
+            self.assertFalse(r_long["all_passed"])
+
+            # 4. Package skips synthetic validation entries and embeds compliance checklist
+            c_pkg, res_pkg = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--account",
+                    "测试封面",
+                    "--story-desc",
+                    "原创国潮新年祝福",
+                ]
+            )
+            self.assertEqual(c_pkg, 0, f"Package failed: {res_pkg}")
+            checklist_text = (dist_dir / "提审操作清单.md").read_text(encoding="utf-8")
+            for kw in ("鼠标手", "播放按钮", "指引箭头", "审核通过即锁定", "原创国潮新年祝福"):
+                self.assertIn(kw, checklist_text)
+
+            # 5. More than 5 story items fails validation with story_item_count error
+            for idx in range(2, 7):
+                shutil.copy2(build_dir / "demo_story_1.jpg", build_dir / f"demo_story_{idx}.jpg")
+            c_cnt, r_cnt = _run_cli(["validate", str(build_dir), "--short-name", "测试封面"])
+            self.assertEqual(c_cnt, 1)
+            self.assertFalse(r_cnt["all_passed"])
+            self.assertTrue(any(r["meta"]["asset_type"] == "story_item_count" and not r["passed"] for r in r_cnt["results"]))
 
 
 if __name__ == "__main__":
