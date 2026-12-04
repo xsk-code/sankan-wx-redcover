@@ -58,9 +58,19 @@ AssetType = Literal[
     "story_image",
     "story_video",
     "logo",
+    "proof",
 ]
 
 NON_FILE_ASSET_TYPES = {"brand_short_name", "story_description", "story_item_count"}
+PROOF_ALLOWED_SUFFIXES = {".psd", ".pdf", ".jpg", ".jpeg", ".png", ".zip"}
+MANAGED_DIST_PREFIXES = (
+    "01_主封面",
+    "02_封面挂件",
+    "03_气泡挂件",
+    "04_封面故事",
+    "05_品牌Logo",
+    "06_证明材料",
+)
 
 _INDUCEMENT_OR_DIVERSION_KEYWORDS = (
     "点击下方",
@@ -384,6 +394,42 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
             if im.width > LOGO_MAX_SIZE[0] or im.height > LOGO_MAX_SIZE[1]:
                 errors.append(f"品牌 Logo 尺寸需 ≤200x200，当前: {im.width}x{im.height}")
 
+    elif asset_type == "proof":
+        suf = p.suffix.lower()
+        if suf not in PROOF_ALLOWED_SUFFIXES:
+            allowed_str = "/".join(sorted(PROOF_ALLOWED_SUFFIXES))
+            errors.append(f"证明材料格式暂不支持 {p.suffix or '（无后缀）'}，支持: {allowed_str}")
+        if fsize == 0:
+            errors.append("证明材料文件为空 (0 字节)")
+        if not errors:
+            if suf == ".psd":
+                with p.open("rb") as fp:
+                    sig = fp.read(4)
+                if sig != b"8BPS":
+                    errors.append(f"无效的 PSD 源文件头（期望 8BPS，实际: {sig!r}）")
+                else:
+                    meta["format"] = "PSD (8BPS)"
+            elif suf == ".pdf":
+                with p.open("rb") as fp:
+                    sig = fp.read(5)
+                if sig != b"%PDF-":
+                    errors.append(f"无效的 PDF 文件头（期望 %PDF-，实际: {sig!r}）")
+                else:
+                    meta["format"] = "PDF"
+            elif suf in (".jpg", ".jpeg", ".png"):
+                with Image.open(p) as im:
+                    meta["dimensions"] = f"{im.width}x{im.height}"
+            elif suf == ".zip":
+                if not zipfile.is_zipfile(p):
+                    errors.append("证明材料 ZIP 压缩包无效")
+                else:
+                    with zipfile.ZipFile(p, "r") as zf:
+                        try:
+                            safe_infos = validate_zip_archive(zf)
+                            meta["file_count"] = len(safe_infos)
+                        except ValueError as exc:
+                            errors.append(f"证明材料 ZIP 存在安全风险: {exc}")
+
     return {"passed": len(errors) == 0, "errors": errors, "warnings": warnings, "meta": meta}
 
 
@@ -404,10 +450,12 @@ def validate_directory(
         ("*cover_video*.mp4", "cover_video"),
         ("*封面视频*.mp4", "cover_video"),
         ("*cover_seq*.zip", "cover_seq"),
+        ("*主封面序列帧*.zip", "cover_seq"),
+        ("*封面序列帧*.zip", "cover_seq"),
         ("*cover_pendant.png", "cover_pendant"),
         ("*封面挂件*.png", "cover_pendant"),
         ("*pendant_seq*.zip", "cover_pendant_seq"),
-        ("*挂件序列帧*.zip", "cover_pendant_seq"),
+        ("*挂件*序列帧*.zip", "cover_pendant_seq"),
         ("*bubble_pendant.png", "bubble_pendant"),
         ("*气泡挂件*.png", "bubble_pendant"),
         ("*story*.jpg", "story_image"),
@@ -418,11 +466,33 @@ def validate_directory(
         ("*封面故事视频*.mp4", "story_video"),
         ("*logo*.png", "logo"),
         ("*Logo*.png", "logo"),
+        ("*logo*.jpg", "logo"),
+        ("*Logo*.jpg", "logo"),
+        ("*logo*.jpeg", "logo"),
+        ("*Logo*.jpeg", "logo"),
+        ("*.psd", "proof"),
+        ("*证明材料*.*", "proof"),
+        ("*proof*.*", "proof"),
     ]
     seen = set()
     for pattern, atype in mapping:
         for p in sorted(bdir.glob(pattern)):
-            if atype == "cover" and ("pendant" in p.name or "挂件" in p.name or "preview" in p.name.lower()):
+            if not p.is_file():
+                continue
+            low = p.name.lower()
+            if "preview" in low or "diag" in low or "suite_board" in low:
+                continue
+            if atype != "proof" and ("证明材料" in p.name or "proof" in low):
+                continue
+            if atype == "cover" and (
+                "pendant" in low
+                or "挂件" in p.name
+                or "story" in low
+                or "故事" in p.name
+                or "logo" in low
+            ):
+                continue
+            if atype == "proof" and p.suffix.lower() not in PROOF_ALLOWED_SUFFIXES:
                 continue
             if p in seen:
                 continue
@@ -488,6 +558,8 @@ def render_validation_markdown(report: dict) -> str:
         parts = []
         if "dimensions" in m:
             parts.append(str(m["dimensions"]))
+        if "format" in m:
+            parts.append(str(m["format"]))
         if "size_kb" in m:
             parts.append(f"{m['size_kb']} KB")
         if "frame_count" in m:
@@ -513,6 +585,116 @@ def render_validation_markdown(report: dict) -> str:
     return "\n".join(lines)
 
 
+def _pick_by_priority(
+    items: list[dict],
+    priority: tuple[AssetType, ...],
+    reason_template: str,
+) -> tuple[list[dict], list[dict]]:
+    """Keep only items matching the highest-priority AssetType present; return (kept, skipped)."""
+    present_types = {r["meta"]["asset_type"] for r in items}
+    chosen_type: Optional[AssetType] = next((t for t in priority if t in present_types), None)
+    if chosen_type is None:
+        return items, []
+    kept = [r for r in items if r["meta"]["asset_type"] == chosen_type]
+    chosen_names = ", ".join(Path(r["meta"]["file"]).name for r in kept)
+    skipped = [
+        {
+            "file": Path(r["meta"]["file"]).name,
+            "asset_type": r["meta"]["asset_type"],
+            "reason": reason_template.format(chosen_type=chosen_type, chosen_names=chosen_names),
+        }
+        for r in items
+        if r["meta"]["asset_type"] != chosen_type
+    ]
+    return kept, skipped
+
+
+def _select_upload_items(
+    file_results: list[dict],
+    prefer: Literal["dynamic", "static", "all"],
+    story_mode: Literal["auto", "all", "video", "image"],
+) -> tuple[list[dict], list[dict]]:
+    """
+    Deduplicate mutually exclusive upload slots so dist/ never mixes static fallback images
+    with dynamic videos/sequences for the same slot unless explicitly requested.
+    """
+    cover_items = [r for r in file_results if r["meta"]["asset_type"] in ("cover", "cover_video", "cover_seq")]
+    pendant_items = [r for r in file_results if r["meta"]["asset_type"] in ("cover_pendant", "cover_pendant_seq")]
+    bubble_items = [r for r in file_results if r["meta"]["asset_type"] == "bubble_pendant"]
+    story_items = [r for r in file_results if r["meta"]["asset_type"] in ("story_image", "story_video")]
+    logo_items = [r for r in file_results if r["meta"]["asset_type"] == "logo"]
+    proof_items = [r for r in file_results if r["meta"]["asset_type"] == "proof"]
+    other_items = [
+        r
+        for r in file_results
+        if r["meta"]["asset_type"]
+        not in (
+            "cover",
+            "cover_video",
+            "cover_seq",
+            "cover_pendant",
+            "cover_pendant_seq",
+            "bubble_pendant",
+            "story_image",
+            "story_video",
+            "logo",
+            "proof",
+        )
+    ]
+
+    skipped: list[dict] = []
+
+    if prefer == "dynamic":
+        kept_cover, sk = _pick_by_priority(
+            cover_items,
+            ("cover_video", "cover_seq", "cover"),
+            "同槽位已有动态主封面（{chosen_names}），默认动态优先未放入 dist/ 以防误传（保留在生成目录预览）",
+        )
+        skipped.extend(sk)
+        kept_pendant, sk = _pick_by_priority(
+            pendant_items,
+            ("cover_pendant_seq", "cover_pendant"),
+            "同槽位已有动态挂件序列帧（{chosen_names}），默认动态优先未放入 dist/ 以防误传（保留在生成目录预览）",
+        )
+        skipped.extend(sk)
+    elif prefer == "static":
+        kept_cover, sk = _pick_by_priority(
+            cover_items,
+            ("cover", "cover_video", "cover_seq"),
+            "按 --prefer static 仅保留静态主封面（{chosen_names}）",
+        )
+        skipped.extend(sk)
+        kept_pendant, sk = _pick_by_priority(
+            pendant_items,
+            ("cover_pendant", "cover_pendant_seq"),
+            "按 --prefer static 仅保留静态封面挂件（{chosen_names}）",
+        )
+        skipped.extend(sk)
+    else:
+        kept_cover = cover_items
+        kept_pendant = pendant_items
+
+    if story_mode == "all" or (story_mode == "auto" and prefer == "all"):
+        kept_story = story_items
+    elif story_mode == "video" or (story_mode == "auto" and prefer == "dynamic"):
+        kept_story, sk = _pick_by_priority(
+            story_items,
+            ("story_video", "story_image"),
+            "封面故事已有视频素材（{chosen_names}），默认动态优先未放入静态故事图（如需混排可传 --story-mode all）",
+        )
+        skipped.extend(sk)
+    else:
+        kept_story, sk = _pick_by_priority(
+            story_items,
+            ("story_image", "story_video"),
+            "按静态优先仅保留封面故事图片（{chosen_names}）",
+        )
+        skipped.extend(sk)
+
+    selected = kept_cover + kept_pendant + bubble_items + kept_story + logo_items + proof_items + other_items
+    return selected, skipped
+
+
 def package_submission_kit(
     source_dir: Path | str,
     out_dir: Path | str,
@@ -520,16 +702,52 @@ def package_submission_kit(
     work_title: Optional[str] = None,
     force: bool = False,
     story_desc: Optional[str] = None,
+    prefer: Literal["dynamic", "static", "all"] = "dynamic",
+    story_mode: Literal["auto", "all", "video", "image"] = "auto",
+    proof_files: Optional[list[Path | str]] = None,
+    checklist_out: Optional[Path | str] = None,
 ) -> dict:
-    """Gate-enforced packager: validates source_dir, copies clean assets into dist/, generates checklist."""
+    """
+    Gate-enforced packager: validates source_dir (plus optional proof_files), copies ONLY
+    directly uploadable files (up to 6 WeChat slots, dynamic-over-static deduplicated by default)
+    into out_dir (`dist/`), and writes 提审操作清单.md outside `dist/` so dist/ stays 100% upload-only.
+    """
     report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc)
-    if not report["all_passed"] and not force:
-        failed = [r for r in report["results"] if not r["passed"]]
+
+    file_results = [r for r in report["results"] if r["meta"]["asset_type"] not in NON_FILE_ASSET_TYPES]
+    seen_resolved = {Path(r["meta"]["file"]).resolve() for r in file_results}
+    extra_proof_results: list[dict] = []
+    for pf in proof_files or []:
+        pf_path = Path(pf)
+        if pf_path.exists() and pf_path.resolve() in seen_resolved:
+            continue
+        extra_res = validate_asset(pf_path, "proof")
+        extra_proof_results.append(extra_res)
+        if pf_path.exists():
+            seen_resolved.add(pf_path.resolve())
+
+    failed = [r for r in (report["results"] + extra_proof_results) if not r["passed"]]
+    if (not report["all_passed"] or failed) and not force:
         raise ValueError("提审前硬体检未通过，已阻断打包：\n" + json.dumps(failed, ensure_ascii=False, indent=2))
 
     dst_root = Path(out_dir)
     dst_root.mkdir(parents=True, exist_ok=True)
     title_label = (work_title or account_name).strip()
+
+    all_file_results = file_results + extra_proof_results
+    selected_results, skipped = _select_upload_items(all_file_results, prefer=prefer, story_mode=story_mode)
+
+    # Clear previously packaged managed files inside dst_root when source != dst so stale
+    # static files never linger next to newly generated dynamic files.
+    src_root_resolved = Path(source_dir).resolve()
+    dst_root_resolved = dst_root.resolve()
+    if dst_root.is_dir() and src_root_resolved != dst_root_resolved:
+        for existing in dst_root.iterdir():
+            if existing.is_file() and (
+                existing.name.startswith(MANAGED_DIST_PREFIXES)
+                or existing.name == "提审操作清单.md"
+            ):
+                existing.unlink()
 
     label_map = {
         "cover": ("01_主封面_957x1278", "封面图（静态）"),
@@ -541,18 +759,57 @@ def package_submission_kit(
         "story_image": ("04_封面故事_750x1250", "封面故事（图片）"),
         "story_video": ("04_封面故事视频_MP4", "封面故事（视频）"),
         "logo": ("05_品牌Logo", "品牌 Logo"),
+        "proof": ("06_证明材料", "证明材料（版权/PSD/授权）"),
     }
 
-    copied: list[tuple[str, str]] = []
-    for r in report["results"]:
+    type_totals: dict[str, int] = {}
+    for r in selected_results:
         atype = r["meta"]["asset_type"]
-        if atype in NON_FILE_ASSET_TYPES:
-            continue
+        type_totals[atype] = type_totals.get(atype, 0) + 1
+
+    type_counters: dict[str, int] = {}
+    used_dst_names: set[str] = set()
+    copied: list[tuple[str, str]] = []
+
+    for r in selected_results:
+        atype = r["meta"]["asset_type"]
         src_p = Path(r["meta"]["file"])
+        ext = src_p.suffix.lower()
         prefix, cn_label = label_map.get(atype, (src_p.stem, atype))
-        dst_p = dst_root / f"{prefix}{src_p.suffix.lower()}"
-        shutil.copy2(src_p, dst_p)
-        copied.append((cn_label, dst_p.name))
+        type_counters[atype] = type_counters.get(atype, 0) + 1
+        idx = type_counters[atype]
+        total = type_totals[atype]
+
+        if atype == "proof":
+            stem = src_p.stem
+            if stem.startswith("06_证明材料_"):
+                stem = stem[len("06_证明材料_") :]
+            base_name = f"06_证明材料_{stem}" if stem else "06_证明材料"
+            dst_name = f"{base_name}{ext}"
+        elif atype == "story_image" and total > 1:
+            dst_name = f"04_封面故事_{idx:02d}_750x1250{ext}"
+        elif atype == "story_video" and total > 1:
+            dst_name = f"04_封面故事视频_{idx:02d}_MP4{ext}"
+        elif total > 1:
+            dst_name = f"{prefix}_{idx:02d}{ext}"
+        else:
+            dst_name = f"{prefix}{ext}"
+
+        if dst_name in used_dst_names:
+            stem_part = Path(dst_name).stem
+            n = 2
+            while f"{stem_part}_{n:02d}{ext}" in used_dst_names:
+                n += 1
+            dst_name = f"{stem_part}_{n:02d}{ext}"
+
+        used_dst_names.add(dst_name)
+        dst_p = dst_root / dst_name
+        if src_p.resolve() != dst_p.resolve():
+            shutil.copy2(src_p, dst_p)
+        copied.append((cn_label, dst_name))
+
+    checklist_path = Path(checklist_out) if checklist_out else (dst_root.parent / "提审操作清单.md")
+    checklist_path.parent.mkdir(parents=True, exist_ok=True)
 
     checklist = [
         f"# 提审操作清单 · {title_label}",
@@ -563,36 +820,52 @@ def package_submission_kit(
         checklist.append(f"- **封面故事描述**：`{story_desc.strip()}`")
     checklist.extend(
         [
+            f"- **纯上传成品目录**：`{dst_root}`（仅含可直接上传微信后台的纯净成品文件，最多 6 类）",
+            f"- **生成与预览源目录**：`{source_dir}`（预览与静态备查图保留在此目录，不混入 `dist/`）",
             "- **开放平台地址**：`https://cover.weixin.qq.com/`（上传动态素材建议使用 Chrome / Edge）",
             "",
-            "## 待上传文件对照表（纯净素材，不含预览 UI）",
+            "## 待上传文件对照表（`dist/` 纯上传目录，不含预览 UI 与重复静态图）",
             "",
-            "| 平台模块 | 本目录对应文件 |",
+            "| 平台模块 | `dist/` 对应上传文件 |",
             "| :--- | :--- |",
         ]
     )
     for cn_label, fname in copied:
         checklist.append(f"| {cn_label} | `{fname}` |")
+
+    if skipped:
+        checklist.extend(
+            [
+                "",
+                "## 已自动过滤的静态/低优先级重复文件（未放入 `dist/` 防误传）",
+                "",
+                "| 原文件（保留在生成目录） | 过滤原因 |",
+                "| :--- | :--- |",
+            ]
+        )
+        for item in skipped:
+            checklist.append(f"| `{item['file']}` | {item['reason']} |")
+
     checklist.extend(
         [
             "",
             "## 提交前真机复核",
-            "1. 按上表顺序拖入本目录中的纯净素材，切勿误传 `preview/` 目录下的模拟预览图。",
-            "2. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边。",
-            "3. 确认顶部白色昵称/祝福语清晰可读，圆形「开」字按钮不遮挡主角五官或核心细节，再按平台页面提示提交审核。",
+            "1. 直接打开 `dist/` 目录按上表顺序拖入待上传文件（`dist/` 内已剔除静态重复稿与预览图，防止网页误传导致审核锁定）。",
+            "2. 如需查看合成效果，请在生成目录下的 `preview/`（或运行 `preview-flow`）预览，切勿把预览图或 `preview-flow` 演示视频传进后台。",
+            "3. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边，确认顶部白色昵称/祝福语清晰可读且「开」字按钮不遮挡主角核心细节。",
             "",
             "## 内容合规与官方设定终检（防驳回红线）",
             "1. **封面故事严禁诱导操作元素**：确认故事图/视频每一帧均**无**截屏、手机状态栏、聊天界面、鼠标手/光标、播放按钮（三角播放键）、进度条、指引箭头、假按钮及「点击/关注/长按」引导文案；故事素材最多 5 个。",
             "2. **严禁引流触点与商品实物硬广**：全套素材**无**二维码、小程序码、条形码、口令、微信号/手机号/网址，**无**商品实物实拍图或服务实景、促销价及违反《广告法》的夸大宣传。",
             "3. **文案与命名合规**：封面简称（`≤ 8` 字）仅限主体字号或注册商标；故事描述（`≤ 40` 字）客观简洁无诱导词；主封面无多余广告字；含外文或少数民族文字须附完整中文翻译。",
-            "4. **证明材料齐全**：按需备好原创 PSD 源文件/《作品登记证书》、《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期需覆盖提审后 ≥ 6 个月）及宗教/民族特殊元素说明。",
+            "4. **证明材料齐全**：按需备好原创 **PSD 源文件**（实测进度：个人定制红包封面已测试通过，付费定制红包封面测试中）/《作品登记证书》、《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期需覆盖提审后 ≥ 6 个月）及宗教/民族特殊元素说明。",
             "5. **平台生命周期提醒**：**审核通过即锁定，不可直接在线修改**封面、故事或跳转链接（修改须重提审）；常规审核 `1~3` 工作日；官方定价 `1 元/个` 且严禁向用户收费售卖；购买后 6 个月内须发放完毕，用户领取后 3 个月有效。",
             "",
         ]
     )
     has_story_audio = any(
         r["meta"].get("asset_type") == "story_video" and r["meta"].get("has_audio")
-        for r in report["results"]
+        for r in selected_results
     )
     if has_story_audio:
         checklist.extend(
@@ -604,10 +877,12 @@ def package_submission_kit(
                 "",
             ]
         )
-    (dst_root / "提审操作清单.md").write_text("\n".join(checklist), encoding="utf-8")
+    checklist_path.write_text("\n".join(checklist), encoding="utf-8")
 
     return {
         "out_dir": str(dst_root),
         "uploaded_files": [f for _, f in copied],
-        "checklist": str(dst_root / "提审操作清单.md"),
+        "skipped_superseded_files": [item["file"] for item in skipped],
+        "checklist": str(checklist_path),
+        "prefer": prefer,
     }

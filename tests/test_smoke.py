@@ -373,11 +373,17 @@ class SmokeTestSuite(unittest.TestCase):
                 ]
             )
             self.assertEqual(c_pkg, 0)
-            self.assertTrue((dist_dir / "提审操作清单.md").is_file())
+            checklist_p = Path(res_pkg["checklist"])
+            self.assertTrue(checklist_p.is_file())
+            self.assertEqual(checklist_p.parent, tmp)
+            self.assertFalse((dist_dir / "提审操作清单.md").exists())
             self.assertEqual(
                 sorted(p.name for p in dist_dir.iterdir()),
-                sorted(res_pkg["uploaded_files"] + ["提审操作清单.md"]),
+                sorted(res_pkg["uploaded_files"]),
             )
+            self.assertIn("02_封面挂件动态序列帧_ZIP.zip", res_pkg["uploaded_files"])
+            self.assertNotIn("02_封面挂件_1053x1746.png", res_pkg["uploaded_files"])
+            self.assertIn("test_cover_pendant.png", res_pkg["skipped_superseded_files"])
             self.assertGreaterEqual(len(res_pkg["uploaded_files"]), 4)
 
     def test_validate_packaged_dist_roundtrip(self) -> None:
@@ -886,14 +892,14 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertLess(float(np.max(np.abs(pre_samples))), 0.005)
             self.assertGreater(float(np.sqrt(np.mean(post_samples ** 2))), 0.02)
 
-            # 3. Verify `preview --flow-mp4-out --flow-frame iphone` shortcut works
+            # 3. Verify `preview --flow-mp4-out --flow-frame iphone` shortcut works (previewing from build/)
             out_board = tmp / "board.png"
             out_shortcut = tmp / "shortcut_flow_iphone.mp4"
             c3, r3 = _run_cli(
                 [
                     "preview",
                     "--cover",
-                    str(suite_dist / "01_主封面_957x1278.jpg"),
+                    str(suite_build / "demo_cover.jpg"),
                     "--out",
                     str(out_board),
                     "--mp4-height",
@@ -1522,8 +1528,9 @@ class SmokeTestSuite(unittest.TestCase):
                 ]
             )
             self.assertEqual(c_pkg, 0, f"Package failed: {res_pkg}")
-            checklist_text = (dist_dir / "提审操作清单.md").read_text(encoding="utf-8")
-            for kw in ("鼠标手", "播放按钮", "指引箭头", "审核通过即锁定", "原创国潮新年祝福"):
+            self.assertFalse((dist_dir / "提审操作清单.md").exists())
+            checklist_text = Path(res_pkg["checklist"]).read_text(encoding="utf-8")
+            for kw in ("鼠标手", "播放按钮", "指引箭头", "审核通过即锁定", "个人定制", "原创国潮新年祝福"):
                 self.assertIn(kw, checklist_text)
 
             # 5. More than 5 story items fails validation with story_item_count error
@@ -1533,6 +1540,226 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(c_cnt, 1)
             self.assertFalse(r_cnt["all_passed"])
             self.assertTrue(any(r["meta"]["asset_type"] == "story_item_count" and not r["passed"] for r in r_cnt["results"]))
+
+    def test_package_dist_upload_only_six_slots_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            build_dir = tmp / "build"
+            dist_dir = tmp / "dist"
+            dist_static = tmp / "dist_static"
+            build_dir.mkdir()
+
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+            raw_bp = _make_clean_bubble_pendant(tmp / "raw_bp.png")
+
+            _run_cli(["export-cover", str(raw_cover), str(build_dir / "demo_cover.jpg")])
+            _run_cli(["export-pendant", "--type", "bubble", str(raw_bp), str(build_dir / "demo_bubble_pendant.png")])
+            _run_cli(["export-story", str(raw_cover), str(build_dir / "demo_story_1.jpg")])
+            _run_cli(["export-story", str(raw_cover), str(build_dir / "demo_story_2.jpg")])
+
+            # Logo (200x200 PNG)
+            logo_im = Image.new("RGBA", (180, 180), (200, 42, 42, 255))
+            logo_im.save(build_dir / "demo_logo.png", format="PNG")
+
+            # Valid PSD proof file (outside build first, then also test auto-discovery inside build)
+            ext_psd = tmp / "demo_source.psd"
+            ext_psd.write_bytes(b"8BPS\x00\x01" + b"\x00" * 32)
+
+            # Invalid PSD header must fail validation and block package
+            bad_psd = tmp / "bad.psd"
+            bad_psd.write_bytes(b"NOT_A_PSD_HEADER")
+            c_bad, r_bad = _run_cli(["validate", str(bad_psd), "--type", "proof"])
+            self.assertEqual(c_bad, 1)
+            self.assertFalse(r_bad["passed"])
+            with self.assertRaises(ValueError):
+                _run_cli(
+                    [
+                        "package",
+                        "--source-dir",
+                        str(build_dir),
+                        "--out-dir",
+                        str(dist_dir),
+                        "--account",
+                        "测试封面",
+                        "--proof",
+                        str(bad_psd),
+                    ]
+                )
+
+            # Stage 1: static-only pendant first -> package puts static 02_封面挂件_1053x1746.png into dist/
+            raw_cp = _make_clean_cover_pendant(tmp / "raw_cp.png")
+            _run_cli(["export-pendant", "--type", "cover", str(raw_cp), str(build_dir / "demo_cover_pendant.png")])
+            c_st1, _ = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--account",
+                    "测试封面",
+                ]
+            )
+            self.assertEqual(c_st1, 0)
+            self.assertTrue((dist_dir / "02_封面挂件_1053x1746.png").is_file())
+
+            # Stage 2: add dynamic cover seq ZIP + dynamic pendant seq ZIP + PSD inside build/
+            cover_seq_zip = build_dir / "demo_cover_seq.zip"
+            frame_buf = io.BytesIO()
+            Image.new("RGB", COVER_SIZE, (158, 28, 32)).save(frame_buf, format="PNG")
+            frame_bytes = frame_buf.getvalue()
+            with zipfile.ZipFile(cover_seq_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for i in range(1, 25):
+                    zf.writestr(f"{i:05d}.png", frame_bytes)
+
+            _run_cli(
+                [
+                    "animate-pendant",
+                    "none",
+                    str(build_dir / "demo_pendant_seq.zip"),
+                    "--motion",
+                    "firework_burst",
+                    "--frames",
+                    "24",
+                    "--static-out",
+                    str(build_dir / "demo_cover_pendant.png"),
+                ]
+            )
+
+            # Re-package into the SAME dist_dir with external --proof: stale static files must be purged
+            c_dyn, r_dyn = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--account",
+                    "测试封面",
+                    "--proof",
+                    str(ext_psd),
+                ]
+            )
+            self.assertEqual(c_dyn, 0, f"Dynamic package failed: {r_dyn}")
+            self.assertFalse((dist_dir / "提审操作清单.md").exists())
+            self.assertTrue(Path(r_dyn["checklist"]).is_file())
+
+            dist_names = sorted(p.name for p in dist_dir.iterdir())
+            expected_dyn = sorted(
+                [
+                    "01_主封面序列帧_ZIP.zip",
+                    "02_封面挂件动态序列帧_ZIP.zip",
+                    "03_气泡挂件_480x384.png",
+                    "04_封面故事_01_750x1250.jpg",
+                    "04_封面故事_02_750x1250.jpg",
+                    "05_品牌Logo.png",
+                    "06_证明材料_demo_source.psd",
+                ]
+            )
+            self.assertEqual(dist_names, expected_dyn)
+            self.assertIn("demo_cover.jpg", r_dyn["skipped_superseded_files"])
+            self.assertIn("demo_cover_pendant.png", r_dyn["skipped_superseded_files"])
+
+            # Round-trip validation on dist/ must check cover_seq, cover_pendant_seq, and proof
+            c_rt, r_rt = _run_cli(["validate", str(dist_dir), "--short-name", "测试封面"])
+            self.assertEqual(c_rt, 0, f"dist/ round-trip validate failed: {r_rt}")
+            self.assertTrue(r_rt["all_passed"])
+            rt_types = {r["meta"]["asset_type"] for r in r_rt["results"]}
+            self.assertTrue({"cover_seq", "cover_pendant_seq", "bubble_pendant", "story_image", "logo", "proof"}.issubset(rt_types))
+
+            # Verify --prefer static selects static cover & static pendant instead of dynamic ones
+            shutil.copy2(ext_psd, build_dir / "demo_source.psd")
+            c_ps, r_ps = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_static),
+                    "--account",
+                    "测试封面",
+                    "--prefer",
+                    "static",
+                ]
+            )
+            self.assertEqual(c_ps, 0)
+            static_names = sorted(p.name for p in dist_static.iterdir())
+            self.assertIn("01_主封面_957x1278.jpg", static_names)
+            self.assertIn("02_封面挂件_1053x1746.png", static_names)
+            self.assertIn("06_证明材料_demo_source.psd", static_names)
+            self.assertNotIn("01_主封面序列帧_ZIP.zip", static_names)
+            self.assertNotIn("02_封面挂件动态序列帧_ZIP.zip", static_names)
+            self.assertTrue(Path(r_ps["checklist"]).is_file())
+
+            # If ffmpeg is present, verify story_video + story_image yields exact 6 files in dist/
+            ffmpeg_bin = shutil.which("ffmpeg")
+            if ffmpeg_bin:
+                story_mp4 = build_dir / "demo_story_video.mp4"
+                subprocess.run(
+                    [
+                        ffmpeg_bin,
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=#7A1820:s=750x1250:r=24:d=2.0",
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-b:v",
+                        "700k",
+                        str(story_mp4),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                c_six, r_six = _run_cli(
+                    [
+                        "package",
+                        "--source-dir",
+                        str(build_dir),
+                        "--out-dir",
+                        str(dist_dir),
+                        "--account",
+                        "测试封面",
+                    ]
+                )
+                self.assertEqual(c_six, 0, f"6-slot dynamic package failed: {r_six}")
+                six_names = sorted(p.name for p in dist_dir.iterdir())
+                self.assertEqual(
+                    six_names,
+                    [
+                        "01_主封面序列帧_ZIP.zip",
+                        "02_封面挂件动态序列帧_ZIP.zip",
+                        "03_气泡挂件_480x384.png",
+                        "04_封面故事视频_MP4.mp4",
+                        "05_品牌Logo.png",
+                        "06_证明材料_demo_source.psd",
+                    ],
+                )
+                self.assertEqual(len(six_names), 6)
+
+                # --story-mode all keeps both story video and story images
+                dist_mixed = tmp / "dist_mixed"
+                c_mix, _ = _run_cli(
+                    [
+                        "package",
+                        "--source-dir",
+                        str(build_dir),
+                        "--out-dir",
+                        str(dist_mixed),
+                        "--account",
+                        "测试封面",
+                        "--story-mode",
+                        "all",
+                    ]
+                )
+                self.assertEqual(c_mix, 0)
+                mix_names = sorted(p.name for p in dist_mixed.iterdir())
+                self.assertIn("04_封面故事视频_MP4.mp4", mix_names)
+                self.assertIn("04_封面故事_01_750x1250.jpg", mix_names)
+                self.assertIn("04_封面故事_02_750x1250.jpg", mix_names)
 
 
 if __name__ == "__main__":

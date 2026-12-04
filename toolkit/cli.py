@@ -384,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             "story_image",
             "story_video",
             "logo",
+            "proof",
         ],
     )
     p_val.add_argument("--short-name", help="可选：同时校验封面简称字数（≤8字）")
@@ -391,12 +392,33 @@ def main(argv: list[str] | None = None) -> int:
     p_val.add_argument("--report-out", help="可选：输出 Markdown 体检报告路径")
 
     # 14. package
-    p_pkg = sub.add_parser("package", help="先过全量硬体检，再打包纯净 dist/ 提审目录与提审操作清单.md")
-    p_pkg.add_argument("--source-dir", required=True, help="已导出的合规素材目录")
-    p_pkg.add_argument("--out-dir", required=True, help="输出纯净提审目录（如 dist/）")
+    p_pkg = sub.add_parser("package", help="先过全量硬体检，再打包纯上传 dist/（最多6类，默认动态优先去重，清单写到dist/外侧）")
+    p_pkg.add_argument("--source-dir", required=True, help="已导出的合规素材目录（含预览与中间静态图）")
+    p_pkg.add_argument("--out-dir", required=True, help="输出纯上传成品目录（如 dist/，仅放待上传文件）")
     p_pkg.add_argument("--account", required=True, help="封面简称（≤8字）")
     p_pkg.add_argument("--title", help="可选：作品名称（默认同封面简称）")
     p_pkg.add_argument("--story-desc", help="可选：封面故事描述（≤40字，一并校验并写入提审操作清单）")
+    p_pkg.add_argument(
+        "--prefer",
+        choices=["dynamic", "static", "all"],
+        default="dynamic",
+        help="同槽位动静并存时策略：dynamic(默认，仅放动态版入 dist/ 防误传静态图) | static(仅放静态图) | all(全部保留)",
+    )
+    p_pkg.add_argument(
+        "--story-mode",
+        choices=["auto", "all", "video", "image"],
+        default="auto",
+        help="封面故事同时含视频与图片时策略：auto(跟随 --prefer) | all(视频+图片都保留) | video(只放视频) | image(只放图片)",
+    )
+    p_pkg.add_argument(
+        "--proof",
+        action="append",
+        help="可选：额外打包进 06_证明材料 的文件（如 .psd 源文件 / .pdf / 授权图，可重复传入）",
+    )
+    p_pkg.add_argument(
+        "--checklist-out",
+        help="可选：提审操作清单.md 输出路径（默认生成在 out-dir 的父目录，不占用 dist/）",
+    )
     p_pkg.add_argument("--force", action="store_true", help="忽略红灯强行打包（不推荐）")
 
     args = parser.parse_args(argv)
@@ -673,6 +695,10 @@ def main(argv: list[str] | None = None) -> int:
                 work_title=args.title,
                 force=args.force,
                 story_desc=args.story_desc,
+                prefer=args.prefer,
+                story_mode=args.story_mode,
+                proof_files=args.proof,
+                checklist_out=args.checklist_out,
             )
         )
 
