@@ -1,12 +1,12 @@
 ---
 name: sankan-wx-redcover
-version: 1.4.2
+version: 1.5.1
 description: 三看·微信红包封面助手。给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面（普通静态、破框异形挂件、气泡挂件、24fps 动态挂件、3D/动态视频封面、有声封面故事）。内置 2026 微信官方 1:1 原创几何模拟预览 UI 与精确禁区坐标，支持分层提示词、抠图破框、零 AE 本地动效、手机全流程实机预览、全量硬体检与纯净提审包打包。
 ---
 
 # 三看·微信红包封面助手
 
-> 作者：三看玩点AI ｜ 版本：V1.4.2（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事 / 6 幕全流程手机实机演示版）
+> 作者：三看玩点AI ｜ 版本：V1.5.1（普通静态 / 破框异形 / 24fps 真动态挂件 / 3D 整机弹性动效 / 有声卡点封面故事 / 6 幕全流程手机实机演示版）
 
 本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置基于公开像素规范与纯代码原创绘制的 **1:1 模拟预览 UI 与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到提审交付包的全闭环。
 
@@ -33,13 +33,13 @@ description: 三看·微信红包封面助手。给一张图或一句话，做�
 | **中文字体** | 看板必需 | `guides` 安全区垫图与 `preview` 实机看板中文字渲染 | macOS / Windows 系统自带；Linux 建议预装 `fonts-noto-cjk` |
 | **`imagequant`**（可选） | 可选 | `export-pendant` / `animate-pendant` 高质量 PNG 调色板量化 | 未装时自动平滑回退到 Pillow 内置 `FASTOCTREE`，无需编译环境 |
 
-```bash
-# 一键预装（按操作系统选一条）
-brew install uv ffmpeg                              # macOS
-winget install astral-sh.uv Gyan.FFmpeg             # Windows
-sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
+> **环境准备与权限边界**：本 Skill **仅执行只读环境检测**，严禁宿主 AI 自动执行提权安装命令或系统级软件包安装操作。若检测到缺少 `uv`、`ffmpeg` 或中文字体，请提示用户由其本人按下方指引自行准备后重试：
+> - **macOS**：用户可自行通过 Homebrew 安装（如 `brew install uv ffmpeg`）或从官方渠道下载
+> - **Windows**：用户可自行通过 winget 安装（如 `winget install astral-sh.uv Gyan.FFmpeg`）或从官方渠道下载
+> - **Linux（Ubuntu / Debian 等）**：用户可自行通过系统包管理器或官方免提权二进制包准备 `uv`、`ffmpeg` 与 `fonts-noto-cjk` 中文字体
 
-# 安装后快速自检
+```bash
+# 环境只读检测（本 Skill 仅检测是否就绪，不自动提权安装）
 uv --version && ffmpeg -version | head -n 1 && ffprobe -version | head -n 1
 ```
 

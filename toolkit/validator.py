@@ -743,9 +743,13 @@ def package_submission_kit(
     dst_root_resolved = dst_root.resolve()
     if dst_root.is_dir() and src_root_resolved != dst_root_resolved:
         for existing in dst_root.iterdir():
-            if existing.is_file() and (
-                existing.name.startswith(MANAGED_DIST_PREFIXES)
-                or existing.name == "提审操作清单.md"
+            if (
+                not existing.is_symlink()
+                and existing.is_file()
+                and (
+                    existing.name.startswith(MANAGED_DIST_PREFIXES)
+                    or existing.name == "提审操作清单.md"
+                )
             ):
                 existing.unlink()
 

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v1.4.2-orange.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Release-v1.5.1-orange.svg)](CHANGELOG.md)
 [![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
 > **给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面。**
@@ -66,12 +66,12 @@
 | **中文字体** | Linux 必需 | macOS/Windows 自带；Linux 建议装 `fonts-noto-cjk` 用于生成中文安全区与预览看板 |
 
 ```bash
-# 按系统预装依赖（macOS / Windows / Ubuntu）
-brew install uv ffmpeg                              # macOS
-winget install astral-sh.uv Gyan.FFmpeg             # Windows
-sudo apt-get install -y ffmpeg fonts-noto-cjk       # Ubuntu / Debian
+# 由用户按系统自行准备依赖（以下均为用户侧手动安装参考，不要求 AI 提权安装）
+brew install uv ffmpeg                              # macOS（Homebrew）
+winget install astral-sh.uv Gyan.FFmpeg             # Windows（winget）
+# Linux（Ubuntu / Debian 等）：请用户自行通过系统包管理器或官方静态包准备 uv、ffmpeg 与 fonts-noto-cjk 字体
 
-git clone --branch v1.4.2 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --branch v1.5.1 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
 # 查看全部子命令（uv 会自动解析脚本内联依赖）

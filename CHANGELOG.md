@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-04
+
+### Security & Documentation
+- **文档只读安全边界加固**：移除 `SKILL.md`、`README.md` 与 `CONTRIBUTING.md` 中的提权安装命令示例，明确本工具仅执行只读环境检测、系统依赖由用户自行准备。
+- **防软链接清理测试与版本同步**：完善 `dist/` 清理旧托管文件的防软链接保护单测并同步发行版本至 `v1.5.1`。
+
+## [1.5.0] - 2026-12-04
+
+### Added & Changed
+- **模块化 1:1 零畸变拼装与防裁切延展**：新增 `assemble-pendant` 子命令，支持用独立顶冠、实心 L 形转角与侧边单元按 1:1 等比拼装 `1053×1746` 封面挂件与独立饱满气泡挂件，消除压扁变形与顶边黑缝；`export-cover` 与 `export-story` 新增 `--fit-mode auto` 边缘检测无裁切无缝延展；`SKILL.md` 新增生图前强制裁切线与正常造型约束。
+- **官方审核红线与封面故事防诱导校验**：新增 [references/review-rules.md](references/review-rules.md) 官方审核规范与平台设定全手册；`validate` 与 `package` 新增封面简称（`≤ 8` 字）、封面故事素材总数（`≤ 5` 个）、故事描述（`≤ 40` 字）及诱导/引流风险词校验，并在文档与提审清单中如实标注 PSD 原创证明实测进度（个人定制已实测通过，付费定制测试中）。
+- **纯上传专用 6 槽位 `dist/` 打包与安全加固**：`package` 默认按 `--prefer dynamic` 自动去重（防止网页误传静态重复稿），将《提审操作清单.md》外置至 `dist/` 目录外侧，并在清理 `dist/` 内旧托管文件时显式跳过符号链接（防软链接越界删除）。
+
 ## [1.4.2] - 2026-11-30
 
 ### Security & Packaging

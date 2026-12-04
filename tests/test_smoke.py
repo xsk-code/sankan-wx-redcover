@@ -1761,6 +1761,43 @@ class SmokeTestSuite(unittest.TestCase):
                 self.assertIn("04_封面故事_01_750x1250.jpg", mix_names)
                 self.assertIn("04_封面故事_02_750x1250.jpg", mix_names)
 
+    def test_package_does_not_unlink_managed_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            build_dir = tmp / "build"
+            dist_dir = tmp / "dist"
+            outside_target = tmp / "outside_logo.png"
+            build_dir.mkdir()
+            dist_dir.mkdir()
+
+            raw_cover = _make_raw_cover(tmp / "raw_cover.png")
+            _run_cli(["export-cover", str(raw_cover), str(build_dir / "demo_cover.jpg")])
+
+            Image.new("RGBA", (120, 120), (180, 30, 30, 255)).save(outside_target, format="PNG")
+            outside_bytes = outside_target.read_bytes()
+
+            symlink_path = dist_dir / "05_品牌Logo_link.png"
+            try:
+                symlink_path.symlink_to(outside_target)
+            except OSError:
+                self.skipTest("Platform does not permit creating symlinks")
+
+            code, payload = _run_cli(
+                [
+                    "package",
+                    "--source-dir",
+                    str(build_dir),
+                    "--out-dir",
+                    str(dist_dir),
+                    "--account",
+                    "测试封面",
+                ]
+            )
+            self.assertEqual(code, 0, f"Package failed: {payload}")
+            self.assertTrue(symlink_path.is_symlink())
+            self.assertEqual(symlink_path.resolve(), outside_target.resolve())
+            self.assertEqual(outside_target.read_bytes(), outside_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()
