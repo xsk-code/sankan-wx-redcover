@@ -35,6 +35,7 @@ from .specs import (
     BUBBLE_CANVAS_SIZE,
     BUBBLE_PENDANT_IN_CANVAS,
     BUBBLE_PENDANT_SIZE,
+    COVER_IN_PENDANT_RECT,
     COVER_PENDANT_SIZE,
     COVER_SIZE,
     STORY_IMAGE_SIZE,
@@ -531,7 +532,7 @@ def _build_red_flap_and_coin_layers() -> tuple[Image.Image, Image.Image, Image.I
     )
     back_arr = np.array(back_coin, dtype=np.uint8)
     back_arr[150 - hole_half : 150 + hole_half, 150 - hole_half : 150 + hole_half, 3] = 0
-    back_coin = Image.fromarray(back_arr, "RGBA")
+    back_coin = Image.fromarray(back_arr)
 
     return flap, front_coin, back_coin
 
@@ -802,7 +803,7 @@ def _make_card_elevation_shadow(out_w: int, out_h: int, scale_xy: float) -> Imag
     sh = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sh)
     x0 = int(round((OPEN_CARD_DEST[0] + 48) * scale_xy))
-    y0 = int(round((OPEN_CARD_DEST[1] + 115 + 14) * scale_xy))
+    y0 = int(round((OPEN_CARD_DEST[1] + COVER_IN_PENDANT_RECT.y + 14) * scale_xy))
     x1 = int(round((OPEN_CARD_DEST[0] + 1004) * scale_xy))
     y1 = int(round((OPEN_CARD_DEST[1] + 1697 + 14) * scale_xy))
     sd.rounded_rectangle((x0, y0, x1, y1), radius=max(8, int(round(28 * scale_xy))), fill=(0, 0, 0, 58))
@@ -833,7 +834,7 @@ def _make_iphone_studio_frame(
     bg[:, :, 1] = np.clip(16.0 + 26.0 * glow, 0, 255).astype(np.uint8)
     bg[:, :, 2] = np.clip(22.0 + 34.0 * glow, 0, 255).astype(np.uint8)
     bg[:, :, 3] = 255
-    canvas = Image.fromarray(bg, "RGBA")
+    canvas = Image.fromarray(bg)
 
     # Fit screen comfortably inside 9:16 canvas with balanced bezel & studio margin
     sx = (out_w - screen_w) // 2
@@ -962,7 +963,7 @@ def _composite_with_alpha(dst: Image.Image, src: Image.Image, dest: tuple[int, i
         return
     arr = np.array(src, dtype=np.float32)
     arr[:, :, 3] *= alpha
-    dst.alpha_composite(Image.fromarray(arr.astype(np.uint8), "RGBA"), dest=dest)
+    dst.alpha_composite(Image.fromarray(arr.astype(np.uint8)), dest=dest)
 
 
 def _draw_story_hud_icons(
@@ -1156,8 +1157,8 @@ def render_full_flow_preview_mp4(
         cov_w -= cov_w % 2
         cov_h = max(2, int(round(COVER_SIZE[1] * scale_xy)))
         cov_h -= cov_h % 2
-        cov_in_card_x = int(round(48 * scale_xy))
-        cov_in_card_y = int(round(115 * scale_xy))
+        cov_in_card_x = int(round(COVER_IN_PENDANT_RECT.x * scale_xy))
+        cov_in_card_y = int(round(COVER_IN_PENDANT_RECT.y * scale_xy))
 
         cover_frames_card: list[Image.Image] = []
         cover_static_full: Optional[Image.Image] = None
@@ -1385,7 +1386,7 @@ def render_full_flow_preview_mp4(
             r3 = arc_rim[:, :, None] * 0.72
             comp_rgb = story_np[:, :, :3] * a3 + white_bg * (1.0 - a3)
             comp_rgb = comp_rgb * (1.0 - r3) + gold_rim_rgb[None, None, :] * r3
-            page = Image.fromarray(np.clip(comp_rgb, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
+            page = Image.fromarray(np.clip(comp_rgb, 0, 255).astype(np.uint8)).convert("RGBA")
 
             lower_alpha = 1.0 - 0.72 * expand_p
             base_gap = (92 if clean_short else 44) * (1.0 - 0.82 * expand_p)
@@ -1533,7 +1534,7 @@ def render_full_flow_preview_mp4(
                     if glint > 1.02:
                         s_arr = np.array(spun_coin, dtype=np.float32)
                         s_arr[:, :, :3] = np.clip(s_arr[:, :, :3] * glint, 0, 255)
-                        spun_coin = Image.fromarray(s_arr.astype(np.uint8), "RGBA")
+                        spun_coin = Image.fromarray(s_arr.astype(np.uint8))
 
                     scr_frame = chat_veiled.copy()
                     scr_frame.alpha_composite(card_shadow, dest=(0, 0))

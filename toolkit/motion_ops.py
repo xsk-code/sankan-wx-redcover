@@ -18,6 +18,9 @@ Motion & Video Operations for WeChat Red Packet Covers (V1.2 Explosive Engine):
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable, Iterator
+from fractions import Fraction
+from io import BytesIO
 import json
 import math
 from pathlib import Path
@@ -40,6 +43,7 @@ from .image_ops import (
     save_png_under_limit,
 )
 from .specs import (
+    COVER_IN_PENDANT_RECT,
     COVER_PENDANT_FORBIDDEN_RECT,
     COVER_PENDANT_SAFE_BYTES,
     COVER_PENDANT_SEQ_MAX_ZIP_BYTES,
@@ -65,6 +69,8 @@ PendantMotion = Literal[
     "wing_flap",
     "firework_burst",
     "gold_explosion",
+    "ribbon_wave",
+    "halo_breath",
 ]
 PENDANT_MOTION_CHOICES: tuple[str, ...] = (
     "float",
@@ -77,6 +83,8 @@ PENDANT_MOTION_CHOICES: tuple[str, ...] = (
     "wing_flap",
     "firework_burst",
     "gold_explosion",
+    "ribbon_wave",
+    "halo_breath",
 )
 
 QuickVideoPreset = Literal[
@@ -199,37 +207,51 @@ def _render_transformed_pendant(
     pivot_y: float = 340.0,
 ) -> Image.Image:
     """Transform base pendant around (pivot_x, pivot_y) with optional squash/stretch + rotation + shift."""
-    w, h = base_img.size
-    work = base_img
-    cur_px, cur_py = pivot_x, pivot_y
+    angle = math.radians(angle_deg)
+    cos_a, sin_a = math.cos(angle), math.sin(angle)
+    a, b = cos_a / scale_x, -sin_a / scale_x
+    d, e = sin_a / scale_y, cos_a / scale_y
+    x, y = pivot_x + dx, pivot_y + dy
+    return base_img.transform(
+        base_img.size,
+        Image.Transform.AFFINE,
+        (a, b, pivot_x - a * x - b * y, d, e, pivot_y - d * x - e * y),
+        resample=Image.Resampling.BICUBIC,
+    )
 
-    if abs(scale_x - 1.0) > 1e-4 or abs(scale_y - 1.0) > 1e-4:
-        nw = max(2, int(round(w * scale_x)))
-        nh = max(2, int(round(h * scale_y)))
-        work = work.resize((nw, nh), Image.Resampling.BICUBIC)
-        cur_px = pivot_x * (nw / float(w))
-        cur_py = pivot_y * (nh / float(h))
 
-    if abs(angle_deg) > 1e-3:
-        work = work.rotate(
-            angle_deg,
-            resample=Image.Resampling.BICUBIC,
-            center=(cur_px, cur_py),
-        )
-
-    dest_x = int(round(pivot_x - cur_px + dx))
-    dest_y = int(round(pivot_y - cur_py + dy))
-    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    _composite_clipped(canvas, work, dest_x, dest_y)
-    return canvas
+def _pendant_motion_limit(
+    bbox: tuple[int, int, int, int],
+    pivot_x: float,
+    pivot_y: float,
+    max_shift: float,
+    max_angle: float,
+    max_growth: float,
+) -> float:
+    """Bound the combined scale, rotation and translation from the original silhouette."""
+    left, top, right, bottom = bbox
+    w, h = COVER_PENDANT_SIZE
+    # Leave space for the bicubic filter footprint as well as the transformed pixels.
+    avail_l, avail_r = left - 6, w - right - 6
+    avail_u, avail_d = top - 6, h - bottom - 6
+    rx = max(abs(left - pivot_x), abs(right - pivot_x))
+    ry = max(abs(top - pivot_y), abs(bottom - pivot_y))
+    rot = math.radians(abs(max_angle)) * (1.0 + max_growth)
+    reach_x = max_growth * rx + rot * ry
+    reach_y = max_growth * ry + rot * rx + abs(max_shift)
+    limits = [1.0]
+    for margin, reach in ((avail_l, reach_x), (avail_r, reach_x), (avail_u, reach_y), (avail_d, reach_y)):
+        if reach > 0.0:
+            limits.append(max(0.0, margin) / reach)
+    return min(limits)
 
 
 def _bilinear_sample_rgba(src_arr: np.ndarray, map_x: np.ndarray, map_y: np.ndarray) -> np.ndarray:
     """Fast vectorized bilinear RGBA sampler with transparent out-of-bounds clamping."""
     h, w, _ = src_arr.shape
-    valid = (map_x >= 0.0) & (map_x <= w - 1.001) & (map_y >= 0.0) & (map_y <= h - 1.001)
-    mx = np.clip(map_x, 0.0, w - 1.001)
-    my = np.clip(map_y, 0.0, h - 1.001)
+    valid = (map_x >= 0.0) & (map_x <= w - 1) & (map_y >= 0.0) & (map_y <= h - 1)
+    mx = np.clip(map_x, 0.0, w - 1)
+    my = np.clip(map_y, 0.0, h - 1)
 
     x0 = np.floor(mx).astype(np.int32)
     y0 = np.floor(my).astype(np.int32)
@@ -299,7 +321,7 @@ def _warp_wing_flap_frame(
     warped[:, :, 1] = np.clip(warped[:, :, 1] * (np.float32(1.0) + (glow_boost - np.float32(1.0)) * np.float32(0.86)), 0.0, 255.0)
     warped[:, :, 2] = np.clip(warped[:, :, 2] * (np.float32(1.0) + (glow_boost - np.float32(1.0)) * np.float32(0.45)), 0.0, 255.0)
 
-    return Image.fromarray(np.clip(warped + 0.5, 0, 255).astype(np.uint8), mode="RGBA")
+    return Image.fromarray(np.clip(warped + 0.5, 0, 255).astype(np.uint8))
 
 
 def _stamp_rgba_glow_dot(
@@ -633,13 +655,13 @@ def _hdr_emissive_to_rgba(hdr: np.ndarray) -> Image.Image:
     rgba = np.empty((hdr.shape[0], hdr.shape[1], 4), dtype=np.uint8)
     rgba[:, :, :3] = np.clip(rgb * 255.0 + 0.5, 0, 255).astype(np.uint8)
     rgba[:, :, 3] = np.clip(alpha * 255.0 + 0.5, 0, 255).astype(np.uint8)
-    return Image.fromarray(rgba, mode="RGBA")
+    return Image.fromarray(rgba)
 
 
 def _render_pendant_firework_burst_layer(t: float) -> Image.Image:
     """
     Render cinema-grade continuous silky glowing fireworks spanning FULL TOP WIDTH + BOTH CORNERS + LEFT/RIGHT SIDE WINGS:
-    - 10 staggered double-ring chrysanthemum/willow bursts explicitly blanketing both top card corners (48,115) & (1005,115),
+    - 10 staggered double-ring chrysanthemum/willow bursts explicitly blanketing both top card corners (48,114) & (1005,114),
       the full top crown, AND both left/right side margins (zero empty side gaps, zero base scaling!)
     - 64 continuous golden/cyan/magenta willow waterfall streams cascading down both outer side edges
     - Smooth soft alpha feather right along the official forbidden-rect border so streaks melt cleanly without a hard cut line.
@@ -678,7 +700,7 @@ def _render_pendant_firework_burst_layer(t: float) -> Image.Image:
             streams.append(
                 {
                     "x": bx,
-                    "y": 115.0 + float(rng_w.uniform(0.0, 920.0)),
+                    "y": COVER_IN_PENDANT_RECT.y + float(rng_w.uniform(0.0, 920.0)),
                     "fall": 280.0 + float(rng_w.uniform(0.0, 320.0)),
                     "drift": side * float(rng_w.uniform(10.0, 34.0)),
                     "ph": float(rng_w.random()),
@@ -717,7 +739,7 @@ def _render_pendant_firework_burst_layer(t: float) -> Image.Image:
     arr[-fade_outer:, :, 3] *= out_ramp_desc[:, None]
 
     arr[fy0:fy1, fx0:fx1, :] = 0.0
-    return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8), mode="RGBA")
+    return Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8))
 
 
 def _render_pendant_gold_explosion_layer(t: float) -> Image.Image:
@@ -771,6 +793,149 @@ def _render_pendant_gold_explosion_layer(t: float) -> Image.Image:
     return layer
 
 
+def _prepare_ribbon_wave(base: Image.Image, anchor_y: int, amplitude_px: float) -> Callable[[float], Image.Image]:
+    """Shear the protruding rows horizontally while keeping their height and the anchor intact."""
+    width = base.width
+    top = base.crop((0, 0, width, anchor_y))
+    pixels = np.asarray(top.convert("RGBa"))
+    occupied = pixels[:, :, 3] > 0
+    left = np.argmax(occupied, axis=1)
+    right = np.argmax(occupied[:, ::-1], axis=1)
+    room = np.maximum(0, np.minimum(left, right) - 6)
+    height_weight = (1.0 - np.arange(anchor_y, dtype=np.float32) / anchor_y) ** 1.5
+    amplitude = np.minimum(abs(amplitude_px) * 1.55 * height_weight, room).astype(np.float32)
+    rows = np.arange(anchor_y)[:, None]
+    columns = np.arange(width, dtype=np.float32)[None, :]
+    edge_y = np.minimum(rows, anchor_y - 1 - rows)
+    glint_guard = np.clip((edge_y - 5) / 10.0, 0.0, 1.0).astype(np.float32)
+
+    anchors = []
+    for x in np.linspace(28, width - 29, 11, dtype=int):
+        edge = np.flatnonzero(pixels[:, x, 3] >= 128)
+        if edge.size and 14 <= edge[0] < anchor_y - 12:
+            anchors.append((int(x), int(edge[0]), 5))
+
+    def render(t: float) -> Image.Image:
+        theta = 2.0 * math.pi * t
+        phase = theta - 2.2 * height_weight
+        shift = amplitude * (0.80 * np.sin(phase) + 0.20 * np.sin(2.0 * phase + 0.65))
+        sample_x = np.clip(columns - shift[:, None], 0.0, width - 1.0)
+        x0 = sample_x.astype(np.int32)
+        mix = (sample_x - x0.astype(np.float32))[:, :, None]
+        warped = pixels[rows, x0] * (1.0 - mix) + pixels[rows, np.minimum(x0 + 1, width - 1)] * mix
+        upper = Image.frombytes("RGBa", top.size, (warped + 0.5).astype(np.uint8).tobytes()).convert("RGBA")
+        frame = base.copy()
+        frame.paste(upper, (0, 0))
+
+        glints = Image.new("RGBA", top.size)
+        _draw_sparkles(glints, t, [(x + round(float(shift[y])), y, r) for x, y, r in anchors])
+        glint_alpha = np.asarray(glints.getchannel("A")) * glint_guard
+        glints.putalpha(Image.fromarray(np.rint(glint_alpha).astype(np.uint8)))
+        frame.alpha_composite(glints)
+        return frame
+
+    return render
+
+
+def _prepare_halo_breath(base: Image.Image) -> Callable[[float], Image.Image]:
+    """Animate the lighting around a fixed silhouette, leaving the pendant geometry intact."""
+    rgba = np.array(base)
+    alpha = base.getchannel("A")
+    w, h = base.size
+    x = np.arange(w, dtype=np.float32)[None, :]
+    y = np.arange(h, dtype=np.float32)[:, None]
+    distance = np.minimum(np.minimum(x, w - 1 - x), np.minimum(y, h - 1 - y))
+    guard = np.clip((distance - 5.0) / 12.0, 0.0, 1.0)
+    near = np.asarray(alpha.filter(ImageFilter.GaussianBlur(2.4)), dtype=np.float32) * guard
+    far = np.asarray(alpha.filter(ImageFilter.GaussianBlur(6.0)), dtype=np.float32) * guard
+    diagonal = np.float32(2.0 * math.pi) * (0.68 * x / w + 0.32 * y / h)
+    visible = rgba[:, :, 3] > 0
+    tint = np.array([255, 231, 184], dtype=np.float32)
+    colors = rgba[visible, :3].astype(np.float32)
+
+    def render(t: float) -> Image.Image:
+        theta = 2.0 * math.pi * t
+        flow = 0.5 + 0.5 * np.cos(diagonal - theta)
+        breath = 0.5 + 0.5 * math.sin(theta)
+        glow_alpha = near * (0.20 + 0.42 * flow**3) + far * (0.16 + 0.18 * breath)
+        halo = Image.new("RGBA", base.size, (255, 210, 131))
+        halo.putalpha(Image.fromarray(np.minimum(glow_alpha + 0.5, 255.0).astype(np.uint8)))
+        _feather_pendant_overflow(halo)
+
+        sweep = (0.035 * breath + 0.32 * flow[visible] ** 12)[:, None]
+        lit = rgba.copy()
+        lit[visible, :3] = np.clip(colors + (tint - colors) * sweep + 0.5, 0, 255).astype(np.uint8)
+        halo.alpha_composite(Image.fromarray(lit))
+        return halo
+
+    return render
+
+
+def _loop_phases(frames: int) -> Iterator[float]:
+    return (i / frames for i in range(frames))
+
+
+def _feather_pendant_overflow(frame: Image.Image) -> None:
+    """Fade only the columns spilling past the top of the forbidden box."""
+    rect = COVER_PENDANT_FORBIDDEN_RECT
+    alpha = frame.getchannel("A")
+    spill = alpha.crop((rect.x, rect.y, rect.right, rect.y + 1)).point(lambda value: 255 if value else 0)
+    if not spill.getbbox():
+        return
+    spill_soft = spill.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(2))
+    coverage = np.maximum(np.asarray(spill), np.asarray(spill_soft)).astype(np.float32) / 255.0
+    fade = np.linspace(0.0, 1.0, 10, dtype=np.float32)[:, None]
+    box = (rect.x, rect.y - 10, rect.right, rect.y)
+    weight = 1.0 - coverage * (fade * fade * (3.0 - 2.0 * fade))
+    strip = np.asarray(alpha.crop(box)) * weight
+    alpha.paste(Image.fromarray(np.rint(strip).astype(np.uint8)), box)
+    frame.putalpha(alpha)
+
+
+def _pack_sequence_zip(
+    render_frames: Callable[[], Iterable[Image.Image]],
+    out_zip: Path,
+    max_bytes: int,
+    color_budgets: Iterable[int],
+    *,
+    pendant: bool,
+    min_quality: int,
+    max_quality: int,
+    preserve_alpha: bool = False,
+) -> tuple[int, int]:
+    """Publish the first successful palette budget, leaving existing output intact on failure."""
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    forbidden_box = COVER_PENDANT_FORBIDDEN_RECT.box
+    with tempfile.TemporaryDirectory(dir=out_zip.parent) as tmpdir:
+        candidate = Path(tmpdir) / "sequence.zip"
+        for attempt, colors in enumerate(color_budgets):
+            with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                for i, frame in enumerate(render_frames(), start=1):
+                    if pendant:
+                        frame.paste((0, 0, 0, 0), forbidden_box)
+                    quantized, _ = quantize_pil_rgba(
+                        frame, max_colors=colors, min_quality=min_quality, max_quality=max_quality,
+                        dithering=0.5 if attempt == 0 else 0.0,
+                    )
+                    if preserve_alpha:
+                        quantized = quantized.convert("RGBA")
+                        quantized.putalpha(frame.getchannel("A"))
+                    elif pendant and quantized.crop(forbidden_box).convert("RGBA").getchannel("A").getbbox():
+                        quantized = quantized.convert("RGBA")
+                        quantized.paste((0, 0, 0, 0), forbidden_box)
+                    data = BytesIO()
+                    quantized.save(data, format="PNG", optimize=True, compress_level=9)
+                    archive.writestr(f"{i:05d}.png", data.getvalue())
+            zip_bytes = candidate.stat().st_size
+            if zip_bytes <= max_bytes:
+                candidate.replace(out_zip)
+                return zip_bytes, colors
+    raise ValueError(
+        f"序列帧 ZIP 降至 {colors} 色后仍为 {zip_bytes / 2**20:.2f} MB，"
+        f"超过 {max_bytes / 2**20:.2f} MB 上限。请减少帧数或简化画面。"
+    )
+
+
 def generate_animated_pendant_zip(
     pendant_png_path: Optional[Path | str],
     out_zip_path: Path | str,
@@ -811,44 +976,37 @@ def generate_animated_pendant_zip(
                 "建议直接传 `none` 作为输入（并配 `--static-out` 导出静态回退挂件），避免静态与动态烟花重叠。"
             )
 
-    base_img, _ = clear_forbidden_rect(base_img, COVER_PENDANT_FORBIDDEN_RECT)
-    bbox = base_img.getbbox() or (0, 0, COVER_PENDANT_SIZE[0], 342)
+    base_img.paste((0, 0, 0, 0), COVER_PENDANT_FORBIDDEN_RECT.box)
+    bbox = base_img.getbbox() or (0, 0, COVER_PENDANT_SIZE[0], COVER_PENDANT_FORBIDDEN_RECT.y)
     pivot_x = (bbox[0] + bbox[2]) / 2.0
     pivot_y = (bbox[1] + bbox[3]) / 2.0
     rim_pivot_y = float(min(max(bbox[3], 180), COVER_PENDANT_FORBIDDEN_RECT.y))
 
-    # Pre-guard rigid/elastic motions so swing/scale/bounce never pushes the pendant past outer canvas edges
-    if (
-        not is_procedural_input
-        and base_img.getbbox() is not None
-        and motion in ("float", "float_sparkle", "swing", "pulse", "bounce_peek", "sparkle_breathe", "elastic_swing", "gold_explosion")
-    ):
-        use_rim = motion in ("bounce_peek", "sparkle_breathe", "elastic_swing", "gold_explosion")
-        py_piv = rim_pivot_y if use_rim else pivot_y
-        scale_max = {"pulse": 1.025, "bounce_peek": 1.036, "sparkle_breathe": 1.039, "elastic_swing": 1.018, "gold_explosion": 1.042}.get(motion, 1.0)
-        rot_deg = {"swing": abs(swing_deg), "bounce_peek": abs(swing_deg) * 1.35, "elastic_swing": abs(swing_deg) * 1.92, "gold_explosion": abs(swing_deg) * 1.2}.get(motion, 0.0)
-        rot_rad = math.radians(rot_deg)
-        dy_up = {"float": abs(amplitude_px), "float_sparkle": abs(amplitude_px), "bounce_peek": abs(amplitude_px) * 1.45, "sparkle_breathe": abs(amplitude_px) * 0.55, "elastic_swing": abs(amplitude_px) * 0.65, "gold_explosion": abs(amplitude_px) * 1.45}.get(motion, 0.0)
-        dx_l = max(0.0, pivot_x - bbox[0])
-        dx_r = max(0.0, bbox[2] - pivot_x)
-        dy_u = max(0.0, py_piv - bbox[1])
-        dy_d = max(0.0, bbox[3] - py_piv)
-        reach_l = dx_l * scale_max * math.cos(rot_rad) + max(dy_u, dy_d) * scale_max * math.sin(rot_rad)
-        reach_r = dx_r * scale_max * math.cos(rot_rad) + max(dy_u, dy_d) * scale_max * math.sin(rot_rad)
-        reach_u = dy_u * scale_max * math.cos(rot_rad) + max(dx_l, dx_r) * scale_max * math.sin(rot_rad) + dy_up
-        pad_edge = 6.0
-        avail_l = max(1.0, pivot_x - pad_edge)
-        avail_r = max(1.0, (COVER_PENDANT_SIZE[0] - pad_edge) - pivot_x)
-        avail_u = max(1.0, py_piv - pad_edge)
-        pre_scale = min(1.0, avail_l / max(1.0, reach_l), avail_r / max(1.0, reach_r), avail_u / max(1.0, reach_u))
-        if pre_scale < 0.998:
-            pre_scale = max(0.88, pre_scale)
-            base_img = _render_transformed_pendant(base_img, scale_x=pre_scale, scale_y=pre_scale, pivot_x=pivot_x, pivot_y=py_piv)
-            base_img, _ = clear_forbidden_rect(base_img, COVER_PENDANT_FORBIDDEN_RECT)
-            bbox = base_img.getbbox() or (0, 0, COVER_PENDANT_SIZE[0], 342)
-            pivot_x = (bbox[0] + bbox[2]) / 2.0
-            pivot_y = (bbox[1] + bbox[3]) / 2.0
-            rim_pivot_y = float(min(max(bbox[3], 180), COVER_PENDANT_FORBIDDEN_RECT.y))
+    # Bounds for the existing rigid and elastic curves, in units of amplitude, swing and scale.
+    shift, swing, growth = {
+        "float": (1.0, 0.0, 0.0),
+        "float_sparkle": (1.0, 0.0, 0.0),
+        "swing": (0.0, 1.0, 0.0),
+        "pulse": (0.0, 0.0, 0.025),
+        "bounce_peek": (1.15 * 1.28, 1.35, 0.036),
+        "sparkle_breathe": (0.55, 0.0, 0.032),
+        "elastic_swing": (0.65, 1.55 * 1.24, 0.018),
+        "gold_explosion": (1.15 * 1.30, 1.2, 0.042),
+    }.get(motion, (0.0, 0.0, 0.0))
+    use_rim = motion in ("bounce_peek", "sparkle_breathe", "elastic_swing", "gold_explosion")
+    motion_limit = _pendant_motion_limit(
+        bbox, pivot_x, rim_pivot_y if use_rim else pivot_y, shift * amplitude_px, swing * swing_deg, growth,
+    )
+    eff_amp = amplitude_px * motion_limit
+    eff_swing_deg = swing_deg * motion_limit
+    eff_scale_delta = growth * motion_limit
+
+    contour_renderer = None
+    if motion == "ribbon_wave":
+        anchor_y = max(1, min(COVER_IN_PENDANT_RECT.y, bbox[3] - 1))
+        contour_renderer = _prepare_ribbon_wave(base_img, anchor_y, amplitude_px)
+    elif motion == "halo_breath":
+        contour_renderer = _prepare_halo_breath(base_img)
 
     # Precompute mesh grids if wing_flap is requested
     wing_precomp = None
@@ -893,175 +1051,150 @@ def generate_animated_pendant_zip(
         (994, 1180, 14),
     ]
 
-    out_zip = Path(out_zip_path)
-    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    def render_frames() -> Iterator[Image.Image]:
+        for t in _loop_phases(frames):
+            theta = 2.0 * math.pi * t
 
-    def _render_and_pack(color_budget: int) -> int:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp_path = Path(tmpdir)
-            frame_files: list[Path] = []
-
-            for i in range(frames):
-                t = i / float(frames)
-                theta = 2.0 * math.pi * t
-                frame = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
-
-                if motion in ("float", "float_sparkle"):
-                    dy = int(round(amplitude_px * math.sin(theta)))
-                    _composite_clipped(frame, base_img, 0, max(-bbox[1], dy))
-                    if motion == "float_sparkle":
-                        _draw_sparkles(frame, t, sparkle_anchors, soft_halo=True)
-                elif motion == "swing":
-                    angle = swing_deg * math.sin(theta)
-                    rotated = base_img.rotate(
-                        angle,
-                        resample=Image.Resampling.BICUBIC,
-                        center=(pivot_x, pivot_y),
-                    )
-                    frame.alpha_composite(rotated)
-                elif motion == "pulse":
-                    scale = 1.0 + 0.025 * math.sin(theta)
-                    frame = _render_transformed_pendant(
-                        base_img,
-                        scale_x=scale,
-                        scale_y=scale,
-                        pivot_x=pivot_x,
-                        pivot_y=pivot_y,
-                    )
-                elif motion == "bounce_peek":
-                    bounce = math.sin(theta) - 0.28 * math.sin(2.0 * theta)
-                    dy = -amplitude_px * 1.15 * bounce
-                    sy = 1.0 + 0.036 * bounce
-                    sx = 1.0 - 0.018 * bounce
-                    angle = (swing_deg * 1.35) * math.sin(theta + 0.35)
-                    frame = _render_transformed_pendant(
-                        base_img,
-                        scale_x=sx,
-                        scale_y=sy,
-                        angle_deg=angle,
-                        dy=max(-float(bbox[1]), dy),
-                        pivot_x=pivot_x,
-                        pivot_y=rim_pivot_y,
-                    )
-                    _draw_sparkles(
-                        frame,
-                        t,
-                        sparkle_anchors,
-                        palette=((255, 242, 182), (255, 210, 145)),
-                        soft_halo=True,
-                    )
-                elif motion == "sparkle_breathe":
-                    breath = math.sin(theta) + 0.22 * math.cos(2.0 * theta)
-                    scale = 1.0 + 0.032 * breath
-                    dy = amplitude_px * 0.55 * math.sin(theta)
-                    frame = _render_transformed_pendant(
-                        base_img,
-                        scale_x=scale,
-                        scale_y=scale,
-                        dy=max(-float(bbox[1]), dy),
-                        pivot_x=pivot_x,
-                        pivot_y=rim_pivot_y,
-                    )
-                    _draw_sparkles(
-                        frame,
-                        t,
-                        rich_sparkle_anchors,
-                        palette=((255, 244, 195), (255, 214, 118), (235, 246, 255)),
-                        soft_halo=True,
-                    )
-                elif motion == "elastic_swing":
-                    elastic = math.sin(theta) + 0.24 * math.sin(3.0 * theta)
-                    angle = (swing_deg * 1.55) * elastic
-                    dy = amplitude_px * 0.65 * math.cos(2.0 * theta)
-                    scale = 1.0 + 0.018 * math.sin(2.0 * theta)
-                    frame = _render_transformed_pendant(
-                        base_img,
-                        scale_x=scale,
-                        scale_y=scale,
-                        angle_deg=angle,
-                        dy=max(-float(bbox[1]), dy),
-                        pivot_x=pivot_x,
-                        pivot_y=rim_pivot_y,
-                    )
-                    _draw_sparkles(
-                        frame,
-                        t,
-                        rich_sparkle_anchors,
-                        palette=((255, 224, 130), (140, 232, 255), (255, 166, 226)),
-                        soft_halo=True,
-                    )
-                elif motion == "wing_flap":
-                    assert wing_precomp is not None
-                    base_f, gx, gy, rx, sign_x = wing_precomp
-                    frame = _warp_wing_flap_frame(base_f, gx, gy, rx, sign_x, theta, amplitude_px)
-                    _draw_sparkles(
-                        frame,
-                        t,
-                        wing_tip_sparkles,
-                        palette=((255, 242, 175), (255, 206, 84), (255, 255, 242)),
-                        soft_halo=True,
-                    )
-                elif motion == "firework_burst":
-                    # True physical full-width + 3-sided cascading fireworks (ZERO base-image scaling bounce!)
-                    fw_layer = _render_pendant_firework_burst_layer(t)
-                    frame = Image.alpha_composite(base_img, fw_layer)
-                elif motion == "gold_explosion":
-                    # 3D outward-erupting golden foil burst behind + elastic impact bounce on hero pendant!
-                    burst_layer = _render_pendant_gold_explosion_layer(t)
-                    imp = math.sin(theta) - 0.30 * math.sin(2.0 * theta)
-                    sy = 1.0 + 0.042 * imp
-                    sx = 1.0 - 0.022 * imp
-                    dy = -amplitude_px * 1.15 * imp
-                    ang = (swing_deg * 1.2) * math.sin(theta + 0.25)
-                    hero = _render_transformed_pendant(
-                        base_img,
-                        scale_x=sx,
-                        scale_y=sy,
-                        angle_deg=ang,
-                        dy=max(-float(bbox[1]), dy),
-                        pivot_x=pivot_x,
-                        pivot_y=rim_pivot_y,
-                    )
-                    frame = Image.alpha_composite(burst_layer, hero)
-                    _draw_sparkles(
-                        frame,
-                        t,
-                        rich_sparkle_anchors,
-                        palette=((255, 244, 185), (255, 208, 86)),
-                        soft_halo=True,
-                    )
-
-                # Hard guarantee: clear official forbidden center box on EVERY single frame
-                frame, _ = clear_forbidden_rect(frame, COVER_PENDANT_FORBIDDEN_RECT)
-                q_frame, _ = quantize_pil_rgba(
-                    frame,
-                    max_colors=color_budget,
-                    min_quality=45,
-                    max_quality=92,
-                    dithering=0.5,
+            if contour_renderer is not None:
+                frame = contour_renderer(t)
+            elif motion in ("float", "float_sparkle"):
+                frame = Image.new("RGBA", COVER_PENDANT_SIZE)
+                dy = int(round(eff_amp * math.sin(theta)))
+                _composite_clipped(frame, base_img, 0, dy)
+                if motion == "float_sparkle":
+                    _draw_sparkles(frame, t, sparkle_anchors, soft_halo=True)
+            elif motion == "swing":
+                angle = eff_swing_deg * math.sin(theta)
+                frame = base_img.rotate(
+                    angle,
+                    resample=Image.Resampling.BICUBIC,
+                    center=(pivot_x, pivot_y),
                 )
-                fpath = tmp_path / f"{i + 1:05d}.png"
-                q_frame.save(fpath, format="PNG", optimize=True, compress_level=9)
-                frame_files.append(fpath)
+            elif motion == "pulse":
+                scale = 1.0 + eff_scale_delta * (0.5 + 0.5 * math.sin(theta))
+                frame = _render_transformed_pendant(
+                    base_img,
+                    scale_x=scale,
+                    scale_y=scale,
+                    pivot_x=pivot_x,
+                    pivot_y=pivot_y,
+                )
+            elif motion == "bounce_peek":
+                bounce = math.sin(theta) - 0.28 * math.sin(2.0 * theta)
+                dy = -eff_amp * 1.15 * bounce
+                stretch = 0.5 + 0.5 * bounce / 1.28
+                sy = 1.0 + eff_scale_delta * stretch
+                sx = 1.0 + 0.5 * eff_scale_delta * (1.0 - stretch)
+                angle = (eff_swing_deg * 1.35) * math.sin(theta + 0.35)
+                frame = _render_transformed_pendant(
+                    base_img,
+                    scale_x=sx,
+                    scale_y=sy,
+                    angle_deg=angle,
+                    dy=dy,
+                    pivot_x=pivot_x,
+                    pivot_y=rim_pivot_y,
+                )
+                _draw_sparkles(
+                    frame,
+                    t,
+                    sparkle_anchors,
+                    palette=((255, 242, 182), (255, 210, 145)),
+                    soft_halo=True,
+                )
+            elif motion == "sparkle_breathe":
+                breath = math.sin(theta) + 0.22 * math.cos(2.0 * theta)
+                scale = 1.0 + eff_scale_delta * (0.5 + 0.5 * breath / 1.22)
+                dy = eff_amp * 0.55 * math.sin(theta)
+                frame = _render_transformed_pendant(
+                    base_img,
+                    scale_x=scale,
+                    scale_y=scale,
+                    dy=dy,
+                    pivot_x=pivot_x,
+                    pivot_y=rim_pivot_y,
+                )
+                _draw_sparkles(
+                    frame,
+                    t,
+                    rich_sparkle_anchors,
+                    palette=((255, 244, 195), (255, 214, 118), (235, 246, 255)),
+                    soft_halo=True,
+                )
+            elif motion == "elastic_swing":
+                elastic = math.sin(theta) + 0.24 * math.sin(3.0 * theta)
+                angle = (eff_swing_deg * 1.55) * elastic
+                dy = eff_amp * 0.65 * math.cos(2.0 * theta)
+                scale = 1.0 + eff_scale_delta * (0.5 + 0.5 * math.sin(2.0 * theta))
+                frame = _render_transformed_pendant(
+                    base_img,
+                    scale_x=scale,
+                    scale_y=scale,
+                    angle_deg=angle,
+                    dy=dy,
+                    pivot_x=pivot_x,
+                    pivot_y=rim_pivot_y,
+                )
+                _draw_sparkles(
+                    frame,
+                    t,
+                    rich_sparkle_anchors,
+                    palette=((255, 224, 130), (140, 232, 255), (255, 166, 226)),
+                    soft_halo=True,
+                )
+            elif motion == "wing_flap":
+                assert wing_precomp is not None
+                base_f, gx, gy, rx, sign_x = wing_precomp
+                frame = _warp_wing_flap_frame(base_f, gx, gy, rx, sign_x, theta, amplitude_px)
+                _draw_sparkles(
+                    frame,
+                    t,
+                    wing_tip_sparkles,
+                    palette=((255, 242, 175), (255, 206, 84), (255, 255, 242)),
+                    soft_halo=True,
+                )
+            elif motion == "firework_burst":
+                # True physical full-width + 3-sided cascading fireworks (ZERO base-image scaling bounce!)
+                fw_layer = _render_pendant_firework_burst_layer(t)
+                frame = Image.alpha_composite(base_img, fw_layer)
+            else:  # gold_explosion
+                # 3D outward-erupting golden foil burst behind + elastic impact bounce on hero pendant!
+                burst_layer = _render_pendant_gold_explosion_layer(t)
+                imp = math.sin(theta) - 0.30 * math.sin(2.0 * theta)
+                stretch = 0.5 + 0.5 * imp / 1.30
+                sy = 1.0 + eff_scale_delta * stretch
+                sx = 1.0 + 0.52 * eff_scale_delta * (1.0 - stretch)
+                dy = -eff_amp * 1.15 * imp
+                ang = (eff_swing_deg * 1.2) * math.sin(theta + 0.25)
+                hero = _render_transformed_pendant(
+                    base_img,
+                    scale_x=sx,
+                    scale_y=sy,
+                    angle_deg=ang,
+                    dy=dy,
+                    pivot_x=pivot_x,
+                    pivot_y=rim_pivot_y,
+                )
+                frame = Image.alpha_composite(burst_layer, hero)
+                _draw_sparkles(
+                    frame,
+                    t,
+                    rich_sparkle_anchors,
+                    palette=((255, 244, 185), (255, 208, 86)),
+                    soft_halo=True,
+                )
 
-            with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-                for fp in frame_files:
-                    zf.write(fp, arcname=fp.name)
+            if motion in ("wing_flap", "ribbon_wave"):
+                _feather_pendant_overflow(frame)
+            yield frame
 
-        return out_zip.stat().st_size
-
-    used_colors = quantize_colors
-    zip_bytes = _render_and_pack(used_colors)
-    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES and used_colors > 112:
-        used_colors = 112
-        zip_bytes = _render_and_pack(used_colors)
-    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES and used_colors > 64:
-        used_colors = 64
-        zip_bytes = _render_and_pack(used_colors)
-    if zip_bytes > COVER_PENDANT_SEQ_MAX_ZIP_BYTES:
-        raise ValueError(
-            f"动态挂件序列帧 ZIP 大小 ({zip_bytes / 1024 / 1024:.2f} MB) 超过微信 20MB 限制，请减少帧数或颜色数。"
-        )
+    out_zip = Path(out_zip_path)
+    budgets = (quantize_colors, *(colors for colors in (112, 64) if colors < quantize_colors))
+    zip_bytes, used_colors = _pack_sequence_zip(
+        render_frames, out_zip, COVER_PENDANT_SEQ_MAX_ZIP_BYTES, budgets,
+        pendant=True, min_quality=45, max_quality=92,
+        preserve_alpha=motion in ("ribbon_wave", "halo_breath"),
+    )
 
     res = {
         "path": str(out_zip),
@@ -1079,7 +1212,7 @@ def generate_animated_pendant_zip(
             peak_frame = Image.alpha_composite(base_img, _render_pendant_firework_burst_layer(0.32))
         else:
             peak_frame = base_img.copy()
-        peak_frame, _ = clear_forbidden_rect(peak_frame, COVER_PENDANT_FORBIDDEN_RECT)
+        peak_frame.paste((0, 0, 0, 0), COVER_PENDANT_FORBIDDEN_RECT.box)
         res["static_pendant"] = save_png_under_limit(
             peak_frame, Path(static_out_path), max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True
         )
@@ -1115,37 +1248,114 @@ def pack_external_sequence_frames(
     )
 
     out_zip = Path(out_zip_path)
-    out_zip.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_path = Path(tmpdir)
-        for idx, src_p in enumerate(pngs):
+    def load_frames() -> Iterator[Image.Image]:
+        for src_p in pngs:
             im = load_rgba(src_p)
             if fix_rive_1px and im.width > 2:
                 im = im.crop((1, 0, im.width, im.height))
             if im.size != target_size:
                 im = im.resize(target_size, Image.Resampling.LANCZOS)
-            if target_type == "cover_pendant":
-                im, _ = clear_forbidden_rect(im, COVER_PENDANT_FORBIDDEN_RECT)
-            q_im, _ = quantize_pil_rgba(im, max_colors=quantize_colors, min_quality=50, max_quality=95, dithering=0.5)
-            q_im.save(tmp_path / f"{idx + 1:05d}.png", format="PNG", optimize=True, compress_level=9)
+            yield im
 
-        with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-            for fp in sorted(tmp_path.glob("*.png")):
-                zf.write(fp, arcname=fp.name)
-
-    zip_bytes = out_zip.stat().st_size
-    if zip_bytes > max_zip_bytes:
-        raise ValueError(f"ZIP 体积 ({zip_bytes} bytes) 超过上限 ({max_zip_bytes} bytes)。")
+    budgets = (quantize_colors, *(colors for colors in (192, 128, 96, 64) if colors < quantize_colors))
+    zip_bytes, used_colors = _pack_sequence_zip(
+        load_frames, out_zip, max_zip_bytes, budgets,
+        pendant=target_type == "cover_pendant", min_quality=50, max_quality=95,
+    )
 
     return {
         "path": str(out_zip),
         "frames": len(pngs),
         "target_type": target_type,
         "fix_rive_1px": fix_rive_1px,
+        "quantize_colors": used_colors,
         "zip_bytes": zip_bytes,
         "size_mb": round(zip_bytes / 1024 / 1024, 2),
     }
+
+
+VideoLoopMode = Literal["cut", "crossfade", "pingpong", "auto"]
+
+
+def _probe_source_video(path: Path | str) -> tuple[int, int, Optional[Fraction], float]:
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        return 0, 0, None, 0.0
+    probe = subprocess.run(
+        [
+            ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,duration:format=duration",
+            "-of", "json", str(path),
+        ],
+        capture_output=True, text=True,
+    )
+    if probe.returncode != 0:
+        return 0, 0, None, 0.0
+    try:
+        info = json.loads(probe.stdout)
+    except ValueError:
+        return 0, 0, None, 0.0
+    stream = (info.get("streams") or [{}])[0]
+    fps = None
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            rate = Fraction(stream.get(key, "0"))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if rate >= 1:
+            fps = rate
+            break
+    duration = 0.0
+    for entry in (stream, info.get("format", {})):
+        try:
+            value = float(entry.get("duration", 0))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value) and value > 0:
+            duration = value
+            break
+    return int(stream.get("width") or 0), int(stream.get("height") or 0), fps, duration
+
+
+def _sample_loop_seam(ffmpeg_bin: str, path: Path | str, fps: Fraction, frames: int) -> float:
+    sample_bytes = 64 * 64 * 3
+    proc = subprocess.run(
+        [
+            ffmpeg_bin, "-v", "error", "-i", str(path), "-map", "0:v:0", "-frames:v", "2",
+            "-vf", f"fps={fps},select='eq(n,0)+eq(n,{frames - 1})',setpts=N,scale=64:64:flags=area",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-threads", "1", "pipe:1",
+        ],
+        capture_output=True,
+    )
+    if proc.returncode != 0 or len(proc.stdout) != 2 * sample_bytes:
+        return math.inf
+    first, last = np.frombuffer(proc.stdout, dtype=np.uint8).reshape(2, sample_bytes).astype(np.int16)
+    return float(np.abs(first - last).mean())
+
+
+def _build_loop_filter(loop_mode: VideoLoopMode, frames: int, fade_frames: int, fps: Fraction) -> str:
+    if loop_mode == "pingpong":
+        first_half = (frames + 1) // 2
+        second_half = frames // 2
+        return (
+            f"tpad=stop_mode=clone:stop={first_half},trim=end_frame={first_half},split[forward][back];"
+            f"[back]trim=end_frame={second_half},reverse,setpts=PTS-STARTPTS[reverse];"
+            f"[forward][reverse]concat=n=2:v=1:a=0,settb=expr=1/({fps}),setpts=N"
+        )
+
+    # Keep the source middle, then blend the extra tail into the omitted head.
+    # The next cycle begins one source frame after the last frame of the head.
+    progress = f"(T*({fps})/{fade_frames - 1})"
+    mix = f"({progress}*{progress}*(3-2*{progress}))"
+    return (
+        f"split=3[head_in][middle_in][tail_in];"
+        f"[head_in]trim=end_frame={fade_frames},setpts=PTS-STARTPTS[head];"
+        f"[middle_in]trim=start_frame={fade_frames}:end_frame={frames},setpts=PTS-STARTPTS[middle];"
+        f"[tail_in]trim=start_frame={frames}:end_frame={frames + fade_frames},setpts=PTS-STARTPTS[tail];"
+        f"[tail][head]blend=all_expr='A*(1-{mix})+B*{mix}':shortest=1[seam];"
+        f"[middle][seam]concat=n=2:v=1:a=0,settb=expr=1/({fps}),setpts=N"
+    )
 
 
 def transcode_video_for_wechat(
@@ -1155,8 +1365,10 @@ def transcode_video_for_wechat(
     duration_sec: Optional[float] = None,
     keep_audio: Optional[bool] = None,
     fit_mode: Literal["auto", "crop", "extend"] = "auto",
+    fps: Optional[float] = None,
+    loop_mode: VideoLoopMode = "cut",
 ) -> dict:
-    """Transcode AI/AE video to strict WeChat specs (H.264, yuv420p, <=3000k / <=1600k, 44.1kHz AAC-LC for story)."""
+    """Transcode AI/AE video to WeChat specs with an optional frame-accurate loop."""
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise RuntimeError("未找到 ffmpeg，请先安装（macOS: brew install ffmpeg；Windows: winget install Gyan.FFmpeg）")
@@ -1168,40 +1380,48 @@ def transcode_video_for_wechat(
     clip_dur = min(duration_sec, max_dur) if duration_sec else max_dur
     if mode == "cover":
         clip_dur = max(spec["min_duration"], clip_dur)
+    if not math.isfinite(clip_dur) or clip_dur <= 0.0:
+        raise ValueError("视频时长必须为有限正数。")
+    if loop_mode not in ("cut", "crossfade", "pingpong", "auto"):
+        raise ValueError(f"未知视频循环模式: {loop_mode}")
+    max_fps = COVER_VIDEO_SPEC["max_fps"]
+    if fps is not None and not (1.0 <= fps <= max_fps):
+        raise ValueError(f"视频帧率需在 1~{max_fps:g}fps 之间（当前: {fps}）。")
 
     target_kbps = spec["target_bitrate_kbps"]
-    max_kbps = spec["max_bitrate_kbps"] - (160 if use_audio else 50)
+    max_kbps = spec["max_bitrate_kbps"] - (220 if use_audio else 200)
+    target_kbps = min(target_kbps, max_kbps)
+    src_w, src_h, src_fps, src_dur = _probe_source_video(input_video_path)
+    if fps is None:
+        rate = min(src_fps or Fraction(24), Fraction(max_fps))
+    else:
+        rate = Fraction(str(fps)).limit_denominator(100_000)
 
-    src_w = src_h = 0
+    min_frames = max(1, math.ceil(spec.get("min_duration", 0) * rate))
+    max_frames = math.floor(max_dur * rate)
+    frames = min(max_frames, max(min_frames, round(clip_dur * rate)))
+    fade_dur = min(0.45, clip_dur * 0.2)
+    fade_frames = max(2, math.floor(fade_dur * rate))
+    effective_loop_mode = loop_mode
+    if loop_mode == "auto":
+        cut_frames = math.ceil(clip_dur * rate)
+        if src_dur >= clip_dur and _sample_loop_seam(ffmpeg_bin, input_video_path, rate, cut_frames) <= 4.0:
+            effective_loop_mode = "cut"
+        else:
+            effective_loop_mode = "crossfade"
+    if effective_loop_mode == "crossfade" and (
+        fade_frames >= frames or src_dur < max(clip_dur + fade_dur, (frames + fade_frames) / rate)
+    ):
+        effective_loop_mode = "pingpong"
+    if effective_loop_mode == "pingpong" and frames < 2:
+        effective_loop_mode = "cut"
+
     crop_x_pct = crop_y_pct = 0.0
-    ffprobe_bin = shutil.which("ffprobe")
-    if ffprobe_bin:
-        probe = subprocess.run(
-            [
-                ffprobe_bin,
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=width,height",
-                "-of",
-                "json",
-                str(input_video_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 0:
-            v_streams = json.loads(probe.stdout).get("streams", [])
-            if v_streams:
-                src_w = int(v_streams[0].get("width") or 0)
-                src_h = int(v_streams[0].get("height") or 0)
-                if src_w > 0 and src_h > 0:
-                    src_ratio = src_w / float(src_h)
-                    dst_ratio = tw / float(th)
-                    crop_x_pct = round(max(0.0, (1.0 - dst_ratio / src_ratio) * 100.0), 1)
-                    crop_y_pct = round(max(0.0, (1.0 - src_ratio / dst_ratio) * 100.0), 1)
+    if src_w > 0 and src_h > 0:
+        src_ratio = src_w / float(src_h)
+        dst_ratio = tw / float(th)
+        crop_x_pct = round(max(0.0, (1.0 - dst_ratio / src_ratio) * 100.0), 1)
+        crop_y_pct = round(max(0.0, (1.0 - src_ratio / dst_ratio) * 100.0), 1)
 
     use_extend = fit_mode == "extend" or (fit_mode == "auto" and crop_x_pct > 6.0)
     fit_mode_used = "extend" if fit_mode == "extend" else ("auto->extend" if use_extend else ("crop" if fit_mode == "crop" else "auto->crop"))
@@ -1215,22 +1435,29 @@ def transcode_video_for_wechat(
             f"[bg]scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
             f"crop={tw}:{th},boxblur=20:2[bgb];"
             f"[fg]scale={tw}:{th}:force_original_aspect_ratio=decrease:out_range=tv[fgb];"
-            f"[bgb][fgb]overlay=(W-w)/2:(H-h)/2,fps=24,format=yuv420p"
+            f"[bgb][fgb]overlay=(W-w)/2:(H-h)/2"
         )
     else:
         vf = (
             f"scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
-            f"crop={tw}:{th},fps=24,format=yuv420p"
+            f"crop={tw}:{th}"
         )
+    vf += f",fps={rate},setsar=1,format=yuv420p"
+    if effective_loop_mode != "cut":
+        vf += "," + _build_loop_filter(effective_loop_mode, frames, fade_frames, rate)
+        clip_dur = frames / float(rate)
+
     cmd = [
         ffmpeg_bin,
         "-y",
         "-i",
         str(input_video_path),
         "-t",
-        f"{clip_dur:.2f}",
+        f"{clip_dur:.6f}",
         "-vf",
         vf,
+        "-r",
+        str(rate),
         "-c:v",
         "libx264",
         "-profile:v",
@@ -1244,7 +1471,9 @@ def transcode_video_for_wechat(
         "-maxrate",
         f"{max_kbps}k",
         "-bufsize",
-        f"{max_kbps * 2}k",
+        f"{max_kbps // 10}k",
+        "-x264-params",
+        "vbv-init=0.5",
     ]
     if use_audio:
         cmd += ["-c:a", "aac", "-profile:a", "aac_low", "-b:a", "96k", "-ar", "44100", "-ac", "2"]
@@ -1265,15 +1494,42 @@ def transcode_video_for_wechat(
         "crop_x_pct": crop_x_pct,
         "crop_y_pct": crop_y_pct,
         "audio_kept": use_audio,
+        "effective_fps": float(rate),
+        "effective_loop_mode": effective_loop_mode,
         "bytes": out_mp4.stat().st_size,
         "size_kb": round(out_mp4.stat().st_size / 1024, 1),
     }
 
 
-def _screen_blend(base_rgb: np.ndarray, fx_rgb: np.ndarray) -> np.ndarray:
+def _screen_blend(
+    base_rgb: np.ndarray, fx_rgb: np.ndarray, gain: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """Screen blend float32 RGB arrays in range [0, 1] without harsh clipping."""
     fx = np.clip(fx_rgb, 0.0, 1.0)
+    if gain is not None:
+        fx *= gain[:, :, None]
     return 1.0 - (1.0 - base_rgb) * (1.0 - fx)
+
+
+def _top_text_fx_gain(nx: np.ndarray, ny: np.ndarray) -> np.ndarray:
+    def feather(coord: np.ndarray, start: float, end: float, width: float) -> np.ndarray:
+        edge = np.clip(1.0 + np.minimum(coord - start, end - coord) / width, 0.0, 1.0)
+        return edge * edge * (3.0 - 2.0 * edge)
+
+    return 1.0 - 0.58 * feather(nx, 0.12, 0.88, 0.06) * feather(ny, 0.18, 0.37, 0.06)
+
+
+def _encode_cover_png_frames(ffmpeg_bin: str, frames_dir: Path, output: Path, fps: int) -> None:
+    cmd = [
+        ffmpeg_bin, "-y", "-framerate", str(fps), "-i", str(frames_dir / "%05d.png"),
+        "-vf", "scale=out_range=tv,format=yuv420p", "-c:v", "libx264", "-profile:v", "high",
+        "-pix_fmt", "yuv420p", "-color_range", "tv", "-b:v", "2150k", "-maxrate", "2500k",
+        "-bufsize", "650k", "-x264-params", "vbv-init=0.5", "-an", "-movflags", "+faststart",
+        "-movie_timescale", str(int(fps * 1000)), "-brand", "mp42", str(output),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
 
 
 def _add_soft_dot(
@@ -1355,6 +1611,7 @@ def render_quick_loop_video_from_static(
     duration_sec: float = 2.5,
     fps: int = 24,
     preset: QuickVideoPreset = "gold_bokeh",
+    protect_top_text: bool = True,
 ) -> dict:
     """
     Render a compliant 1~3s seamless-loop MP4 cover from a static cover image.
@@ -1381,6 +1638,7 @@ def render_quick_loop_video_from_static(
 
     nx = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :]
     ny = np.linspace(0.0, 1.0, th, dtype=np.float32)[:, None]
+    text_gain = _top_text_fx_gain(nx, ny) if protect_top_text else None
 
     total_frames = int(round(duration_sec * fps))
     rng = np.random.default_rng(42)
@@ -1453,8 +1711,7 @@ def render_quick_loop_video_from_static(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir)
-        for i in range(total_frames):
-            t = i / float(total_frames)
+        for i, t in enumerate(_loop_phases(total_frames), start=1):
             theta = 2.0 * math.pi * t
             frame_base = base_f
             fx = np.zeros_like(base_f)
@@ -1654,8 +1911,7 @@ def render_quick_loop_video_from_static(
                 # Rock-steady 3D studio enhancement for single-image 3D covers:
                 # luma-weighted specular sweep + soft dual-side depth rim glow + clean studio star glints
                 frame_base = base_f
-                top_safe = np.clip((ny - np.float32(0.32)) / np.float32(0.14), 0.15, 1.0)
-                spec_gain = np.power(shimmer_gain, np.float32(1.25)) * top_safe
+                spec_gain = np.power(shimmer_gain, np.float32(1.25))
 
                 pos1 = -0.35 + t * 2.08
                 beam_hi = np.exp(-(((diag_coord - np.float32(pos1)) / np.float32(0.068)) ** 2)) * np.float32(0.62)
@@ -1677,8 +1933,6 @@ def render_quick_loop_video_from_static(
                 for k in range(22):
                     local_t = (t + float(p_phase[k])) % 1.0
                     y = (py_start[k] - local_t * 170.0) % th
-                    if y < th * 0.34:
-                        continue
                     x = px[k] + 10.0 * math.sin(2.0 * math.pi * local_t)
                     alp = 0.42 * (math.sin(math.pi * local_t) ** 1.3)
                     _add_soft_dot(fx, x, y, float(pr[k]) * 0.65, (1.0, 0.96, 0.86), alp)
@@ -1688,43 +1942,17 @@ def render_quick_loop_video_from_static(
                     gs = max(0.0, math.sin(math.pi * gt)) ** 2.6
                     _add_star_glint(fx, gx_p, gy_p, glen * (0.55 + 0.45 * gs), (1.0, 0.97, 0.88), gs * 0.85)
 
-            blended = _screen_blend(frame_base, fx)
+            blended = _screen_blend(frame_base, fx, text_gain)
             out_u8 = np.clip(blended * 255.0 + 0.5, 0, 255).astype(np.uint8)
-            frame_pil = Image.fromarray(out_u8, mode="RGB")
+            frame_pil = Image.fromarray(out_u8)
             if foil_overlay is not None:
+                if text_gain is not None:
+                    alpha = np.asarray(foil_overlay.getchannel("A")) * text_gain
+                    foil_overlay.putalpha(Image.fromarray(np.rint(alpha).astype(np.uint8)))
                 frame_pil = Image.alpha_composite(frame_pil.convert("RGBA"), foil_overlay).convert("RGB")
-            frame_pil.save(tmp_path / f"{i + 1:05d}.jpg", format="JPEG", quality=94)
+            frame_pil.save(tmp_path / f"{i:05d}.png", compress_level=1)
 
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-framerate",
-            str(fps),
-            "-i",
-            str(tmp_path / "%05d.jpg"),
-            "-vf",
-            "scale=in_range=jpeg:out_range=tv,format=yuv420p",
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-            "-color_range",
-            "tv",
-            "-b:v",
-            "2150k",
-            "-maxrate",
-            "2500k",
-            "-bufsize",
-            "3600k",
-            "-movflags",
-            "+faststart",
-            str(out_mp4),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
+        _encode_cover_png_frames(ffmpeg_bin, tmp_path, out_mp4, fps)
 
     return {
         "path": str(out_mp4),
@@ -1734,6 +1962,59 @@ def render_quick_loop_video_from_static(
         "duration_sec": duration_sec,
         "bytes": out_mp4.stat().st_size,
         "size_kb": round(out_mp4.stat().st_size / 1024, 1),
+    }
+
+
+def generate_synced_cover_and_pendant(
+    cover_path: Path | str,
+    pendant_path: Path | str,
+    out_cover_video: Path | str,
+    out_pendant_zip: Path | str,
+    cover_preset: QuickVideoPreset = "gold_sweep",
+    pendant_motion: PendantMotion = "ribbon_wave",
+    duration_sec: float = 2.0,
+    fps: int = 24,
+    amplitude_px: float = 8.0,
+    swing_deg: float = 2.2,
+    protect_top_text: bool = True,
+) -> dict:
+    """Render the cover and pendant against the same 24fps loop phase."""
+    if fps != SEQ_FPS:
+        raise ValueError(f"动态挂件固定以 {SEQ_FPS}fps 播放，联动封面须使用同一帧率。")
+    if not math.isfinite(duration_sec):
+        raise ValueError("联动时长必须为有限数值。")
+    frames = max(SEQ_MIN_FRAMES, min(SEQ_MAX_FRAMES, round(duration_sec * fps)))
+    eff_duration = frames / float(fps)
+    cover_video, pendant_zip = Path(out_cover_video), Path(out_pendant_zip)
+    if cover_video.resolve() == pendant_zip.resolve():
+        raise ValueError("联动视频和挂件 ZIP 必须使用不同的输出路径。")
+    cover_video.parent.mkdir(parents=True, exist_ok=True)
+    pendant_zip.parent.mkdir(parents=True, exist_ok=True)
+
+    # Stage both files before publishing the pair so a rendering failure leaves prior outputs intact.
+    with tempfile.TemporaryDirectory(dir=cover_video.parent) as cover_dir, tempfile.TemporaryDirectory(
+        dir=pendant_zip.parent
+    ) as pendant_dir:
+        staged_video = Path(cover_dir) / "cover.mp4"
+        staged_zip = Path(pendant_dir) / "pendant.zip"
+        render_quick_loop_video_from_static(
+            cover_path, staged_video, duration_sec=eff_duration, fps=SEQ_FPS,
+            preset=cover_preset, protect_top_text=protect_top_text,
+        )
+        generate_animated_pendant_zip(
+            pendant_path, staged_zip, frames=frames, motion=pendant_motion,
+            amplitude_px=amplitude_px, swing_deg=swing_deg,
+        )
+        staged_video.replace(cover_video)
+        staged_zip.replace(pendant_zip)
+
+    return {
+        "frames": frames,
+        "fps": SEQ_FPS,
+        "duration_sec": eff_duration,
+        "cover_video": str(cover_video),
+        "pendant_zip": str(pendant_zip),
+        "phase_synced": True,
     }
 
 
@@ -1865,7 +2146,7 @@ def _warp_subject_elastic(
 
     out = np.zeros((H, W, 4), dtype=np.uint8)
     out[ry0:ry1, rx0:rx1] = np.clip(sampled + 0.5, 0, 255).astype(np.uint8)
-    return Image.fromarray(out, mode="RGBA")
+    return Image.fromarray(out)
 
 
 def _apply_3d_subject_lighting(
@@ -1950,7 +2231,7 @@ def _apply_3d_subject_lighting(
     out_arr = np.dstack([np.clip(out_rgb + 0.5, 0, 255), arr[:, :, 3]]).astype(np.uint8)
 
     out_img = sub_frame.copy()
-    out_img.paste(Image.fromarray(out_arr, mode="RGBA"), (x0, y0))
+    out_img.paste(Image.fromarray(out_arr), (x0, y0))
     return out_img
 
 
@@ -2145,7 +2426,7 @@ def render_living_subject_video(
             bg_arr[:, :, 1] *= 1.0 - sh_val * np.float32(0.82)
             bg_arr[:, :, 2] *= 1.0 - sh_val * np.float32(0.85)
 
-            frame_rgba = Image.fromarray(np.clip(bg_arr, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+            frame_rgba = Image.fromarray(np.clip(bg_arr, 0, 255).astype(np.uint8)).convert("RGBA")
 
             # 2. Optional flowing silk ribbons behind subject (warm_gold & dreamy_halo)
             if with_ribbons and lighting in ("warm_gold", "dreamy_halo"):
@@ -2165,7 +2446,7 @@ def render_living_subject_video(
                 rib[:, :, 1] = 228
                 rib[:, :, 2] = 164
                 rib[:, :, 3] = np.clip(r_alpha * 255.0, 0, 255).astype(np.uint8)
-                frame_rgba.alpha_composite(Image.fromarray(rib, mode="RGBA"))
+                frame_rgba.alpha_composite(Image.fromarray(rib))
 
             # 3. Warped living 3D subject + real-time 3D directional rim light & specular sweep
             sub_frame = _warp_subject_elastic(sub_arr, (tw, th), cx0, cy0, base_scale, p)
@@ -2227,41 +2508,9 @@ def render_living_subject_video(
             if i == 0 and static_out_path:
                 static_cover = frame_rgb.resize(COVER_SIZE, Image.Resampling.LANCZOS)
                 static_info = save_jpeg_under_limit(static_cover, Path(static_out_path), max_bytes=COVER_SAFE_BYTES)
-            frame_rgb.save(tmp_path / f"{i + 1:05d}.jpg", format="JPEG", quality=94)
+            frame_rgb.save(tmp_path / f"{i + 1:05d}.png", compress_level=1)
 
-        cmd = [
-            ffmpeg_bin,
-            "-y",
-            "-framerate",
-            str(fps),
-            "-i",
-            str(tmp_path / "%05d.jpg"),
-            "-vf",
-            "scale=in_range=jpeg:out_range=tv,format=yuv420p",
-            "-c:v",
-            "libx264",
-            "-profile:v",
-            "high",
-            "-pix_fmt",
-            "yuv420p",
-            "-color_range",
-            "tv",
-            "-b:v",
-            "2150k",
-            "-maxrate",
-            "2500k",
-            "-bufsize",
-            "3600k",
-            "-an",
-            "-movflags",
-            "+faststart",
-            "-brand",
-            "mp42",
-            str(out_mp4),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
+        _encode_cover_png_frames(ffmpeg_bin, tmp_path, out_mp4, fps)
 
     res = {
         "path": str(out_mp4),
