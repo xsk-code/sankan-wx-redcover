@@ -199,6 +199,91 @@ class BreakoutPendantTests(unittest.TestCase):
                     messages = result["warnings"] if has_real_frame else result["errors"]
                     self.assertTrue(any("假破框" in message for message in messages))
 
+    def test_bottom_guillotine_cut_rejected_by_validator(self) -> None:
+        # Simulate multiple separate top shapes (left cloud, center cake, right cloud) sliced flat at y=217
+        cover = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(cover)
+        # Left cloud, swirl, center cake, right swirl, right cloud — all flat-cut at y=217
+        for box in (
+            (130, 120, 260, 217),
+            (295, 135, 340, 217),
+            (400, 60, 650, 217),
+            (700, 135, 745, 217),
+            (780, 120, 910, 217),
+        ):
+            draw.ellipse((box[0], box[1] - 40, box[2], box[3] + 60), fill=(215, 65, 42, 255))
+        # Guillotine everything below y=217 in the top band
+        draw.rectangle((120, 218, 933, 340), fill=(0, 0, 0, 0))
+        # Add side bars to mimic modular 3-sided frame
+        draw.rounded_rectangle((14, 340, 88, 1600), radius=18, fill=(215, 65, 42, 255))
+        draw.rounded_rectangle((965, 340, 1039, 1600), radius=18, fill=(215, 65, 42, 255))
+
+        path = self.save(cover, "guillotined_cover.png")
+        result = validate_asset(path, "cover_pendant")
+        self.assertFalse(result["passed"], result)
+        self.assertTrue(any("水平一刀切" in e for e in result["errors"]), result["errors"])
+
+    def test_raw_input_bottom_clipped_blocked_by_assemble_and_prep(self) -> None:
+        # Simulate a manually im.crop()'d top band whose foreground slams into the bottom edge y=h-1
+        cropped_raw = Image.new("RGB", (900, 260), (0, 0, 0))
+        draw = ImageDraw.Draw(cropped_raw)
+        draw.ellipse((240, 50, 660, 360), fill=(220, 72, 48))
+        draw.ellipse((40, 120, 210, 330), fill=(210, 60, 40))
+        draw.ellipse((690, 120, 860, 330), fill=(210, 60, 40))
+        raw_p = self.save(cropped_raw, "cropped_raw_top.png")
+
+        asm_res = assemble_modular_pendant(self.root / "asm_bad.png", top_path=raw_p, bg_mode="black")
+        self.assertFalse(asm_res["passed"], asm_res)
+        self.assertTrue(asm_res.get("raw_input_clipped_errors"), asm_res)
+        self.assertIn("底部(", asm_res["raw_input_clipped_errors"][0])
+
+        prep_res = prepare_pendant_from_raw(raw_p, self.root / "prep_bad.png", bg_mode="black", layout="top_center")
+        self.assertFalse(prep_res["passed"], prep_res)
+        self.assertIn("底部(", prep_res.get("raw_input_clipped_error", ""))
+
+    def test_modular_tall_crown_and_l_corners_anchor_to_card_corner_without_false_floating(self) -> None:
+        # Tall centered 3-tier crown (1:1) + thin L-corner + side unit
+        crown = Image.new("RGB", (400, 400), (0, 0, 0))
+        dc = ImageDraw.Draw(crown)
+        dc.ellipse((95, 210, 305, 360), fill=(210, 55, 42))
+        dc.ellipse((125, 130, 275, 240), fill=(230, 185, 85))
+        dc.ellipse((155, 50, 245, 150), fill=(245, 210, 110))
+
+        corner = Image.new("RGB", (400, 400), (0, 0, 0))
+        dl = ImageDraw.Draw(corner)
+        dl.rounded_rectangle((40, 40, 340, 125), radius=32, fill=(210, 55, 42))
+        dl.rounded_rectangle((40, 40, 125, 350), radius=32, fill=(210, 55, 42))
+
+        side = Image.new("RGB", (300, 400), (0, 0, 0))
+        ImageDraw.Draw(side).ellipse((70, 50, 230, 350), fill=(210, 55, 42))
+
+        out = self.root / "modular_tall_crown.png"
+        res = assemble_modular_pendant(
+            out,
+            top_path=self.save(crown, "tall_crown.png"),
+            corner_path=self.save(corner, "l_corner.png"),
+            side_paths=[self.save(side, "side_unit.png")],
+            bg_mode="black",
+        )
+        self.assertTrue(res["passed"], res)
+        self.assertIsNone(res["top_seating_check"]["error"])
+        self.assertEqual(res["top_seating_check"]["floating_pct"], 0.0)
+        # L-corner must sit over (48, 114) rather than floating at y=8
+        self.assertGreaterEqual(res["placed"]["corner_left_bbox"][1], 50)
+        self.assertGreaterEqual(res["corner_check"]["left_corner_pct"], 40.0)
+        self.assertTrue(validate_asset(out, "cover_pendant")["passed"])
+
+    def test_bubble_bottom_guillotine_rejected_by_validator(self) -> None:
+        bubble = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(bubble)
+        draw.ellipse((230, 14, 378, 120), fill=(215, 65, 42, 255))
+        # Guillotine cut right through the middle at y=72
+        draw.rectangle((0, 73, BUBBLE_PENDANT_SIZE[0], BUBBLE_PENDANT_SIZE[1]), fill=(0, 0, 0, 0))
+        path = self.save(bubble, "guillotined_bubble.png")
+        result = validate_asset(path, "bubble_pendant")
+        self.assertFalse(result["passed"], result)
+        self.assertTrue(any("底部水平齐切" in e for e in result["errors"]), result["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

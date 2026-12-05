@@ -1030,23 +1030,33 @@ def check_pendant_top_seating(img: Image.Image) -> dict:
             "warning": None,
         }
 
+    center_band = alpha[:342, 340:713] > 45
+    center_bot_y = _visible_column_bottoms(center_band)
     mid_band = alpha[:342, 180:873] > 45
     col_bot_y = _visible_column_bottoms(mid_band)
-    if col_bot_y.size < 160:
+    if col_bot_y.size < 160 and center_bot_y.size < 80:
         return {"checked": False, "median_bottom_y": 0.0, "floating_pct": 0.0, "error": None, "warning": None}
 
-    median_bot = round(float(np.median(col_bot_y)), 1)
-    floating_pct = round(float(np.mean(col_bot_y < 116.0)) * 100.0, 1)
+    if center_bot_y.size >= 80:
+        # Modular pendants often pair a seated central crown with L-corners whose upper arms extend
+        # above y=114 at x=180..340 / 713..873. Judge seating primarily by the central crown span
+        # so an intact seated crown is never falsely flagged as floating.
+        eval_bots = center_bot_y
+    else:
+        eval_bots = col_bot_y
+
+    median_bot = round(float(np.median(eval_bots)), 1)
+    floating_pct = round(float(np.mean(eval_bots < 116.0)) * 100.0, 1)
 
     err_msg: Optional[str] = None
     warn_msg: Optional[str] = None
-    if median_bot < 116.0 or floating_pct >= 35.0:
+    if median_bot < 116.0 or (floating_pct >= 35.0 and median_bot < 130.0):
         err_msg = (
             f"检测到封面挂件顶部中段下缘悬空在 y={median_bot:.0f}（{floating_pct:.1f}% 列未触及主卡顶边 y=114），"
             "拆红包页卡片上方会露出明显黑色悬空缝隙！请改用 `hb.py assemble-pendant --top-seat-y 165 ...` "
             "或把顶部装饰下缘稳固压住 y=130..220。"
         )
-    elif median_bot < 124.0 or floating_pct >= 15.0:
+    elif median_bot < 124.0 or (floating_pct >= 15.0 and median_bot < 136.0):
         warn_msg = (
             f"提醒：封面挂件顶部中段下缘偏高（中位 y={median_bot:.0f}，仅略微搭住 y=114 顶边），"
             "建议下移至 y=130..180 压边更稳固。"
@@ -1115,6 +1125,65 @@ def check_pendant_breakout_effect(
     }
 
 
+def _measure_bottom_guillotine(band_alpha: np.ndarray) -> dict:
+    """
+    Detect a razor-sharp horizontal guillotine cut along the bottom edge of a top/bubble pendant band.
+    Distinguishes pre-cropped/severed artwork (multiple separate shapes or wide opaque slab sliced flat
+    on one scanline with >=200->=15 1px alpha cliff) from natural rounded or organic contours.
+    """
+    if band_alpha.size == 0 or band_alpha.shape[0] < 8 or band_alpha.shape[1] < 24:
+        return {
+            "active_cols": 0,
+            "mode_y": 0,
+            "exact_pct": 0.0,
+            "razor_pct": 0.0,
+            "razor_run": 0,
+            "wide_gaps": 0,
+        }
+    vis = band_alpha > 45
+    active_cols = vis.any(axis=0)
+    n_act = int(np.count_nonzero(active_cols))
+    if n_act < 24:
+        return {
+            "active_cols": n_act,
+            "mode_y": 0,
+            "exact_pct": 0.0,
+            "razor_pct": 0.0,
+            "razor_run": 0,
+            "wide_gaps": 0,
+        }
+    col_bot = band_alpha.shape[0] - 1 - np.argmax(vis[::-1, active_cols], axis=0)
+    vals, counts = np.unique(col_bot, return_counts=True)
+    best_idx = int(np.argmax(counts))
+    mode_y = int(vals[best_idx])
+    mode_cnt = int(counts[best_idx])
+    exact_pct = round(mode_cnt / n_act * 100.0, 1)
+
+    row = band_alpha[mode_y, :]
+    nxt = band_alpha[mode_y + 1, :] if (mode_y + 1) < band_alpha.shape[0] else np.zeros_like(row)
+    razor = (row >= 200) & (nxt <= 15)
+    razor_cnt = int(np.count_nonzero(razor))
+    razor_pct = round(razor_cnt / n_act * 100.0, 1)
+    razor_run = _max_contiguous_true_run(razor)
+
+    # Count distinct horizontal segments (>=12px) all severed along the exact same scanline
+    seg_mask = (row > 45) & (nxt <= 20)
+    padded = np.concatenate([[False], seg_mask, [False]])
+    starts = np.where(~padded[:-1] & padded[1:])[0]
+    ends = np.where(padded[:-1] & ~padded[1:])[0]
+    segs = [(int(s), int(e)) for s, e in zip(starts, ends) if (e - s) >= 12]
+    wide_gaps = sum(1 for i in range(len(segs) - 1) if (segs[i + 1][0] - segs[i][1]) >= 12)
+
+    return {
+        "active_cols": n_act,
+        "mode_y": mode_y,
+        "exact_pct": exact_pct,
+        "razor_pct": razor_pct,
+        "razor_run": razor_run,
+        "wide_gaps": wide_gaps,
+    }
+
+
 def check_pendant_clipping_defect(
     img: Image.Image,
     pendant_type: Literal["cover", "bubble"] = "bubble",
@@ -1123,7 +1192,7 @@ def check_pendant_clipping_defect(
     Detect real-world pendant clipping & background-removal defects across ALL layouts:
     1. Outer canvas-border truncation (x=0, x=W-1, y=0, y=H-1) on compact, wide, three-sided, or wings pendants.
     2. Unremoved solid opaque rectangle (>=85% flat opaque walls -> cutout failed).
-    3. Straight-cliff severed edges (including pre-clipped AI raw inputs even when inset inside safe margins).
+    3. Straight-cliff severed edges including horizontal bottom guillotine cuts (e.g. manual im.crop()).
     4. Inner forbidden-rect vertical knife-cut warning on side wings lacking smooth side feathering.
     """
     rgba = img.convert("RGBA")
@@ -1137,7 +1206,7 @@ def check_pendant_clipping_defect(
             "warning": None,
             "inner_cliff_warning": None,
             "bbox": None,
-            "edge_cliff_pct": {"left": 0.0, "right": 0.0, "top": 0.0},
+            "edge_cliff_pct": {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0},
             "canvas_border_hits": {"left": 0, "right": 0, "top": 0, "bottom": 0},
         }
 
@@ -1227,7 +1296,7 @@ def check_pendant_clipping_defect(
         warn_msg = f"提醒：{label}{'、'.join(border_warn_sides)}贴近画布外框边缘，请确认外侧图案轮廓完整未被截断。"
 
     # Layer 2: BBox straight-cliff check (catches unremoved rects & pre-clipped AI inputs)
-    l1 = r1 = t1 = 0.0
+    l1 = r1 = t1 = b1 = 0.0
     rep_bbox = [fx0, fy0, fx1, fy1]
 
     if pendant_type == "bubble":
@@ -1249,7 +1318,9 @@ def check_pendant_clipping_defect(
             bl1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
             br1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
             bt1 = round(float(np.mean(sub[0, :])) * 100.0, 1)
-            l1, r1, t1 = max(l1, bl1), max(r1, br1), max(t1, bt1)
+            bg_stat = _measure_bottom_guillotine(band[by0 : min(band.shape[0], by1 + 1), bx0:bx1])
+            bb1 = bg_stat["razor_pct"]
+            l1, r1, t1, b1 = max(l1, bl1), max(r1, br1), max(t1, bt1), max(b1, bb1)
             rep_bbox = [bx0, by0, bx1, by1]
 
             if error_msg is None:
@@ -1275,6 +1346,10 @@ def check_pendant_clipping_defect(
                         bad_sides.append(f"右侧({br1}%)")
                     if bt1 >= 65.0:
                         bad_sides.append(f"顶部({bt1}%)")
+                    if bg_stat["exact_pct"] >= 72.0 and bg_stat["razor_pct"] >= 65.0 and (
+                        bg_stat["wide_gaps"] >= 1 or bg_stat["razor_run"] >= 56
+                    ):
+                        bad_sides.append(f"底部水平齐切({bg_stat['razor_pct']}%)")
                     if bad_sides:
                         error_msg = (
                             f"检测到{label}{'、'.join(bad_sides)}边缘呈平直硬切断面，主体疑似被裁切残缺！"
@@ -1305,6 +1380,8 @@ def check_pendant_clipping_defect(
             l1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
             r1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
             t1 = round(float(np.mean(sub[0, :])) * 100.0, 1)
+            bg_stat = _measure_bottom_guillotine(top_scan[ty0 : min(top_scan.shape[0], ty1 + 1), tx0:tx1])
+            b1 = bg_stat["razor_pct"]
             rep_bbox = [tx0, ty0, tx1, ty1]
 
             if error_msg is None:
@@ -1321,10 +1398,22 @@ def check_pendant_clipping_defect(
                         bad_sides.append(f"右侧({r1}%)")
                     if t1 >= 65.0:
                         bad_sides.append(f"顶部({t1}%)")
+                    is_bot_multi_cut = (
+                        bg_stat["exact_pct"] >= 55.0
+                        and bg_stat["razor_pct"] >= 45.0
+                        and bg_stat["wide_gaps"] >= 2
+                    )
+                    is_bot_slab_cut = (
+                        bg_stat["exact_pct"] >= 70.0
+                        and bg_stat["razor_pct"] >= 60.0
+                        and bg_stat["razor_run"] >= 120
+                    )
+                    if is_bot_multi_cut or is_bot_slab_cut:
+                        bad_sides.append(f"底缘 y={ty0 + bg_stat['mode_y']} 水平齐切({bg_stat['razor_pct']}%)")
                     if bad_sides:
                         error_msg = (
-                            f"检测到{label}{'、'.join(bad_sides)}边缘呈平直硬切断面，主体疑似被裁切残缺！"
-                            "请检查原图是否四边被切边或手工裁剪偏移，换用四周留白完整的原图重跑 `prep-pendant`。"
+                            f"检测到{label}{'、'.join(bad_sides)}呈平直硬切断面，主体疑似被裁切残缺！"
+                            "严禁对挂件原图做手工 `im.crop()` 切主体；请换用四边留白完整、底部自然收口的原图重跑 `prep-pendant` 或 `assemble-pendant`。"
                         )
                     elif warn_msg is None and (l1 >= 38.0 or r1 >= 38.0 or t1 >= 48.0):
                         warn_msg = (
@@ -1343,6 +1432,12 @@ def check_pendant_clipping_defect(
             r1 = round(wr_hits / max(1, r_act) * 100.0, 1)
             t1 = round(wt_hits / max(1, t_act) * 100.0, 1)
 
+            # Check horizontal guillotine cut along the bottom of the top ornament band (x=120..w-120 excludes L-corner vertical arms)
+            x_l = min(120, w // 4)
+            x_r = max(x_l + 32, w - x_l)
+            bg_stat = _measure_bottom_guillotine(top_scan[:, x_l:x_r])
+            b1 = bg_stat["razor_pct"]
+
             if error_msg is None:
                 if l1 >= 85.0 and r1 >= 85.0 and t1 >= 85.0:
                     error_msg = (
@@ -1356,10 +1451,25 @@ def check_pendant_clipping_defect(
                         bad_sides.append(f"右侧({r1}%)")
                     if (wt_hits >= 70 and t1 >= 55.0) or (wt_run >= 140 and t1 >= 45.0):
                         bad_sides.append(f"顶部({t1}%)")
+                    is_bot_multi_cut = (
+                        bg_stat["exact_pct"] >= 55.0
+                        and bg_stat["razor_pct"] >= 45.0
+                        and bg_stat["wide_gaps"] >= 2
+                    )
+                    is_bot_slab_cut = (
+                        bg_stat["exact_pct"] >= 70.0
+                        and bg_stat["razor_pct"] >= 60.0
+                        and bg_stat["razor_run"] >= 120
+                    )
+                    if is_bot_multi_cut or is_bot_slab_cut:
+                        bad_sides.append(
+                            f"顶冠底缘 y={bg_stat['mode_y']} 水平一刀切"
+                            f"（{bg_stat['exact_pct']}% 列齐平截断，锐利断面 {bg_stat['razor_pct']}% / 连续 {bg_stat['razor_run']}px）"
+                        )
                     if bad_sides:
                         error_msg = (
-                            f"检测到{label}宽幅/三面外框在{'、'.join(bad_sides)}呈平直硬切断面，原图左右或顶部图案疑似已被提前截断！"
-                            "请换用四边留白 ≥8%、两侧花纹完整闭环的原图重新生成并跑 `prep-pendant`。"
+                            f"检测到{label}宽幅/三面外框在{'、'.join(bad_sides)}呈平直硬切断面，图案疑似已被提前截断或手工盲裁！"
+                            "严禁对挂件原图做手工 `im.crop()` 切主体；请换用四边留白 ≥8%、轮廓完整闭环的原图重跑 `prep-pendant` 或 `assemble-pendant`。"
                         )
                     elif warn_msg is None and (
                         (wl_hits >= 45 and l1 >= 48.0)
@@ -1368,6 +1478,11 @@ def check_pendant_clipping_defect(
                     ):
                         warn_msg = (
                             f"提醒：{label}外框边缘直边占比较高（左 {l1}% / 右 {r1}% / 顶 {t1}%），请确认两侧云纹/羽翼轮廓完整未被切平。"
+                        )
+                    elif warn_msg is None and bg_stat["exact_pct"] >= 68.0 and bg_stat["razor_pct"] >= 42.0:
+                        warn_msg = (
+                            f"提醒：{label}顶冠底缘 y={bg_stat['mode_y']} 较平直（{bg_stat['exact_pct']}% 列齐平），"
+                            "请对照独立挂件 PNG 确认是自然底座而非手工裁切断面。"
                         )
 
         # Layer 3: Inner forbidden-rect vertical knife-cut warning on side wings (y=342..1650)
@@ -1394,7 +1509,7 @@ def check_pendant_clipping_defect(
         "warning": warn_msg,
         "inner_cliff_warning": inner_cliff_warning,
         "bbox": rep_bbox,
-        "edge_cliff_pct": {"left": l1, "right": r1, "top": t1},
+        "edge_cliff_pct": {"left": l1, "right": r1, "top": t1, "bottom": b1},
         "canvas_border_hits": border_hits,
     }
 
@@ -1412,7 +1527,7 @@ def _safe_alpha_composite(dst: Image.Image, src: Image.Image, dx: int, dy: int) 
 
 
 def _detect_raw_input_edge_clipping(cut: Image.Image) -> Optional[str]:
-    """Warn if an input foreground cutout already hits its own source borders with hard straight cuts."""
+    """Detect if an input foreground cutout hits its own source borders (left/right/top/bottom) with hard cuts."""
     alpha = np.asarray(cut.convert("RGBA"), dtype=np.uint8)[:, :, 3]
     h, w = alpha.shape
     if h < 16 or w < 16:
@@ -1422,6 +1537,7 @@ def _detect_raw_input_edge_clipping(cut: Image.Image) -> Optional[str]:
     l_pct = round(float(np.count_nonzero(alpha[:, 0] > 45)) / row_act * 100.0, 1)
     r_pct = round(float(np.count_nonzero(alpha[:, w - 1] > 45)) / row_act * 100.0, 1)
     t_pct = round(float(np.count_nonzero(alpha[0, :] > 45)) / col_act * 100.0, 1)
+    b_pct = round(float(np.count_nonzero(alpha[h - 1, :] > 45)) / col_act * 100.0, 1)
     hit_sides = []
     if l_pct >= 35.0:
         hit_sides.append(f"左侧({l_pct}%)")
@@ -1429,9 +1545,12 @@ def _detect_raw_input_edge_clipping(cut: Image.Image) -> Optional[str]:
         hit_sides.append(f"右侧({r_pct}%)")
     if t_pct >= 45.0:
         hit_sides.append(f"顶部({t_pct}%)")
+    if b_pct >= 35.0:
+        hit_sides.append(f"底部({b_pct}%)")
     if hit_sides:
         return (
-            f"原图前景在{'、'.join(hit_sides)}已贴近自身画布边缘被裁断，建议换用四周留白完整未裁切的原图。"
+            f"原图前景在{'、'.join(hit_sides)}已贴近自身画布边缘被裁断！"
+            "严禁对挂件原图做手工 `im.crop()` 切主体（若需去右下角水印请仅局部抹除水印块），请换用四周留白完整未裁切的原图。"
         )
     return None
 
@@ -1953,8 +2072,12 @@ def prepare_pendant_from_raw(
             f"检测到挂件有 {cleared_ratio_pct}% 像素落入中央禁区而被强制裁剪，"
             "建议使用细边镂空比例原图（两侧边宽 ≤8.5%、顶部 ≤19%、中央净空 ≥82%）以保留 100% 完整描边。"
         )
+    raw_clip_blocking = False
     if raw_clip_warning:
         info["raw_input_clipped_warning"] = raw_clip_warning
+        if eff_layout in ("top_center", "bubble_top", "wings_wrap", "bottom_corner") or ("底部(" in raw_clip_warning):
+            info["raw_input_clipped_error"] = raw_clip_warning
+            raw_clip_blocking = True
     info["breakout_check"] = breakout_check
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type=pendant_type)
     if pendant_type == "cover":
@@ -1963,6 +2086,7 @@ def prepare_pendant_from_raw(
     info["passed"] = (
         info["clipping_check"]["passed"]
         and breakout_check["passed"]
+        and not raw_clip_blocking
         and not (pendant_type == "cover" and info["top_seating_check"].get("error"))
     )
     return info
@@ -2175,7 +2299,9 @@ def assemble_modular_pendant(
         else:
             c_right = c_left.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
 
-        ideal_ly = (top_y_anchor - 4) if top_y_anchor is not None else (114 - int(round(c_left.height * 0.36)))
+        # Anchor L-corners directly to the card top corners (48, 114) and (1005, 114), NOT top_y_anchor,
+        # so a tall centered crown (y=8..336) never pulls the corners into mid-air above y=114.
+        ideal_ly = REDPACKET_CARD_IN_PENDANT_RECT.y - int(round(c_left.height * 0.14))
         ly = max(mt, min(COVER_PENDANT_FORBIDDEN_RECT.y - 4 - c_left.height, ideal_ly))
         lx = mx
         rx = W - mx - c_right.width
@@ -2207,6 +2333,7 @@ def assemble_modular_pendant(
     info["cleared_forbidden_pixels"] = cleared
     if component_warnings:
         info["component_warnings"] = component_warnings
+        info["raw_input_clipped_errors"] = list(component_warnings)
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type="cover")
     info["corner_check"] = check_pendant_corner_coverage(canvas)
     info["top_seating_check"] = check_pendant_top_seating(canvas)
@@ -2214,6 +2341,7 @@ def assemble_modular_pendant(
     info["passed"] = (
         info["clipping_check"]["passed"]
         and info["breakout_check"]["passed"]
+        and not component_warnings
         and not info["top_seating_check"].get("error")
         and cleared == 0
     )
