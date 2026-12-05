@@ -16,7 +16,7 @@
 
 ```bash
 # 克隆指定发行版本仓库
-git clone --branch v1.5.1 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --branch v2.0.0 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
 # 方式 A：使用 uv 运行全部测试（锁定精确依赖版本，无需手动创建 venv）

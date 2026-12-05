@@ -1,3 +1,3 @@
 """sankan-wx-redcover: 三看·微信红包封面助手核心引擎包。"""
 
-__version__ = "1.5.1"
+__version__ = "2.0.0"

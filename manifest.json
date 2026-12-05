@@ -1,10 +1,10 @@
 {
   "code": "sankan-wx-redcover",
-  "version": "1.5.1",
+  "version": "2.0.0",
   "type": "skill",
   "displayName": "三看·微信红包封面助手",
   "description": "给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面。微信红包封面全流程制作助手：精准避开官方禁区，本地直出动效、实机演示与提审素材包。",
-  "changelog": "v1.5.1：新增三面挂件模块化 1:1 零畸变拼装命令 assemble-pendant 与 --fit-mode auto 无裁切延展；补全微信官方审核红线手册与封面故事防诱导校验；升级 package 为纯上传 6 槽位 dist/ 并加固防软链接清理；移除文档提权安装示例，明确仅作只读环境检测。",
+  "changelog": "v2.0.0：全链路极致升级「破框、动效、视频、动画、音效」五大模块与双轨流程——(1) 真破框与跨界图层接力：修复扁平顶饰假破框与 L 形包角锚定，新增底缘水平一刀切硬阻断与破框门禁；全面升级 split-shaped 支持 AI 原图自动抠图、顶部/顶+左右三面跨界联动（挂件上半+封面下半无缝 smoothstep 羽化接力）、红盖区跨界预警、气泡挂件同步导出与目录交叉校验防误报；(2) Gate 1 双轨分流：支持「快车道 A 一键全套动态异形」与「定制路线 B 逐项自选」；(3) 非刚体动效与同频联动：新增 ribbon_wave/halo_breath 非刚体无缩水动效、sync-motion 主封面视频+24fps 挂件严格同频同步、transcode-video 30fps 保真与无缝循环模式（cut/crossfade/pingpong/auto）、quick-video 顶部文字保护与无损 PNG 帧管道；(4) 6 风格卡点音效引擎：新增 sweet_musicbox/guochao_drum/cyber_groove 配乐、多时间点与自动切镜卡点音效及 -14 LUFS 响度标准化。",
   "examplePrompts": [
     "帮我把这张春节插画做成合规的微信红包封面，先在手机界面里模拟一下拆红包效果",
     "帮我从零做一套「暴富柴犬」破框动态红包封面，用本地脚本加上免费动效，顺便补齐聊天气泡挂件",

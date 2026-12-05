@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-05
+
+围绕「**真破框、无缝跨界联动、非刚体动效、同频视频循环、6 风格卡点音效**」五大核心体验完成大版本升级，彻底告别「既不像普通封面、又不像异形封面」的半吊子效果与硬裁切穿帮。
+
+### Added（新增特性）
+- **封面 + 挂件无缝跨界图层接力（`split-shaped` 全面升级）**：
+  - 支持 AI 原图（纯黑/纯白/蓝绿幕/透明 PNG）自动抠图（`--bg-mode auto`），不再要求提前手动抠透明底。
+  - 新增 `--layout top_relay | full_wrap` 与 `--protrude-ratio`（如 `0.30~0.45`）：支持「**挂件显示上半破框 + 封面延续下半**」（如大蛋糕/探头角色跨骑 `y=114`）以及「**顶 + 左右三面跨界连体包裹**」（祥云/羽翼/飘带跨 `x=48 / x=1005` 延续进主封面）。
+  - 新增 `--seam-feather`（默认 `36px`，左右侧自动限幅 `≤32px` 防虚化出卡片外），在禁区外缘采用 `smoothstep` 平滑羽化交接给像素对齐的主封面，实现零接缝、零硬切线、零禁区越界。
+  - 支持在 `split-shaped` 中一步叠加 `--corner` / `--side` 与 `--bubble-src` / `--bubble-out`；自动检测下半部是否进入 `y=250..465` 白色昵称区，并对红盖底区（`y≥1202`）跨界发出 `lower_flap_relay_warning` 预警，同时输出动效防撕裂建议。
+- **Gate 1 双轨分流工作流（`SKILL.md`）**：
+  - 新增 **快车道 A（一键全套极致动态异形）** 与 **定制路线 B（分步逐项自选）**，用户可按需单独决定主封面、封面挂件、气泡挂件与封面故事/音效是否制作及具体样式。
+- **非刚体动态挂件 & 封面挂件同频同步（`sync-motion` / `animate-pendant`）**：
+  - `animate-pendant` 新增 `ribbon_wave`（底边锚定 `y=114` 柔波飘动，破框不缩水、接缝不撕裂）与 `halo_breath`（零缩水轮廓呼吸流光）；移除旧刚体动效的 `pre_scale` 缩水，改为幅度限幅并补齐禁区边线羽化；`pack-sequence` 支持多档色数自适应压控（`192→128→96→64`）。
+  - 新增 `hb.py sync-motion` 子命令，让主封面动态视频 MP4 与 24fps 动态挂件 ZIP 共享严格一致的帧数与循环周期，实现同相位联动。
+- **视频无缝循环与顶部文字保护（`transcode-video` / `quick-video`）**：
+  - `transcode-video` 保留合规 `≤30fps` 高帧率（不再硬压 24fps），新增 `--loop-mode cut | crossfade | pingpong | auto` 无缝闭环导出。
+  - `quick-video` 新增 `protect_top_text=True`（自动衰减 `y=250..465` 白色昵称/祝福语区特效亮度，含金箔爆发模式），并将内部临时帧管道从有损 JPEG 升级为无损 PNG。
+- **6 风格零版权配乐 + 自动切镜卡点 + 响度标准化（`story-audio` / `mux-audio`）**：
+  - 配乐风格由 3 种扩展至 6 种（新增 `sweet_musicbox` F 大调清甜八音盒、`guochao_drum` A 小调国潮大鼓、`cyber_groove` C 小调赛博电子律动），并升级立体声暖铺底与平滑淡入淡出。
+  - 新增 `--cues "0.6:whoosh,1.8:pop,3.5:chime"` 多时间点多音色卡点（`pop / whoosh / chime / sparkle`）与 `--auto-cues` 自动切镜检测；默认接入 EBU R128 响度标准化（`-14 LUFS / -1.0 dBTP`，失败自动回退）与 `≤1600 kbps` 码率自适应重试。
+
+### Fixed（针对性问题修复）
+- **根治「扁平顶饰假破框」与「气泡图标拦腰截半」**：修复 `prep-pendant` 在 `top_center` 下对宽扁顶饰缩在 `y=114` 以内未探出的几何缺陷（放宽宽限至 `880px`，采用 30 分位贴合算法）；统一气泡挂件跨骑 `y=60`，并将自动半身裁切阈值从 `1.15` 提高至 `1.65`，避免 4:5 紧凑图标被拦腰切平。
+- **补齐「真破框」与「底缘水平一刀切」双硬门禁**：`validate` 与导出链路新增 `check_pendant_breakout_effect`（封面须框外 `≥8%` 且探出 `≥18px`，气泡须框外 `≥10%` 且探出 `≥14px`，动态序列帧抽样全检）；`_detect_raw_input_edge_clipping` 与 `check_pendant_clipping_defect` 补齐底边硬截断检测并升级为硬阻断，杜绝手工 `im.crop()` 盲裁导致的一刀切挂件混过体检。
+- **修复模块化拼装包角拉飞与顶冠悬空误报**：`assemble-pendant` 改为将 L 形包角直接锚定卡片顶角 `(48, 114) / (1005, 114)`（不再被高顶冠拉飞悬空）；`check_pendant_top_seating` 优先按中央顶冠主跨判定压边，消除「高顶冠 + L 形包角」组合的假悬空误报。
+- **目录交叉体检去误报 & Pillow 13 兼容**：`validate` 目录扫描自动识别左右侧与挂件联动的主封面，消除误导性贴边告警；清理 `flow_preview.py` 与 `ui_procedural.py` 全部 Pillow 13 弃用警告并统一顶角坐标为 `(48, 114)`。
+- **新增 33 项专项回归单测**：新增 `tests/test_breakout_pendant.py`、`tests/test_motion_video_sync.py`、`tests/test_audio_upgrade.py`，全套 52 项回归单测全部通过。
+
 ## [1.5.1] - 2026-12-04
 
 ### Security & Documentation
