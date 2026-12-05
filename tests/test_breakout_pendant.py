@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import zipfile
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from toolkit.image_ops import (
@@ -329,6 +330,68 @@ class BreakoutPendantTests(unittest.TestCase):
         val_res = validate_asset(out_dir / "cake_cover_pendant.png", "cover_pendant")
         self.assertTrue(val_res["passed"], val_res)
         self.assertEqual(val_res["errors"], [])
+
+    def test_split_shaped_full_wrap_side_linkage_safe_feather_and_bundle_validate(self) -> None:
+        # Wide 3-sided clouds/wings foreground wrapping top + left + right across x=48 / x=1005 into cover
+        fg = Image.new("RGB", (1000, 1100), (0, 0, 0))
+        d = ImageDraw.Draw(fg)
+        # Top arch spanning full width
+        for cx in range(140, 880, 90):
+            d.ellipse((cx - 85, 50, cx + 85, 250), fill=(224, 72, 46))
+        # Left & right thick cloud wings crossing from outer breakout (x=40..180) deep into card interior
+        for cy in range(220, 920, 120):
+            d.ellipse((40, cy - 75, 240, cy + 75), fill=(232, 185, 86))
+            d.ellipse((760, cy - 75, 960, cy + 75), fill=(232, 185, 86))
+
+        bubble_icon = Image.new("RGB", (320, 320), (0, 0, 0))
+        ImageDraw.Draw(bubble_icon).ellipse((65, 65, 255, 255), fill=(232, 185, 86))
+
+        bg = self.save(Image.new("RGB", COVER_SIZE, "#4d0b14"), "wrap_bg.png")
+        out_dir = self.root / "wrap_out"
+        res = split_layered_shaped_master(
+            bg,
+            self.save(fg, "wrap_fg.png"),
+            out_dir,
+            prefix="wrap",
+            bg_mode="auto",
+            layout="full_wrap",
+            seam_feather_px=60,  # deliberately larger than 48px card margin; side feather must clamp <=32px!
+            bubble_src=self.save(bubble_icon, "wrap_bub_src.png"),
+            bubble_out=out_dir / "wrap_bubble_pendant.png",
+        )
+        self.assertTrue(res["passed"], res)
+        self.assertTrue(res["relay"]["side_linked_left"])
+        self.assertTrue(res["relay"]["side_linked_right"])
+        self.assertEqual(res["relay"]["seam_feather_side_px"], 32)
+        self.assertTrue(res["bubble_pendant"]["passed"])
+
+        # Side breakout outside card (x=36 < 48) must stay 100% opaque (never dimmed by seam_feather_px=60!)
+        with Image.open(out_dir / "wrap_cover_pendant.png") as pend:
+            pa = np.asarray(pend.convert("RGBA"))[:, :, 3]
+            self.assertGreaterEqual(int(pa[500, 36]), 240)
+            self.assertGreaterEqual(int(pa[500, 1016]), 240)
+
+        # validate_directory must pass and recognize intentional side linkage (no false edge-clipping warning!)
+        from toolkit.validator import validate_directory
+
+        bundle = validate_directory(out_dir, short_name="三看联动")
+        self.assertTrue(bundle["all_passed"], bundle)
+        cover_entry = next(r for r in bundle["results"] if r["meta"]["asset_type"] == "cover")
+        self.assertEqual(cover_entry["warnings"], [], cover_entry)
+
+    def test_split_shaped_warns_when_relay_enters_lower_red_flap_zone(self) -> None:
+        # Full-height foreground extending down into y>=1202 red flap zone across forbidden center
+        fg = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+        d = ImageDraw.Draw(fg)
+        d.ellipse((240, 30, 810, 260), fill=(230, 180, 80, 255))
+        # Wide lower side clouds crossing x=96 inside y=1220..1500 (behind WeChat's red bottom flap!)
+        d.ellipse((20, 1220, 220, 1480), fill=(230, 180, 80, 255))
+        d.ellipse((833, 1220, 1033, 1480), fill=(230, 180, 80, 255))
+
+        bg = self.save(Image.new("RGB", COVER_SIZE, "#5e0e18"), "flap_bg.png")
+        res = split_layered_shaped_master(bg, self.save(fg, "flap_fg.png"), self.root / "flap_out", prefix="flap")
+        self.assertIn("lower_flap_relay_warning", res["relay"])
+        self.assertIn("红盖", res["relay"]["lower_flap_relay_warning"])
 
 
 if __name__ == "__main__":

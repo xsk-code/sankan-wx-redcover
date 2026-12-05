@@ -188,16 +188,22 @@ def main(argv: list[str] | None = None) -> int:
         help="前景去背模式：auto(默认自动识别透明/黑/白/蓝绿幕) | black(黑底发光) | white | edge | chroma_blue | chroma_green | keep",
     )
     p_split.add_argument(
+        "--layout",
+        choices=["auto", "top_relay", "full_wrap"],
+        default="auto",
+        help="跨界联动排布：auto(默认) | top_relay(顶部跨界如蛋糕/角色上半挂件+下半封面) | full_wrap(顶+左右三面跨界连体包裹，自动收束在红盖上方)",
+    )
+    p_split.add_argument(
         "--protrude-ratio",
         type=float,
         default=None,
-        help="跨界探出比例（0.15~0.75，例如 0.38 表示约 38%% 露在挂件破框、62%% 无缝延续到主封面）",
+        help="顶部跨界探出比例（0.15~0.75，例如 0.35 表示约 35%% 露在挂件破框、65%% 无缝延续到主封面）",
     )
     p_split.add_argument(
         "--seam-feather",
         type=int,
         default=36,
-        help="前景越过 y=342 禁区交接时的平滑羽化接力像素（默认 36，避免硬切线）",
+        help="前景越过禁区交接时的平滑羽化接力像素（默认 36；左右侧自动限幅 ≤32px 防止虚化出卡片外）",
     )
     p_split.add_argument("--scale", type=float, default=1.0, help="前景缩放比例（默认 1.0）")
     p_split.add_argument("--dx", type=int, default=0, help="前景水平微调像素")
@@ -210,9 +216,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_split.add_argument("--corner", default=None, help="可选：叠加左上实心 L 形包角原图路径（自动镜像右角并锚定卡片顶角）")
     p_split.add_argument("--corner-right", default=None, help="可选：单独指定右上包角原图路径")
-    p_split.add_argument("--side", action="append", default=None, help="可选：叠加侧边装饰小单元原图路径（可重复传入）")
+    p_split.add_argument("--side", action="append", default=None, help="可选：叠加侧边装饰小单元原图路径（可重复传入，适合红盖区下段侧饰）")
     p_split.add_argument("--corner-size", type=int, default=260, help="包角最大尺寸 px（默认 260）")
     p_split.add_argument("--side-width", type=int, default=84, help="侧边单元素宽度 px（默认 84，最大 84）")
+    p_split.add_argument("--bubble-src", default=None, help="可选：独立 1:1 气泡徽章原图路径")
+    p_split.add_argument("--bubble-out", default=None, help="可选：同步导出 480x384 气泡挂件 PNG 路径")
 
     # 7. export-story
     p_story = sub.add_parser("export-story", help="导出合规封面故事静态图 (750x1250, <=300KB)")
@@ -576,6 +584,7 @@ def main(argv: list[str] | None = None) -> int:
             fg_offset=(args.dx, args.dy),
             fit_mode=args.fit_mode,
             bg_mode=args.bg_mode,
+            layout=args.layout,
             protrude_ratio=args.protrude_ratio,
             seam_feather_px=args.seam_feather,
             corner_path=args.corner,
@@ -583,6 +592,8 @@ def main(argv: list[str] | None = None) -> int:
             side_paths=args.side,
             corner_size=args.corner_size,
             side_width=args.side_width,
+            bubble_src=args.bubble_src,
+            bubble_out=args.bubble_out,
         )
         _print_json(res)
         return 0 if res.get("passed", True) else 1

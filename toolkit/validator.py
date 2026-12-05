@@ -523,6 +523,37 @@ def validate_directory(
             seen.add(p)
             results.append(validate_asset(p, atype))
 
+    # Cross-asset check: when cover + cover_pendant coexist and pendant intentionally relays across
+    # left/right card edges (x=48 / x=1005), suppress false-positive "sliced side edge" cover warnings.
+    cover_items = [r for r in results if r["meta"].get("asset_type") == "cover" and r["passed"]]
+    pendant_items = [r for r in results if r["meta"].get("asset_type") == "cover_pendant" and r["passed"]]
+    if cover_items and pendant_items:
+        p_path = Path(pendant_items[0]["meta"]["file"])
+        if p_path.exists():
+            try:
+                with Image.open(p_path) as p_img:
+                    pa = np.asarray(p_img.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+                if pa.shape == (COVER_PENDANT_SIZE[1], COVER_PENDANT_SIZE[0]):
+                    y_s, y_e = 114, 1202
+                    p_left_relays = int(np.count_nonzero((pa[y_s:y_e, 44:48] > 45) & (pa[y_s:y_e, 48:52] > 45))) > 60
+                    p_right_relays = int(np.count_nonzero((pa[y_s:y_e, 1001:1005] > 45) & (pa[y_s:y_e, 1005:1009] > 45))) > 60
+                    if p_left_relays or p_right_relays:
+                        for c_item in cover_items:
+                            edge_chk = c_item["meta"].get("edge_clipping_check") or {}
+                            ed = edge_chk.get("edge_detail_pct") or {}
+                            l_warn_ok = (ed.get("left", 0.0) < 20.0) or p_left_relays
+                            r_warn_ok = (ed.get("right", 0.0) < 20.0) or p_right_relays
+                            if l_warn_ok and r_warn_ok and c_item["warnings"]:
+                                c_item["warnings"] = [
+                                    w for w in c_item["warnings"] if "边缘存在高反差图案被直接贴边截断的风险" not in w
+                                ]
+                                c_item["meta"]["side_relay_linked_with_pendant"] = {
+                                    "left": p_left_relays,
+                                    "right": p_right_relays,
+                                }
+            except Exception:
+                pass
+
     story_count = sum(1 for r in results if r["meta"]["asset_type"] in ("story_image", "story_video"))
     if story_count > STORY_MAX_ITEMS:
         results.append(

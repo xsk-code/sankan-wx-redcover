@@ -2436,8 +2436,8 @@ def _smooth_relay_clear_forbidden(
     """
     Zero out alpha inside `forbidden` rect and apply a smoothstep (3t^2 - 2t^3) alpha ramp strictly
     outside the forbidden boundary when foreground pixels actually cross into `forbidden`.
-    Guarantees Alpha=0 inside `forbidden`, zero 1px cliff drop at y=342 / x=96 / x=957, and a
-    mathematically invisible relay onto the pixel-aligned cover beneath.
+    Clamps horizontal feathering to <=32px so side overlap strictly stays inside the card
+    (x=64..96 / x=957..989) and NEVER dims breakout pixels outside x=48 / x=1005.
     """
     arr = np.array(image.convert("RGBA"), dtype=np.uint8)
     sub_alpha = arr[forbidden.y : forbidden.bottom, forbidden.x : forbidden.right, 3]
@@ -2446,12 +2446,18 @@ def _smooth_relay_clear_forbidden(
 
     if cleared_count > 0 and feather_px > 0:
         h, w = arr.shape[:2]
+        fx = float(max(1, min(int(feather_px), 32)))
+        fy = float(max(1, min(int(feather_px), 120)))
         ys_grid = np.arange(h, dtype=np.float32)[:, None]
         xs_grid = np.arange(w, dtype=np.float32)[None, :]
         dx = np.maximum(0.0, np.maximum(float(forbidden.x) - xs_grid, xs_grid - float(forbidden.right - 1)))
         dy = np.maximum(0.0, np.maximum(float(forbidden.y) - ys_grid, ys_grid - float(forbidden.bottom - 1)))
-        dist_out = np.hypot(dx, dy)
-        t = np.clip((dist_out - 1.0) / max(1.0, float(feather_px)), 0.0, 1.0)
+        # Normalized elliptical distance so horizontal feather <=32px never leaks past card edge x=48/1005
+        nx = np.maximum(0.0, dx - 1.0) / fx
+        ny = np.maximum(0.0, dy - 1.0) / fy
+        t = np.clip(np.hypot(nx, ny), 0.0, 1.0)
+        # Ensure 1px ring immediately outside forbidden is 0 for zero step discontinuity
+        t = np.where((dx <= 1.0) & (dy <= 1.0), 0.0, t)
         ramp = t * t * (3.0 - 2.0 * t)
         arr[:, :, 3] = np.clip(arr[:, :, 3].astype(np.float32) * ramp, 0.0, 255.0).astype(np.uint8)
         arr[forbidden.y : forbidden.bottom, forbidden.x : forbidden.right, :] = 0
@@ -2468,6 +2474,7 @@ def split_layered_shaped_master(
     fg_offset: tuple[int, int] = (0, 0),
     fit_mode: Literal["auto", "crop", "extend"] = "auto",
     bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+    layout: Literal["auto", "top_relay", "full_wrap"] = "auto",
     protrude_ratio: Optional[float] = None,
     seam_feather_px: int = 36,
     corner_path: Optional[Path | str] = None,
@@ -2475,14 +2482,18 @@ def split_layered_shaped_master(
     side_paths: Optional[list[Path | str]] = None,
     corner_size: int = 260,
     side_width: int = 84,
+    bubble_src: Optional[Path | str] = None,
+    bubble_out: Optional[Path | str] = None,
 ) -> dict:
     """
     Core "Layered Master -> Seamless Cover + Pendant Layer Relay" Auto-Splitter!
-    Supports half-pendant / half-cover linked subjects (e.g., a cake or mascot whose upper part breaks
-    out above y=114 on the pendant while its lower part continues seamlessly onto the main cover):
-      - `{prefix}_cover.jpg` (957x1278 <=500KB): background + full lower in-card continuation of fg
-      - `{prefix}_cover_pendant.png` (1053x1746 <=300KB): outer breakout upper part with smoothstep
-        feathering before forbidden rect (zero knife-cut, zero seam), plus optional L-corners & sides.
+    Supports BOTH top-crossing subjects (half-pendant / half-cover cake or mascot) AND left/right/top
+    side-wrapping subjects (`layout="full_wrap"`, e.g., clouds, ribbons, dragon, wings flowing across
+    x=48 / x=1005 and y=114 into the main cover):
+      - `{prefix}_cover.jpg` (957x1278 <=500KB): background + full pixel-aligned in-card continuation
+      - `{prefix}_cover_pendant.png` (1053x1746 <=300KB): outer breakout with smoothstep relay feathering
+        strictly inside the card border (horizontal <=32px, vertical <=seam_feather_px), plus optional
+        L-corners, side charms, and independent bubble pendant.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2500,6 +2511,7 @@ def split_layered_shaped_master(
         and fg_scale == 1.0
         and fg_offset == (0, 0)
         and protrude_ratio is None
+        and layout == "auto"
     )
 
     if is_full_canvas_passthrough:
@@ -2513,10 +2525,10 @@ def split_layered_shaped_master(
         if fg_clip_err:
             raw_input_clipped_errors.append(f"fg: {fg_clip_err}")
 
-        # Trim strictly to visible foreground when cutout ran or protrude_ratio requested
+        # Trim strictly to visible foreground when cutout ran, protrude_ratio requested, or full_wrap requested
         fg_alpha = np.asarray(fg_cut, dtype=np.uint8)[:, :, 3]
         ys_fg, xs_fg = np.where(fg_alpha > 15)
-        if len(xs_fg) > 0 and (protrude_ratio is not None or not cm.endswith("keep")):
+        if len(xs_fg) > 0 and (protrude_ratio is not None or layout == "full_wrap" or not cm.endswith("keep")):
             fg_work = fg_cut.crop((int(xs_fg.min()), int(ys_fg.min()), int(xs_fg.max()) + 1, int(ys_fg.max()) + 1))
         else:
             fg_work = fg_cut
@@ -2525,12 +2537,26 @@ def split_layered_shaped_master(
         max_w = COVER_PENDANT_SIZE[0] - 2 * COVER_PENDANT_OUTER_MARGIN_X
         max_h = COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_TOP - COVER_PENDANT_OUTER_MARGIN_BOTTOM
         card_top = REDPACKET_CARD_IN_PENDANT_RECT.y
-        top_budget = card_top - COVER_PENDANT_OUTER_MARGIN_TOP  # 106px above card top
+        top_budget = card_top - COVER_PENDANT_OUTER_MARGIN_TOP  # 104px above card top
 
-        if protrude_ratio is not None:
-            pr = max(0.15, min(0.75, float(protrude_ratio)))
-            # Natural height so that `pr` of the subject protrudes cleanly above y=114 (up to 106px),
-            # and `(1 - pr)` continues seamlessly down into the cover. `fg_scale` fine-tunes from there.
+        eff_layout = layout
+        if eff_layout == "auto" and protrude_ratio is not None:
+            eff_layout = "top_relay"
+
+        if eff_layout == "full_wrap":
+            # Span top + left + right across card borders (x=12..1041, y=10..1200) while keeping above red flap
+            wrap_max_h = min(max_h, 1192)  # stops cleanly above WeChat red bottom flap y=1202
+            fit_sc = min(max_w / max(1.0, float(fg_work.width)), wrap_max_h / max(1.0, float(fg_work.height))) * fg_scale
+            target_w = max(2, min(max_w, int(round(fg_work.width * fit_sc))))
+            target_h = max(2, min(max_h, int(round(fg_work.height * fit_sc))))
+            fg_resized = (
+                fg_work.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                if (target_w, target_h) != fg_work.size
+                else fg_work
+            )
+            default_py = COVER_PENDANT_OUTER_MARGIN_TOP
+        elif eff_layout == "top_relay" or protrude_ratio is not None:
+            pr = max(0.15, min(0.75, float(protrude_ratio if protrude_ratio is not None else 0.35)))
             natural_h = int(round((top_budget / pr) * fg_scale))
             natural_h = max(48, min(max_h, natural_h))
             sc = natural_h / max(1.0, float(fg_work.height))
@@ -2603,7 +2629,23 @@ def split_layered_shaped_master(
         "warning": text_zone_warning,
     }
 
-    # Relay handoff: zero forbidden center and smoothly feather right outside forbidden border when crossed
+    # Check whether fg attempts to relay pixels inside WeChat's lower red bottom-flap zone (y_pendant >= 1202)
+    mfg_alpha = np.asarray(master_fg, dtype=np.uint8)[:, :, 3]
+    flap_y = REDPACKET_CARD_IN_PENDANT_RECT.y + COVER_BOTTOM_FLAP_ZONE.y  # 114 + 1088 = 1202
+    lower_flap_crossed = int(
+        np.count_nonzero(
+            mfg_alpha[flap_y : COVER_PENDANT_FORBIDDEN_RECT.bottom, COVER_PENDANT_FORBIDDEN_RECT.x : COVER_PENDANT_FORBIDDEN_RECT.right] > 45
+        )
+    )
+    lower_flap_relay_warning: Optional[str] = None
+    if lower_flap_crossed >= 200:
+        lower_flap_relay_warning = (
+            f"检测到前景在微信底部原生红盖区（y≥{flap_y}，共 {lower_flap_crossed}px）跨入中央禁区："
+            "该区域主封面会被微信原生红盖遮挡，无法与主图无缝接力！建议左右联动图案收束在 y=114..1200（红盖上方），"
+            "红盖两侧下段装饰请改用 `--side` 独立收在 86px 合法侧边通道内。"
+        )
+
+    # Relay handoff: zero forbidden center and smoothly feather strictly inside the card border
     pendant_clean, cleared_px = _smooth_relay_clear_forbidden(
         master_fg, COVER_PENDANT_FORBIDDEN_RECT, feather_px=max(0, int(seam_feather_px))
     )
@@ -2686,31 +2728,73 @@ def split_layered_shaped_master(
         and not pendant_info["top_seating_check"].get("error")
     )
 
-    # Measure seamless relay split stats
-    mfg_alpha = np.asarray(master_fg, dtype=np.uint8)[:, :, 3]
+    # Measure seamless relay split stats (top + left + right)
     mfg_bbox = Image.fromarray(mfg_alpha > 45).getbbox()
-    protrude_px = max(0, REDPACKET_CARD_IN_PENDANT_RECT.y - mfg_bbox[1]) if mfg_bbox else 0
-    in_cover_px = max(0, mfg_bbox[3] - REDPACKET_CARD_IN_PENDANT_RECT.y) if mfg_bbox else 0
+    card = REDPACKET_CARD_IN_PENDANT_RECT
+    protrude_px = max(0, card.y - mfg_bbox[1]) if mfg_bbox else 0
+    in_cover_px = max(0, mfg_bbox[3] - card.y) if mfg_bbox else 0
+    left_protrude_px = max(0, card.x - mfg_bbox[0]) if mfg_bbox else 0
+    right_protrude_px = max(0, mfg_bbox[2] - card.right) if mfg_bbox else 0
+    side_linked_left = bool(
+        np.count_nonzero((mfg_alpha[card.y : flap_y, card.x - 4 : card.x] > 45) & (mfg_alpha[card.y : flap_y, card.x : card.x + 4] > 45)) > 40
+    )
+    side_linked_right = bool(
+        np.count_nonzero((mfg_alpha[card.y : flap_y, card.right - 4 : card.right] > 45) & (mfg_alpha[card.y : flap_y, card.right : card.right + 4] > 45)) > 40
+    )
     relay_meta: dict[str, Any] = {
         "linked_cover_pendant": True,
+        "layout": layout,
         "protrude_above_card_px": protrude_px,
         "continue_into_cover_px": in_cover_px,
+        "left_protrude_px": left_protrude_px,
+        "right_protrude_px": right_protrude_px,
+        "side_linked_left": side_linked_left,
+        "side_linked_right": side_linked_right,
         "crossed_forbidden_relay": cleared_px > 0,
         "seam_feather_px": seam_feather_px if cleared_px > 0 else 0,
+        "seam_feather_side_px": min(seam_feather_px, 32) if cleared_px > 0 else 0,
     }
-    if cleared_px > 0:
+    if lower_flap_relay_warning:
+        relay_meta["lower_flap_relay_warning"] = lower_flap_relay_warning
+    if cleared_px > 0 or side_linked_left or side_linked_right:
+        safe_motions = (
+            "`halo_breath` / `sparkle_breathe` / `firework_burst` / `gold_explosion`"
+            if (side_linked_left or side_linked_right)
+            else "`halo_breath` / `sparkle_breathe` / `ribbon_wave` / `firework_burst`"
+        )
         relay_meta["animation_hint"] = (
-            "该挂件与主封面呈无缝跨界图层接力（上半在挂件、下半延续在主封面）："
-            "请勿对挂件施加大幅位移动效（float/swing/bounce_peek 会撕裂接缝）；"
-            "动态化请选用 `halo_breath` / `sparkle_breathe` / `firework_burst` 等无位移流光粒子动效。"
+            "该挂件与主封面呈无缝跨界图层接力：禁止对挂件施加刚体位移动效（float/swing/bounce_peek/pulse 会撕裂接缝），"
+            f"也禁止对主封面使用 `living-cover` 扭动；动态化请选无位移/锚定模式 {safe_motions} 搭配底图稳固的 `quick-video`。"
         )
 
-    return {
+    out_payload: dict[str, Any] = {
         "passed": bool(pendant_info["passed"]),
         "relay": relay_meta,
         "cover": cover_info,
         "cover_pendant": pendant_info,
     }
+
+    if bubble_out is not None:
+        chosen_bubble_src = bubble_src
+        if chosen_bubble_src is None:
+            for cand_p in [p for p in [corner_path, *(side_paths or []), fg_pendant_path] if p is not None]:
+                c_img, _, _ = _load_clean_component(cand_p, bg_mode=bg_mode)
+                if c_img.width / max(1.0, float(c_img.height)) <= 3.5:
+                    chosen_bubble_src = cand_p
+                    break
+        if chosen_bubble_src is not None:
+            b_res = prepare_pendant_from_raw(
+                chosen_bubble_src,
+                bubble_out,
+                pendant_type="bubble",
+                bg_mode=bg_mode,
+                layout="bubble_top",
+            )
+            out_payload["bubble_pendant"] = b_res
+            if b_res.get("passed") is False:
+                out_payload["passed"] = False
+
+    return out_payload
 
 
 def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:

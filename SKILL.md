@@ -141,20 +141,28 @@ uv run scripts/hb.py prep-pendant <AI原图.jpg> <工作目录>/build/my_cover_p
 uv run scripts/hb.py prep-pendant <独立1:1气泡徽章或角饰原图> <工作目录>/build/my_bubble_pendant.png \
   --type bubble --bg-mode auto --layout bubble_top
 
-# 方案 B（【跨界连体破框首选 · 挂件一半 + 封面一半无缝图层接力】）：
-# 适用场景：希望同一个主体/蛋糕/角色/花簇「上半截破框露在挂件、下半截自然延续在主封面」而不被 y=342 禁区截断，
-# 且避免"顶部一个小蛋糕 + 下面又一个大蛋糕"的双主角重复感！
-# 支持纯黑/纯白/蓝绿幕 AI 原图自动抠图（--bg-mode auto），按 --protrude-ratio 控制破框占比（如 0.30~0.45），
-# 越过 y=342 时自动用 smoothstep 平滑羽化（--seam-feather 36）无缝交接给主封面，并可选叠加 L 形包角与侧边吊饰：
-# ⚠️ 动效搭配提示：跨界图层接力挂件禁止用大幅位移动效（float/swing/bounce_peek 会撕裂接缝），动态化请选 halo_breath / sparkle_breathe / firework_burst！
+# 方案 B（【跨界连体破框首选 · 顶部/左右挂件与主封面无缝图层接力】）：
+# 适用场景：同一个主体（大蛋糕/探头角色/祥云双翼/缠绕花蔓）希望「外侧破框在挂件、内侧无缝延续进主封面」而不被禁区硬切，
+# 同时避免"顶上一个小蛋糕 + 封面又一个大蛋糕"的双主角重复感！
+# - `--layout top_relay`（配合 `--protrude-ratio 0.30~0.45`）：顶部跨界（如蛋糕/角色上半挂件 + 下半封面）；
+# - `--layout full_wrap`：顶 + 左右三面跨界连体包裹（左右侧祥云/羽翼/飘带跨 `x=48 / x=1005` 接入主封面，自动收束在微信红盖 y=1202 上方）；
+# - 支持 `--bubble-src` / `--bubble-out` 同步生成独立饱满的气泡挂件，也可叠加 `--corner` / `--side`；
+# ⚠️ 跨界联动 4 条硬注意：
+#   1. 红盖底区限制：y≥1202（主封面底 15% 与下方红盖区）会被微信原生红盖遮挡，左右侧与主图联动只做在 y=114..1200，红盖两侧装饰须用 `--side` 独立收在 86px 通道内；
+#   2. 单看封面也完整：封面列表/聊天气泡/领取详情页只显示主封面不叠挂件，跨界切点 y=114 须落在蜡烛/耳朵/头冠/祥云/翅膀尖，严禁拦腰切过五官正中；
+#   3. 动效防撕裂矩阵：跨界联动挂件严禁加刚体位移动效（float/swing/bounce_peek/pulse 会撕裂接缝），主封面严禁走 `living-cover`；动态化请配无位移/锚定模式（顶跨用 `halo_breath`/`sparkle_breathe`/`ribbon_wave`/`firework_burst`；左右连体用 `halo_breath`/`sparkle_breathe`/`firework_burst`/`gold_explosion`）+ 底图稳固的 `quick-video`；
+#   4. 羽化接力：默认 `--seam-feather 36`（左右侧自动限幅 ≤32px，绝不虚化到卡片外侧 x<48 / x>1005）。
 uv run scripts/hb.py split-shaped \
-  --bg <纯净封面底图（顶部不重复画同一主角）> \
+  --bg <纯净封面底图（不重复画同一主角）> \
   --fg <完整跨界破框前景图（支持黑/白/蓝绿幕/透明PNG）> \
   --bg-mode auto \
+  --layout top_relay \
   --protrude-ratio 0.35 \
   --seam-feather 36 \
   --corner <可选：左上实心L形包角原图> \
-  --side <可选：侧边独立小单元> \
+  --side <可选：侧边独立小单元（负责红盖区下段侧饰）> \
+  --bubble-src <可选：1:1独立气泡徽章原图> \
+  --bubble-out <工作目录>/build/my_bubble_pendant.png \
   --out-dir <工作目录>/build \
   --prefix my
 
