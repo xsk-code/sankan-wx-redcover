@@ -158,13 +158,21 @@ uv run scripts/hb.py export-pendant --type bubble <气泡挂件PNG> <工作目�
 
 #### 3.3 动态异形挂件 ZIP 与动态视频封面（进阶动效）
 ```bash
-# 零 AE 门槛：24fps 无缝循环动态序列帧 ZIP（≤20MB，逐帧清禁区）
+# 零 AE 门槛：24fps 无缝循环动态序列帧 ZIP（≤20MB，逐帧清禁区，不缩水破框）
 # 经典模式: float_sparkle | float | swing | pulse | bounce_peek | sparkle_breathe | elastic_swing
-# V1.2 真爆发/非刚体模式: wing_flap(翅膀波浪真扇动) | firework_burst(满宽两角+左右瀑布连续拉丝烟花) | gold_explosion(3D金箔破框喷涌爆发)
+# 非刚体与真爆发模式: ribbon_wave(底边锚定柔波飘动) | halo_breath(流光轮廓呼吸不缩水) | wing_flap(翅膀波浪真扇动) | firework_burst(满宽两角+左右瀑布连续拉丝烟花) | gold_explosion(3D金箔破框喷涌爆发)
 uv run scripts/hb.py animate-pendant \
   <工作目录>/build/my_cover_pendant.png \
   <工作目录>/build/my_pendant_seq.zip \
-  --motion wing_flap --frames 48 --amp 9
+  --motion ribbon_wave --frames 48 --amp 8
+
+# 【主封面视频 + 动态破框挂件同相位联动首选】同一 24fps 帧数与循环周期同步导出主封面 MP4 + 动态挂件 ZIP（循环零脱节）：
+uv run scripts/hb.py sync-motion \
+  --cover <工作目录>/build/my_cover.jpg \
+  --pendant <工作目录>/build/my_cover_pendant.png \
+  --cover-video-out <工作目录>/build/my_cover_video.mp4 \
+  --pendant-zip-out <工作目录>/build/my_pendant_seq.zip \
+  --cover-preset gold_sweep --pendant-motion ribbon_wave --duration 2.0
 
 # 【暗夜烟花款专用铁律】不要传静态顶部弧形烟花图！直接传 `none` + `--static-out`，一键双出纯程序化三面真拉丝烟花 ZIP 与静态回退挂件：
 uv run scripts/hb.py animate-pendant none \
@@ -172,13 +180,13 @@ uv run scripts/hb.py animate-pendant none \
   --motion firework_burst --frames 48 \
   --static-out <工作目录>/build/my_cover_pendant.png
 
-# 处理 Rive / AE 导出序列帧目录（可选 --fix-rive-1px 修复左侧 1px 偏移）
+# 处理 Rive / AE 导出序列帧目录（超 20MB 自动多档降色压控；可选 --fix-rive-1px 修复左侧 1px 偏移）
 uv run scripts/hb.py pack-sequence <序列帧目录> <工作目录>/build/my_pendant_seq.zip --target cover_pendant --fix-rive-1px
 
-# 可灵 / 即梦原视频一键转微信合规 MP4（H.264 / yuv420p / 24fps；cover 默认静音，story 默认保留 44.1kHz AAC-LC 音轨；--fit-mode auto 横向裁切 >6% 时自动柔焦延展防切边）
-uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover --fit-mode auto
+# 可灵 / 即梦原视频一键转微信合规 MP4（保留合规 ≤30fps；--loop-mode auto|crossfade|pingpong|cut 实现 3 秒无缝循环；--fit-mode auto 横向裁切 >6% 时自动柔焦延展防切边）
+uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover --fit-mode auto --loop-mode auto
 
-# 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动）
+# 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动，默认开启顶部微信白字安全区柔化保护）
 # 经典预设: gold_bokeh | gold_sweep | firework_glow | breathing_rim
 # 物理爆发与 3D 棚拍预设: burst_gold(3D扑面金箔大爆发+神光) | firework_blast(满屏11簇双环拉丝烟花+主体受光) | angel_radiance(高饱和神圣光翼体积射线) | studio_3d_sweep(通用3D单图棚拍高光扫光+轮廓光)
 uv run scripts/hb.py quick-video <工作目录>/build/my_cover.jpg <工作目录>/build/my_cover_video.mp4 --preset studio_3d_sweep --duration 2.5
@@ -202,13 +210,13 @@ uv run scripts/hb.py living-cover \
 - **依赖说明**：内置配乐合成器基于纯 `NumPy` + Python 标准库实现，**无需安装任何 DAW、音源包或额外第三方音频库**；直接导出 `.wav` 零系统依赖，仅在**把音频混流进故事 `.mp4` 或导出 `.m4a` 试听**时需要本机预装 **`ffmpeg`**。
 - **规则差异**：微信**主封面视频**拆红包页强制静音（保持无音轨）；**封面故事视频**支持有声播放，但须使用**无版权/原创配乐**、总码率 `≤ 1600 kbps`、推荐 **`44.1 kHz` 立体声 `AAC-LC` + `mp42` 封装**。
 ```bash
-# 方式 1：零版权纯合成轻快配乐 + 帧级精准卡点音效，并无损混入故事 MP4（自动按视频时长对齐 & 预算压控总码率）
-# --style: guofeng_lucky(轻快国风五声古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃)
+# 方式 1：零版权纯合成多调式配乐 + 多时间点/自动切镜卡点音效 + -14 LUFS 响度标准化，并无损混入故事 MP4
+# --style: guofeng_lucky(轻快国风古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃) | sweet_musicbox(F大调清甜八音盒) | guochao_drum(A小调国潮大鼓) | cyber_groove(C小调赛博电子律动)
 uv run scripts/hb.py story-audio <工作目录>/build/my_story_video.mp4 <工作目录>/build/my_story_video.mp4 \
-  --style guofeng_lucky --beats-every-frames 7 --pop-at 1.833 \
+  --style sweet_musicbox --auto-cues --cues "0.6:whoosh,1.8:pop,3.5:chime" \
   --audio-out <工作目录>/preview/story_audio_preview.m4a
 
-# 方式 2：若已有外部无版权配乐/音效（.wav/.mp3/.m4a），一键无损画面混流并重采样为微信最稳 44.1kHz AAC-LC
+# 方式 2：若已有外部无版权配乐/音效（.wav/.mp3/.m4a），一键无损画面混流 + -14 LUFS 标准化并重采样为微信最稳 44.1kHz AAC-LC
 uv run scripts/hb.py mux-audio \
   --video <工作目录>/build/my_story_video.mp4 \
   --audio <外部配乐.wav> \

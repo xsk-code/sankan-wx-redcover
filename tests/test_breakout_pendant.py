@@ -77,6 +77,22 @@ class BreakoutPendantTests(unittest.TestCase):
         self.assertTrue(prep["passed"], prep)
         self.assert_crosses_top(out, "bubble_pendant", min_depth=14, min_bottom=66)
 
+        # Slightly tall 4:5 icon (e.g. cupcake/pet ears) must stay intact instead of getting flat-chopped
+        cupcake = Image.new("RGBA", (240, 240))
+        cd = ImageDraw.Draw(cupcake)
+        cd.ellipse((48, 36, 192, 152), fill="#ffe2dc")
+        cd.polygon([(66, 130), (174, 130), (156, 204), (84, 204)], fill="#eb8492")
+        out_cup = self.root / "bubble_cupcake.png"
+        prep_cup = prepare_pendant_from_raw(
+            self.save(cupcake, "cupcake.png"), out_cup, pendant_type="bubble", bg_mode="keep", layout="bubble_top",
+        )
+        self.assertTrue(prep_cup["passed"], prep_cup)
+        self.assert_crosses_top(out_cup, "bubble_pendant", min_depth=30, min_bottom=72)
+        with Image.open(out_cup) as cup_im:
+            # Lower cupcake cup must still be visible inside y=66..92 (not chopped off at mid-height)
+            cup_arr = cup_im.convert("RGBA")
+            self.assertGreater(cup_arr.getchannel("A").crop((200, 74, 400, 92)).getextrema()[1], 200)
+
     def test_very_thin_cover_ornament_can_be_nudged_down(self) -> None:
         ornament = Image.new("RGBA", (900, 53))
         ImageDraw.Draw(ornament).ellipse((10, 10, 889, 42), fill="#ffe2b4")

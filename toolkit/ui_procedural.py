@@ -61,7 +61,7 @@ def build_open_packet_flap_layer() -> Image.Image:
     flap_arr[:, :, 1] = np.clip(g_ch, 0, 255).astype(np.uint8)
     flap_arr[:, :, 2] = np.clip(b_ch, 0, 255).astype(np.uint8)
     flap_arr[:, :, 3] = np.clip(rect_arr * arc_alpha, 0.0, 255.0).astype(np.uint8)
-    return Image.fromarray(flap_arr, "RGBA")
+    return Image.fromarray(flap_arr)
 
 
 def build_open_coin_front_layer(coin_size: int = 300) -> Image.Image:
@@ -160,7 +160,7 @@ def build_bubble_ui_layer(
     arr[body_mask, 2] = np.clip(b_ch[body_mask], 0, 255).astype(np.uint8)
     arr[body_mask, 3] = np.clip(a_ch[body_mask], 0, 255).astype(np.uint8)
 
-    layer = Image.fromarray(arr, "RGBA")
+    layer = Image.fromarray(arr)
     draw = ImageDraw.Draw(layer)
 
     # Mini red-packet icon on the left
@@ -194,7 +194,7 @@ def build_story_ui_layer() -> Image.Image:
     alpha = np.where(yy >= 2070.0, 255.0, scrim * 235.0)
     arr[:, :, 3] = np.clip(alpha, 0, 255).astype(np.uint8)
 
-    layer = Image.fromarray(arr, "RGBA")
+    layer = Image.fromarray(arr)
     draw = ImageDraw.Draw(layer)
     draw.line([(74, 154), (48, 180), (74, 206)], fill=(255, 255, 255, 225), width=6, joint="curve")
     return layer

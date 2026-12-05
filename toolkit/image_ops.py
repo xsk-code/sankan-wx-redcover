@@ -1732,10 +1732,8 @@ def prepare_pendant_from_raw(
                     crown_bottom = min(342, int(mid_ys.max()) + 10) if len(mid_ys) > 0 else 342
                     src_b = cut.crop((0, 0, COVER_PENDANT_SIZE[0], crown_bottom))
             if src_b is None:
-                if cropped.height > cropped.width * 1.45:
-                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.36)))
-                elif cropped.height > cropped.width * 1.15:
-                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.48)))
+                if cropped.height > cropped.width * 1.65:
+                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.42)))
                 else:
                     src_b = cropped
             bb2 = src_b.getbbox()

@@ -14,6 +14,7 @@ from .audio_ops import (
     AUDIO_STYLE_CHOICES,
     generate_story_audio,
     mux_audio_to_story_video,
+    parse_cues_spec,
 )
 from .image_ops import (
     PROMPT_STYLE_CHOICES,
@@ -34,6 +35,7 @@ from .motion_ops import (
     PENDANT_MOTION_CHOICES,
     QUICK_VIDEO_PRESET_CHOICES,
     generate_animated_pendant_zip,
+    generate_synced_cover_and_pendant,
     pack_external_sequence_frames,
     render_living_subject_video,
     render_quick_loop_video_from_static,
@@ -199,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         "--motion",
         choices=list(PENDANT_MOTION_CHOICES),
         default="float_sparkle",
-        help="动效模式：float|swing|pulse|float_sparkle|bounce_peek|sparkle_breathe|elastic_swing | wing_flap(非刚体真扇翅) | firework_burst(满宽+三面连续拉丝烟花) | gold_explosion(3D金箔破框大爆发)",
+        help="动效模式：float|swing|pulse|float_sparkle|bounce_peek|sparkle_breathe|elastic_swing | ribbon_wave(非刚体底锚柔波) | halo_breath(流光轮廓呼吸不缩水) | wing_flap(非刚体真扇翅) | firework_burst(满宽+三面连续拉丝烟花) | gold_explosion(3D金箔破框大爆发)",
     )
     p_anim.add_argument("--frames", type=int, default=48, help="总帧数 (24~72，默认 48 = 2.0s @ 24fps)")
     p_anim.add_argument("--amp", type=float, default=8.0, help="悬浮/弹跳振幅像素（默认 8）")
@@ -227,6 +229,13 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="比例适配模式：auto(默认，横向裁切 >6%% 时自动柔焦延展防切边) | crop(中心裁切) | extend(强制无裁切延展)",
     )
+    p_vid.add_argument("--fps", type=float, help="可选：目标帧率（默认保留合规源帧率 <=30fps，超 30fps 时压至 30fps）")
+    p_vid.add_argument(
+        "--loop-mode",
+        choices=["cut", "crossfade", "pingpong", "auto"],
+        default="cut",
+        help="循环衔接模式：cut(默认直截) | crossfade(首尾平滑叠化无缝循环) | pingpong(正放+倒放无缝循环) | auto(按首尾帧差自动选择)",
+    )
 
     # 11. quick-video
     p_qvid = sub.add_parser("quick-video", help="由静态封面图直出 1~3 秒合规无缝循环动态封面 MP4（含 3D 扑面金箔/物理烟花受光/神圣光翼爆发预设）")
@@ -240,6 +249,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (1.0~3.0，默认 2.5)")
     p_qvid.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+    p_qvid.add_argument("--no-protect-top-text", action="store_true", help="关闭顶部微信白字安全区特效柔化保护")
+
+    # 11a. sync-motion
+    p_sync = sub.add_parser(
+        "sync-motion",
+        help="【主封面+破框联动】以同一 24fps 相位与帧数同步导出主封面动态 MP4 与 24fps 动态破框挂件 ZIP",
+    )
+    p_sync.add_argument("--cover", required=True, help="输入静态主封面图路径")
+    p_sync.add_argument("--pendant", required=True, help="输入 1053x1746 真破框透明封面挂件 PNG 路径")
+    p_sync.add_argument("--cover-video-out", required=True, help="输出主封面动态 MP4 路径")
+    p_sync.add_argument("--pendant-zip-out", required=True, help="输出同相位 24fps 挂件序列帧 ZIP 路径")
+    p_sync.add_argument(
+        "--cover-preset",
+        choices=list(QUICK_VIDEO_PRESET_CHOICES),
+        default="gold_sweep",
+        help="主封面动态预设（默认 gold_sweep）",
+    )
+    p_sync.add_argument(
+        "--pendant-motion",
+        choices=list(PENDANT_MOTION_CHOICES),
+        default="ribbon_wave",
+        help="破框挂件动效模式（默认 ribbon_wave）",
+    )
+    p_sync.add_argument("--duration", type=float, default=2.0, help="联动循环时长秒数（1.0~3.0，默认 2.0 = 48帧 @ 24fps）")
+    p_sync.add_argument("--amp", type=float, default=8.0, help="挂件振幅像素（默认 8.0）")
+    p_sync.add_argument("--swing-deg", type=float, default=2.2, help="挂件摆角（默认 2.2）")
+    p_sync.add_argument("--no-protect-top-text", action="store_true", help="关闭主封面顶部白字安全区特效柔化保护")
 
     # 11b. living-cover
     p_living = sub.add_parser("living-cover", help="【更新点一】独立 3D 主体（支持蓝/绿幕光学抠图）+ 实时3D轮廓光/扫光/2.5D景深视差 + 整机弹性动效 MP4")
@@ -281,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         "--style",
         choices=list(AUDIO_STYLE_CHOICES),
         default="guofeng_lucky",
-        help="配乐风格：guofeng_lucky(轻快国风五声古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃)",
+        help="配乐风格：guofeng_lucky(轻快国风古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃) | sweet_musicbox(F大调清甜八音盒) | guochao_drum(A小调国潮大鼓古筝) | cyber_groove(C小调赛博电子律动)",
     )
     p_saud.add_argument("--duration", type=float, default=12.0, help="独立导出时的时长秒数 (1.0~15.0，传视频时自动按视频时长对齐)")
     p_saud.add_argument("--bpm", type=float, help="可选：指定节拍速度 BPM")
@@ -290,15 +326,19 @@ def main(argv: list[str] | None = None) -> int:
     p_saud.add_argument("--beat-start", type=float, help="可选：卡点主律动开始时间（秒）")
     p_saud.add_argument("--beat-end", type=float, help="可选：卡点主律动结束时间（秒）")
     p_saud.add_argument("--pop-at", type=float, help="可选：在指定秒数插入清脆开盒/开蛋高光音效")
+    p_saud.add_argument("--cues", help="可选：多时间点卡点序列，格式如 `0.6:whoosh,1.8:pop,3.5:chime,5.0:sparkle`")
+    p_saud.add_argument("--auto-cues", action="store_true", help="自动分析输入故事视频画面切镜/高光峰值并配卡点音效")
+    p_saud.add_argument("--no-loudnorm", action="store_true", help="关闭 EBU R128 (-14 LUFS / -1 dBTP) 响度标准化")
     p_saud.add_argument("--bitrate", type=int, default=96, help="AAC 音轨码率 kbps（默认 96k，超 1600k 总码率预算时自动降档）")
     p_saud.add_argument("--audio-out", help="可选：额外导出独立 .m4a 试听文件")
 
     # 11d. mux-audio
-    p_mux = sub.add_parser("mux-audio", help="【更新点二】将外部配乐/WAV/MP3 无损画面混流进封面故事 MP4（强制 44.1kHz AAC-LC + mp42 + 总码率预算护栏）")
+    p_mux = sub.add_parser("mux-audio", help="【更新点二】将外部配乐/WAV/MP3 无损画面混流进封面故事 MP4（强制 44.1kHz AAC-LC + mp42 + -14 LUFS 响度标准化 + 总码率预算护栏）")
     p_mux.add_argument("--video", required=True, help="封面故事视频 MP4 路径")
     p_mux.add_argument("--audio", required=True, help="外部音频路径（.wav / .mp3 / .m4a）")
     p_mux.add_argument("--out", required=True, help="输出带音轨的 MP4 路径（支持与 --video 同路径原地更新）")
     p_mux.add_argument("--bitrate", type=int, default=96, help="AAC 音轨码率 kbps（默认 96k）")
+    p_mux.add_argument("--no-loudnorm", action="store_true", help="关闭 EBU R128 (-14 LUFS / -1 dBTP) 响度标准化")
     p_mux.add_argument("--audio-out", help="可选：同步导出独立 .m4a 试听文件")
 
     # 12. preview
@@ -439,7 +479,10 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(export_static_cover(args.input, args.output, centering=(0.5, args.center_y), fit_mode=args.fit_mode))
     elif args.cmd == "export-pendant":
         fn = export_cover_pendant if args.type == "cover" else export_bubble_pendant
-        _print_json(fn(args.input, args.output, feather_px=args.feather))
+        res = fn(args.input, args.output, feather_px=args.feather)
+        _print_json(res)
+        if res.get("passed") is False or res.get("geometry_error"):
+            return 1
     elif args.cmd == "prep-pendant":
         res = prepare_pendant_from_raw(
             args.input,
@@ -535,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:
                 duration_sec=args.duration,
                 keep_audio=keep_audio,
                 fit_mode=args.fit_mode,
+                fps=args.fps,
+                loop_mode=args.loop_mode,
             )
         )
     elif args.cmd == "quick-video":
@@ -545,6 +590,22 @@ def main(argv: list[str] | None = None) -> int:
                 duration_sec=args.duration,
                 fps=args.fps,
                 preset=args.preset,
+                protect_top_text=not args.no_protect_top_text,
+            )
+        )
+    elif args.cmd == "sync-motion":
+        _print_json(
+            generate_synced_cover_and_pendant(
+                cover_path=args.cover,
+                pendant_path=args.pendant,
+                out_cover_video=args.cover_video_out,
+                out_pendant_zip=args.pendant_zip_out,
+                cover_preset=args.cover_preset,
+                pendant_motion=args.pendant_motion,
+                duration_sec=args.duration,
+                amplitude_px=args.amp,
+                swing_deg=args.swing_deg,
+                protect_top_text=not args.no_protect_top_text,
             )
         )
     elif args.cmd == "living-cover":
@@ -567,6 +628,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     elif args.cmd == "story-audio":
+        parsed_cues = parse_cues_spec(args.cues) if args.cues else None
         _print_json(
             generate_story_audio(
                 input_video=args.input,
@@ -581,6 +643,9 @@ def main(argv: list[str] | None = None) -> int:
                 pop_at=args.pop_at,
                 audio_bitrate_kbps=args.bitrate,
                 audio_preview_out=args.audio_out,
+                cues=parsed_cues,
+                auto_cues=args.auto_cues,
+                normalize_loudness=not args.no_loudnorm,
             )
         )
     elif args.cmd == "mux-audio":
@@ -591,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_mp4_path=args.out,
                 audio_bitrate_kbps=args.bitrate,
                 audio_preview_out=args.audio_out,
+                normalize_loudness=not args.no_loudnorm,
             )
         )
     elif args.cmd == "preview":
