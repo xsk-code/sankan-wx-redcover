@@ -173,14 +173,46 @@ def main(argv: list[str] | None = None) -> int:
     p_diag.add_argument("input", help="待诊断的透明 PNG 路径")
 
     # 6. split-shaped
-    p_split = sub.add_parser("split-shaped", help="【核心神器】将『背景底图 + 透明破框前景』一键像素对齐拆分为 封面图 + 异形封面挂件")
-    p_split.add_argument("--bg", required=True, help="背景底图路径")
-    p_split.add_argument("--fg", required=True, help="透明底破框主体/顶饰 PNG 路径")
+    p_split = sub.add_parser(
+        "split-shaped",
+        help="【无缝跨界联动神器】将『封面底图 + 破框前景（支持纯黑/白/蓝绿幕自动抠图）』像素对齐拆分为 挂件显示上半 + 封面延续下半 的无缝联动套装",
+    )
+    p_split.add_argument("--bg", required=True, help="封面背景底图路径")
+    p_split.add_argument("--fg", required=True, help="跨界破框前景路径（支持透明 PNG 或纯黑/纯白/蓝绿幕 AI 原图）")
     p_split.add_argument("--out-dir", required=True, help="输出目录")
     p_split.add_argument("--prefix", default="shaped", help="输出文件名前缀")
+    p_split.add_argument(
+        "--bg-mode",
+        choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
+        default="auto",
+        help="前景去背模式：auto(默认自动识别透明/黑/白/蓝绿幕) | black(黑底发光) | white | edge | chroma_blue | chroma_green | keep",
+    )
+    p_split.add_argument(
+        "--protrude-ratio",
+        type=float,
+        default=None,
+        help="跨界探出比例（0.15~0.75，例如 0.38 表示约 38%% 露在挂件破框、62%% 无缝延续到主封面）",
+    )
+    p_split.add_argument(
+        "--seam-feather",
+        type=int,
+        default=36,
+        help="前景越过 y=342 禁区交接时的平滑羽化接力像素（默认 36，避免硬切线）",
+    )
     p_split.add_argument("--scale", type=float, default=1.0, help="前景缩放比例（默认 1.0）")
     p_split.add_argument("--dx", type=int, default=0, help="前景水平微调像素")
     p_split.add_argument("--dy", type=int, default=0, help="前景垂直微调像素")
+    p_split.add_argument(
+        "--fit-mode",
+        choices=["auto", "crop", "extend"],
+        default="auto",
+        help="背景底图比例适配模式：auto | crop | extend",
+    )
+    p_split.add_argument("--corner", default=None, help="可选：叠加左上实心 L 形包角原图路径（自动镜像右角并锚定卡片顶角）")
+    p_split.add_argument("--corner-right", default=None, help="可选：单独指定右上包角原图路径")
+    p_split.add_argument("--side", action="append", default=None, help="可选：叠加侧边装饰小单元原图路径（可重复传入）")
+    p_split.add_argument("--corner-size", type=int, default=260, help="包角最大尺寸 px（默认 260）")
+    p_split.add_argument("--side-width", type=int, default=84, help="侧边单元素宽度 px（默认 84，最大 84）")
 
     # 7. export-story
     p_story = sub.add_parser("export-story", help="导出合规封面故事静态图 (750x1250, <=300KB)")
@@ -535,16 +567,25 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(res)
         return 0 if res["passed"] else 1
     elif args.cmd == "split-shaped":
-        _print_json(
-            split_layered_shaped_master(
-                args.bg,
-                args.fg,
-                args.out_dir,
-                prefix=args.prefix,
-                fg_scale=args.scale,
-                fg_offset=(args.dx, args.dy),
-            )
+        res = split_layered_shaped_master(
+            args.bg,
+            args.fg,
+            args.out_dir,
+            prefix=args.prefix,
+            fg_scale=args.scale,
+            fg_offset=(args.dx, args.dy),
+            fit_mode=args.fit_mode,
+            bg_mode=args.bg_mode,
+            protrude_ratio=args.protrude_ratio,
+            seam_feather_px=args.seam_feather,
+            corner_path=args.corner,
+            corner_right_path=args.corner_right,
+            side_paths=args.side,
+            corner_size=args.corner_size,
+            side_width=args.side_width,
         )
+        _print_json(res)
+        return 0 if res.get("passed", True) else 1
     elif args.cmd == "export-story":
         _print_json(export_story_image(args.input, args.output, fit_mode=args.fit_mode))
     elif args.cmd == "animate-pendant":

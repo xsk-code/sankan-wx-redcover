@@ -284,6 +284,52 @@ class BreakoutPendantTests(unittest.TestCase):
         self.assertFalse(result["passed"], result)
         self.assertTrue(any("底部水平齐切" in e for e in result["errors"]), result["errors"])
 
+    def test_split_shaped_half_pendant_half_cover_relay_seamless_and_passes_validate(self) -> None:
+        # Tall 3-tier cake on pure black background -> split half in pendant, half seamlessly onto cover
+        cake = Image.new("RGB", (500, 620), (0, 0, 0))
+        dc = ImageDraw.Draw(cake)
+        dc.ellipse((90, 320, 410, 540), fill=(210, 55, 42))
+        dc.ellipse((130, 200, 370, 360), fill=(232, 188, 92))
+        dc.ellipse((175, 95, 325, 220), fill=(246, 214, 128))
+        dc.rectangle((242, 42, 258, 108), fill=(255, 232, 140))
+
+        corner = Image.new("RGB", (360, 360), (0, 0, 0))
+        dl = ImageDraw.Draw(corner)
+        dl.rounded_rectangle((36, 36, 310, 120), radius=30, fill=(210, 55, 42))
+        dl.rounded_rectangle((36, 36, 120, 316), radius=30, fill=(210, 55, 42))
+
+        side = Image.new("RGB", (260, 340), (0, 0, 0))
+        ImageDraw.Draw(side).ellipse((60, 44, 200, 296), fill=(210, 55, 42))
+
+        bg = self.save(Image.new("RGB", COVER_SIZE, "#5e0e18"), "relay_bg.png")
+        out_dir = self.root / "relay_out"
+        res = split_layered_shaped_master(
+            bg,
+            self.save(cake, "relay_cake.png"),
+            out_dir,
+            prefix="cake",
+            bg_mode="auto",
+            protrude_ratio=0.25,
+            seam_feather_px=36,
+            corner_path=self.save(corner, "relay_corner.png"),
+            side_paths=[self.save(side, "relay_side.png")],
+        )
+        self.assertTrue(res["passed"], res)
+        self.assertTrue(res["relay"]["crossed_forbidden_relay"])
+        self.assertEqual(res["relay"]["seam_feather_px"], 36)
+        self.assertGreaterEqual(res["relay"]["protrude_above_card_px"], 90)
+        self.assertGreaterEqual(res["relay"]["continue_into_cover_px"], 250)
+        self.assertIn("animation_hint", res["relay"])
+        self.assertGreaterEqual(res["cover_pendant"]["corner_check"]["left_corner_pct"], 40.0)
+        # Cover itself must carry the lower cake pixels below cover y=230 (pendant y=344, inside forbidden rect!)
+        with Image.open(out_dir / "cake_cover.jpg") as cover:
+            r, g, b = cover.getpixel((COVER_SIZE[0] // 2, 240))
+            self.assertGreater(r, 150)
+        # Pendant must pass strict validate (zero forbidden violation, zero bottom guillotine cliff!)
+        val_res = validate_asset(out_dir / "cake_cover_pendant.png", "cover_pendant")
+        self.assertTrue(val_res["passed"], val_res)
+        self.assertEqual(val_res["errors"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2428,6 +2428,37 @@ def _export_pendant(
     return info
 
 
+def _smooth_relay_clear_forbidden(
+    image: Image.Image,
+    forbidden: Rect,
+    feather_px: int = 36,
+) -> tuple[Image.Image, int]:
+    """
+    Zero out alpha inside `forbidden` rect and apply a smoothstep (3t^2 - 2t^3) alpha ramp strictly
+    outside the forbidden boundary when foreground pixels actually cross into `forbidden`.
+    Guarantees Alpha=0 inside `forbidden`, zero 1px cliff drop at y=342 / x=96 / x=957, and a
+    mathematically invisible relay onto the pixel-aligned cover beneath.
+    """
+    arr = np.array(image.convert("RGBA"), dtype=np.uint8)
+    sub_alpha = arr[forbidden.y : forbidden.bottom, forbidden.x : forbidden.right, 3]
+    cleared_count = int(np.count_nonzero(sub_alpha > 1))
+    arr[forbidden.y : forbidden.bottom, forbidden.x : forbidden.right, :] = 0
+
+    if cleared_count > 0 and feather_px > 0:
+        h, w = arr.shape[:2]
+        ys_grid = np.arange(h, dtype=np.float32)[:, None]
+        xs_grid = np.arange(w, dtype=np.float32)[None, :]
+        dx = np.maximum(0.0, np.maximum(float(forbidden.x) - xs_grid, xs_grid - float(forbidden.right - 1)))
+        dy = np.maximum(0.0, np.maximum(float(forbidden.y) - ys_grid, ys_grid - float(forbidden.bottom - 1)))
+        dist_out = np.hypot(dx, dy)
+        t = np.clip((dist_out - 1.0) / max(1.0, float(feather_px)), 0.0, 1.0)
+        ramp = t * t * (3.0 - 2.0 * t)
+        arr[:, :, 3] = np.clip(arr[:, :, 3].astype(np.float32) * ramp, 0.0, 255.0).astype(np.uint8)
+        arr[forbidden.y : forbidden.bottom, forbidden.x : forbidden.right, :] = 0
+
+    return Image.fromarray(arr), cleared_count
+
+
 def split_layered_shaped_master(
     bg_path: Path | str,
     fg_pendant_path: Path | str,
@@ -2436,12 +2467,22 @@ def split_layered_shaped_master(
     fg_scale: float = 1.0,
     fg_offset: tuple[int, int] = (0, 0),
     fit_mode: Literal["auto", "crop", "extend"] = "auto",
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+    protrude_ratio: Optional[float] = None,
+    seam_feather_px: int = 36,
+    corner_path: Optional[Path | str] = None,
+    corner_right_path: Optional[Path | str] = None,
+    side_paths: Optional[list[Path | str]] = None,
+    corner_size: int = 260,
+    side_width: int = 84,
 ) -> dict:
     """
-    Core "Layered Master -> Seamless Shaped Cover" Auto-Splitter!
-    Produces TWO pixel-aligned upload files in `out_dir`:
-      - `{prefix}_cover.jpg` (957x1278 <=500KB): background + in-card mascot body
-      - `{prefix}_cover_pendant.png` (1053x1746 <=300KB): outer break-frame U-ring with forbidden center cleared
+    Core "Layered Master -> Seamless Cover + Pendant Layer Relay" Auto-Splitter!
+    Supports half-pendant / half-cover linked subjects (e.g., a cake or mascot whose upper part breaks
+    out above y=114 on the pendant while its lower part continues seamlessly onto the main cover):
+      - `{prefix}_cover.jpg` (957x1278 <=500KB): background + full lower in-card continuation of fg
+      - `{prefix}_cover_pendant.png` (1053x1746 <=300KB): outer breakout upper part with smoothstep
+        feathering before forbidden rect (zero knife-cut, zero seam), plus optional L-corners & sides.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2450,34 +2491,94 @@ def split_layered_shaped_master(
     bg_fitted, bg_fit_meta = _fit_fullbleed_with_guard(bg_raw, COVER_SIZE, fit_mode=fit_mode)
     bg_cover = bg_fitted.convert("RGBA")
 
-    fg_raw = load_rgba(fg_pendant_path)
-    master_fg = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+    fg_raw_orig = load_rgba(fg_pendant_path)
+    cutout_modes: dict[str, str] = {}
+    raw_input_clipped_errors: list[str] = []
 
-    if fg_raw.size == COVER_PENDANT_SIZE and fg_scale == 1.0 and fg_offset == (0, 0):
-        master_fg = fg_raw
+    is_full_canvas_passthrough = (
+        fg_raw_orig.size == COVER_PENDANT_SIZE
+        and fg_scale == 1.0
+        and fg_offset == (0, 0)
+        and protrude_ratio is None
+    )
+
+    if is_full_canvas_passthrough:
+        fg_cut, cm = cutout_solid_background(fg_raw_orig, bg_mode=bg_mode)
+        cutout_modes["fg"] = cm
+        master_fg = fg_cut
     else:
+        fg_cut, cm = cutout_solid_background(fg_raw_orig, bg_mode=bg_mode)
+        cutout_modes["fg"] = cm
+        fg_clip_err = _detect_raw_input_edge_clipping(fg_cut)
+        if fg_clip_err:
+            raw_input_clipped_errors.append(f"fg: {fg_clip_err}")
+
+        # Trim strictly to visible foreground when cutout ran or protrude_ratio requested
+        fg_alpha = np.asarray(fg_cut, dtype=np.uint8)[:, :, 3]
+        ys_fg, xs_fg = np.where(fg_alpha > 15)
+        if len(xs_fg) > 0 and (protrude_ratio is not None or not cm.endswith("keep")):
+            fg_work = fg_cut.crop((int(xs_fg.min()), int(ys_fg.min()), int(xs_fg.max()) + 1, int(ys_fg.max()) + 1))
+        else:
+            fg_work = fg_cut
+
+        master_fg = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
         max_w = COVER_PENDANT_SIZE[0] - 2 * COVER_PENDANT_OUTER_MARGIN_X
         max_h = COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_TOP - COVER_PENDANT_OUTER_MARGIN_BOTTOM
-        target_w = max(1, int(round(fg_raw.width * fg_scale)))
-        target_h = max(1, int(round(fg_raw.height * fg_scale)))
-        if target_w > max_w or target_h > max_h:
-            fit_sc = min(max_w / float(target_w), max_h / float(target_h))
-            target_w = max(2, int(round(target_w * fit_sc)))
-            target_h = max(2, int(round(target_h * fit_sc)))
-        fg_resized = (
-            fg_raw.resize((target_w, target_h), Image.Resampling.LANCZOS)
-            if (target_w, target_h) != fg_raw.size
-            else fg_raw
+        card_top = REDPACKET_CARD_IN_PENDANT_RECT.y
+        top_budget = card_top - COVER_PENDANT_OUTER_MARGIN_TOP  # 106px above card top
+
+        if protrude_ratio is not None:
+            pr = max(0.15, min(0.75, float(protrude_ratio)))
+            # Natural height so that `pr` of the subject protrudes cleanly above y=114 (up to 106px),
+            # and `(1 - pr)` continues seamlessly down into the cover. `fg_scale` fine-tunes from there.
+            natural_h = int(round((top_budget / pr) * fg_scale))
+            natural_h = max(48, min(max_h, natural_h))
+            sc = natural_h / max(1.0, float(fg_work.height))
+            target_w = max(2, int(round(fg_work.width * sc)))
+            target_h = max(2, int(round(fg_work.height * sc)))
+            if target_w > max_w:
+                fit_w = max_w / float(target_w)
+                target_w = max(2, int(round(target_w * fit_w)))
+                target_h = max(2, int(round(target_h * fit_w)))
+            fg_resized = (
+                fg_work.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                if (target_w, target_h) != fg_work.size
+                else fg_work
+            )
+            default_py = int(round(card_top - target_h * pr))
+        else:
+            target_w = max(1, int(round(fg_work.width * fg_scale)))
+            target_h = max(1, int(round(fg_work.height * fg_scale)))
+            if target_w > max_w or target_h > max_h:
+                fit_sc = min(max_w / float(target_w), max_h / float(target_h))
+                target_w = max(2, int(round(target_w * fit_sc)))
+                target_h = max(2, int(round(target_h * fit_sc)))
+            fg_resized = (
+                fg_work.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                if (target_w, target_h) != fg_work.size
+                else fg_work
+            )
+            default_py = 24
+            visible_bbox = fg_resized.getchannel("A").point(lambda a: 255 if a > 45 else 0).getbbox()
+            if visible_bbox:
+                visible_height = visible_bbox[3] - visible_bbox[1]
+                overlap = min(24, max(1, visible_height - 18))
+                default_py = max(default_py, card_top + overlap - visible_bbox[3])
+
+        px = max(
+            COVER_PENDANT_OUTER_MARGIN_X,
+            min(
+                COVER_PENDANT_SIZE[0] - COVER_PENDANT_OUTER_MARGIN_X - target_w,
+                (COVER_PENDANT_SIZE[0] - target_w) // 2 + fg_offset[0],
+            ),
         )
-        px = max(COVER_PENDANT_OUTER_MARGIN_X, min(COVER_PENDANT_SIZE[0] - COVER_PENDANT_OUTER_MARGIN_X - target_w, (COVER_PENDANT_SIZE[0] - target_w) // 2 + fg_offset[0]))
-        default_py = 24
-        visible_bbox = fg_resized.getchannel("A").point(lambda a: 255 if a > 45 else 0).getbbox()
-        if visible_bbox:
-            card_top = REDPACKET_CARD_IN_PENDANT_RECT.y
-            visible_height = visible_bbox[3] - visible_bbox[1]
-            overlap = min(24, max(1, visible_height - 18))
-            default_py = max(default_py, card_top + overlap - visible_bbox[3])
-        py = max(COVER_PENDANT_OUTER_MARGIN_TOP, min(COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_BOTTOM - target_h, default_py + fg_offset[1]))
+        py = max(
+            COVER_PENDANT_OUTER_MARGIN_TOP,
+            min(
+                COVER_PENDANT_SIZE[1] - COVER_PENDANT_OUTER_MARGIN_BOTTOM - target_h,
+                default_py + fg_offset[1],
+            ),
+        )
         _safe_alpha_composite(master_fg, fg_resized, px, py)
 
     fg_in_cover = master_fg.crop(COVER_IN_PENDANT_RECT.box)
@@ -2487,18 +2588,126 @@ def split_layered_shaped_master(
     cover_info.update(bg_fit_meta)
     cover_info["edge_clipping_check"] = check_fullbleed_edge_clipping(merged_cover, asset_type="cover")
 
-    pendant_clean, cleared_px = clear_forbidden_rect(
-        master_fg, COVER_PENDANT_FORBIDDEN_RECT, feather_px=0
+    # Check whether the lower continuation baked onto cover intrudes into WeChat white text band (y=250..465)
+    fg_cov_a = np.asarray(fg_in_cover, dtype=np.uint8)[:, :, 3]
+    tb = COVER_SAFE_TEXT_BAND
+    text_band_cov_pct = round(float(np.mean(fg_cov_a[tb.y : tb.bottom, tb.x : tb.right] > 45)) * 100.0, 1)
+    text_zone_warning: Optional[str] = None
+    if text_band_cov_pct >= 12.0:
+        text_zone_warning = (
+            f"跨界主体下半部进入封面顶部白色昵称/祝福语区 (y=250..465，覆盖 {text_band_cov_pct}%)，"
+            "请确认文字区对比度清晰，必要时调大 `--protrude-ratio`（如 0.38..0.48）或调小 `--scale`。"
+        )
+    cover_info["text_zone_check"] = {
+        "text_band_fg_pct": text_band_cov_pct,
+        "warning": text_zone_warning,
+    }
+
+    # Relay handoff: zero forbidden center and smoothly feather right outside forbidden border when crossed
+    pendant_clean, cleared_px = _smooth_relay_clear_forbidden(
+        master_fg, COVER_PENDANT_FORBIDDEN_RECT, feather_px=max(0, int(seam_feather_px))
     )
+
+    # Optional modular L-corners & side ornaments composited cleanly on top of the relayed pendant
+    W, H = COVER_PENDANT_SIZE
+    mx, mt, mb = COVER_PENDANT_OUTER_MARGIN_X, COVER_PENDANT_OUTER_MARGIN_TOP, COVER_PENDANT_OUTER_MARGIN_BOTTOM
+    frame_placed: dict[str, Any] = {}
+    if side_paths:
+        side_comps: list[Image.Image] = []
+        eff_sw = min(84, max(24, int(side_width)))
+        for idx, sp in enumerate(side_paths):
+            comp, cm_s, cw_s = _load_clean_component(sp, bg_mode=bg_mode)
+            cutout_modes[f"side_{idx}"] = cm_s
+            if cw_s:
+                raw_input_clipped_errors.append(f"side_{idx}: {cw_s}")
+            side_comps.append(_resize_uniform(comp, eff_sw, 260))
+        y_cur = 352
+        y_limit = 1644
+        step_idx = 0
+        placed_sides = 0
+        while y_cur < y_limit:
+            u = side_comps[step_idx % len(side_comps)]
+            if y_cur + u.height > y_limit:
+                break
+            lx = mx + max(0, (86 - u.width) // 2)
+            _safe_alpha_composite(pendant_clean, u, lx, y_cur)
+            u_r = u.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            rx = (W - mx - 86) + max(0, (86 - u_r.width) // 2)
+            _safe_alpha_composite(pendant_clean, u_r, rx, y_cur)
+            y_cur += u.height + 16
+            step_idx += 1
+            placed_sides += 1
+        frame_placed["side_count_per_edge"] = placed_sides
+
+    if corner_path:
+        c_left_raw, cm_c, cw_c = _load_clean_component(corner_path, bg_mode=bg_mode)
+        cutout_modes["corner_left"] = cm_c
+        if cw_c:
+            raw_input_clipped_errors.append(f"corner_left: {cw_c}")
+        eff_c_max_h = min(int(corner_size), COVER_PENDANT_FORBIDDEN_RECT.y - 4 - mt)
+        c_left = _resize_uniform(c_left_raw, int(corner_size), eff_c_max_h)
+        if corner_right_path:
+            c_right_raw, cm_cr, cw_cr = _load_clean_component(corner_right_path, bg_mode=bg_mode)
+            cutout_modes["corner_right"] = cm_cr
+            if cw_cr:
+                raw_input_clipped_errors.append(f"corner_right: {cw_cr}")
+            c_right = _resize_uniform(c_right_raw, int(corner_size), eff_c_max_h)
+        else:
+            c_right = c_left.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        ideal_ly = REDPACKET_CARD_IN_PENDANT_RECT.y - int(round(c_left.height * 0.14))
+        ly = max(mt, min(COVER_PENDANT_FORBIDDEN_RECT.y - 4 - c_left.height, ideal_ly))
+        _safe_alpha_composite(pendant_clean, c_left, mx, ly)
+        _safe_alpha_composite(pendant_clean, c_right, W - mx - c_right.width, ly)
+        frame_placed["corner_left_bbox"] = [mx, ly, mx + c_left.width, ly + c_left.height]
+        frame_placed["corner_right_bbox"] = [W - mx - c_right.width, ly, W - mx, ly + c_right.height]
+
+    if side_paths or corner_path:
+        pendant_clean, _ = clear_forbidden_rect(pendant_clean, COVER_PENDANT_FORBIDDEN_RECT, feather_px=0)
+
     pendant_out = out_dir / f"{prefix}_cover_pendant.png"
     pendant_info = save_png_under_limit(
         pendant_clean, pendant_out, max_bytes=COVER_PENDANT_SAFE_BYTES, preserve_alpha=True
     )
+    pendant_info["cutout_modes"] = cutout_modes
     pendant_info["cleared_forbidden_pixels"] = cleared_px
+    pendant_info["seam_feather_px"] = seam_feather_px if cleared_px > 0 else 0
+    if frame_placed:
+        pendant_info["placed"] = frame_placed
+    if raw_input_clipped_errors:
+        pendant_info["raw_input_clipped_errors"] = raw_input_clipped_errors
     pendant_info["clipping_check"] = check_pendant_clipping_defect(pendant_clean, pendant_type="cover")
+    pendant_info["corner_check"] = check_pendant_corner_coverage(pendant_clean)
+    pendant_info["top_seating_check"] = check_pendant_top_seating(pendant_clean)
     pendant_info["breakout_check"] = check_pendant_breakout_effect(pendant_clean)
+    pendant_info["passed"] = (
+        pendant_info["clipping_check"]["passed"]
+        and pendant_info["breakout_check"]["passed"]
+        and not raw_input_clipped_errors
+        and not pendant_info["top_seating_check"].get("error")
+    )
+
+    # Measure seamless relay split stats
+    mfg_alpha = np.asarray(master_fg, dtype=np.uint8)[:, :, 3]
+    mfg_bbox = Image.fromarray(mfg_alpha > 45).getbbox()
+    protrude_px = max(0, REDPACKET_CARD_IN_PENDANT_RECT.y - mfg_bbox[1]) if mfg_bbox else 0
+    in_cover_px = max(0, mfg_bbox[3] - REDPACKET_CARD_IN_PENDANT_RECT.y) if mfg_bbox else 0
+    relay_meta: dict[str, Any] = {
+        "linked_cover_pendant": True,
+        "protrude_above_card_px": protrude_px,
+        "continue_into_cover_px": in_cover_px,
+        "crossed_forbidden_relay": cleared_px > 0,
+        "seam_feather_px": seam_feather_px if cleared_px > 0 else 0,
+    }
+    if cleared_px > 0:
+        relay_meta["animation_hint"] = (
+            "该挂件与主封面呈无缝跨界图层接力（上半在挂件、下半延续在主封面）："
+            "请勿对挂件施加大幅位移动效（float/swing/bounce_peek 会撕裂接缝）；"
+            "动态化请选用 `halo_breath` / `sparkle_breathe` / `firework_burst` 等无位移流光粒子动效。"
+        )
 
     return {
+        "passed": bool(pendant_info["passed"]),
+        "relay": relay_meta,
         "cover": cover_info,
         "cover_pendant": pendant_info,
     }
