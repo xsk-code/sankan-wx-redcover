@@ -1,0 +1,188 @@
+import io
+from pathlib import Path
+import tempfile
+import unittest
+import zipfile
+
+from PIL import Image, ImageDraw
+
+from toolkit.image_ops import (
+    assemble_modular_pendant,
+    check_pendant_breakout_effect,
+    export_bubble_pendant,
+    export_cover_pendant,
+    prepare_pendant_from_raw,
+    split_layered_shaped_master,
+)
+from toolkit.specs import BUBBLE_PENDANT_SIZE, COVER_PENDANT_SIZE, COVER_SIZE
+from toolkit.validator import validate_asset
+
+
+class BreakoutPendantTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
+
+    def save(self, image: Image.Image, name: str) -> Path:
+        path = self.root / name
+        image.save(path)
+        return path
+
+    def assert_crosses_top(self, path: Path, asset_type: str, min_depth: int, min_bottom: int) -> dict:
+        result = validate_asset(path, asset_type)
+        self.assertTrue(result["passed"], result)
+        check = result["meta"]["breakout_check"]
+        self.assertGreaterEqual(check["top_protrude_px"], min_depth)
+        with Image.open(path) as image:
+            bbox = image.convert("RGBA").getchannel("A").point(lambda a: 255 if a > 45 else 0).getbbox()
+        self.assertGreaterEqual(bbox[3], min_bottom)
+        return check
+
+    def test_flat_cover_ornament_crosses_top_after_prep(self) -> None:
+        ornament = Image.new("RGBA", (630, 180))
+        draw = ImageDraw.Draw(ornament)
+        for x in range(0, 630, 90):
+            draw.ellipse((x, 0, x + 89, 66), fill="#ffe2b4")
+            draw.polygon([(x, 33), (x + 89, 33), (x + 45, 179)], fill="#ffe2b4")
+
+        fake = Image.new("RGBA", COVER_PENDANT_SIZE)
+        fake.alpha_composite(ornament, (211, 150))
+        result = validate_asset(self.save(fake, "inside_card.png"), "cover_pendant")
+        self.assertFalse(result["passed"])
+        self.assertTrue(any("假破框" in error and "prep-pendant" in error for error in result["errors"]))
+        self.assertEqual(result["meta"]["breakout_check"]["outside_card_pct"], 0)
+
+        out = self.root / "seated.png"
+        raw = Image.new("RGBA", (670, 220))
+        raw.alpha_composite(ornament, (20, 20))
+        prep = prepare_pendant_from_raw(self.save(raw, "flags.png"), out, bg_mode="keep", layout="top_center")
+        self.assertTrue(prep["passed"], prep)
+        check = self.assert_crosses_top(out, "cover_pendant", min_depth=30, min_bottom=124)
+        self.assertGreaterEqual(check["outside_card_pct"], 20)
+
+    def test_flat_bubble_ornament_crosses_top_after_prep(self) -> None:
+        badge = Image.new("RGBA", (112, 32))
+        ImageDraw.Draw(badge).ellipse((0, 0, 111, 31), fill="#d7412a")
+        fake = Image.new("RGBA", BUBBLE_PENDANT_SIZE)
+        fake.alpha_composite(badge, (248, 62))
+        result = validate_asset(self.save(fake, "inside_bubble.png"), "bubble_pendant")
+        self.assertFalse(result["passed"])
+        self.assertTrue(any("假破框" in error and "bubble_top" in error for error in result["errors"]))
+
+        out = self.root / "bubble.png"
+        prep = prepare_pendant_from_raw(
+            self.save(badge, "badge.png"), out, pendant_type="bubble", bg_mode="keep", layout="bubble_top",
+        )
+        self.assertTrue(prep["passed"], prep)
+        self.assert_crosses_top(out, "bubble_pendant", min_depth=14, min_bottom=66)
+
+    def test_very_thin_cover_ornament_can_be_nudged_down(self) -> None:
+        ornament = Image.new("RGBA", (900, 53))
+        ImageDraw.Draw(ornament).ellipse((10, 10, 889, 42), fill="#ffe2b4")
+        src = self.save(ornament, "thin.png")
+        base, nudged = self.root / "base.png", self.root / "nudged.png"
+        for out, dy in ((base, 0), (nudged, 3)):
+            result = prepare_pendant_from_raw(src, out, bg_mode="keep", layout="top_center", dy=dy)
+            self.assertTrue(result["passed"], result)
+        base_check = self.assert_crosses_top(base, "cover_pendant", min_depth=24, min_bottom=115)
+        moved_check = self.assert_crosses_top(nudged, "cover_pendant", min_depth=24, min_bottom=115)
+        self.assertEqual(base_check["top_protrude_px"] - moved_check["top_protrude_px"], 3)
+
+    def test_compact_floating_cover_fails_seating_check(self) -> None:
+        image = Image.new("RGBA", COVER_PENDANT_SIZE)
+        ImageDraw.Draw(image).ellipse((424, 24, 624, 111), fill="#ffe2b4")
+        result = validate_asset(self.save(image, "floating.png"), "cover_pendant")
+        self.assertTrue(result["meta"]["breakout_check"]["passed"])
+        self.assertFalse(result["passed"])
+        self.assertTrue(any("悬空" in error and "y=114" in error for error in result["errors"]))
+
+    def test_thin_crown_assembly_crosses_top(self) -> None:
+        crown = Image.new("RGBA", (800, 55))
+        ImageDraw.Draw(crown).ellipse((0, 0, 799, 54), fill="#ffe2b4")
+        out = self.root / "assembled.png"
+        result = assemble_modular_pendant(out, top_path=self.save(crown, "crown.png"), bg_mode="keep")
+        self.assertTrue(result["passed"], result)
+        self.assertGreaterEqual(result["placed"]["top_mid_bottom_y"], 126)
+        self.assert_crosses_top(out, "cover_pendant", min_depth=40, min_bottom=126)
+
+    def test_split_short_foreground_stays_joined_to_cover(self) -> None:
+        fg = Image.new("RGBA", (280, 75))
+        ImageDraw.Draw(fg).ellipse((0, 0, 279, 74), fill="#ffe2b4")
+        bg = self.save(Image.new("RGB", COVER_SIZE, "#83172a"), "bg.png")
+        split_layered_shaped_master(bg, self.save(fg, "fg.png"), self.root)
+        self.assert_crosses_top(self.root / "shaped_cover_pendant.png", "cover_pendant", min_depth=36, min_bottom=138)
+        with Image.open(self.root / "shaped_cover.jpg") as cover:
+            r, g, b = cover.getpixel((COVER_SIZE[0] // 2, 12))
+            self.assertGreater(min(r, g, b), 100)
+
+    def test_export_off_size_artwork_and_reject_empty_input(self) -> None:
+        ornament = Image.new("RGBA", (560, 400))
+        ImageDraw.Draw(ornament).ellipse((60, 150, 499, 249), fill="#ffe2b4")
+        src = self.save(ornament, "off_size.png")
+        cover = self.root / "export_cover.png"
+        self.assertTrue(export_cover_pendant(src, cover)["passed"])
+        self.assert_crosses_top(cover, "cover_pendant", min_depth=36, min_bottom=132)
+
+        icon = Image.new("RGBA", (120, 120))
+        ImageDraw.Draw(icon).ellipse((18, 18, 101, 101), fill="#ffe2b4")
+        bubble = self.root / "export_bubble.png"
+        self.assertTrue(export_bubble_pendant(self.save(icon, "icon.png"), bubble)["passed"])
+        self.assert_crosses_top(bubble, "bubble_pendant", min_depth=14, min_bottom=66)
+
+        empty = self.root / "empty_output.png"
+        result = export_cover_pendant(self.save(Image.new("RGBA", (100, 100)), "empty.png"), empty)
+        self.assertFalse(result["passed"])
+        self.assertIn("没有可见像素", result["geometry_error"]["message"])
+        self.assertFalse(empty.exists())
+
+    def test_static_gate_uses_visible_pixel_fraction_and_distance(self) -> None:
+        cover = Image.new("RGBA", COVER_PENDANT_SIZE)
+        draw = ImageDraw.Draw(cover)
+        draw.rectangle((200, 97, 299, 196), fill=(255, 0, 0, 255))
+        draw.rectangle((200, 0, 299, 70), fill=(255, 0, 0, 45))
+        check = check_pendant_breakout_effect(cover)
+        self.assertEqual(check["outside_card_pct"], 17)
+        self.assertEqual(check["max_protrude_px"], 17)
+        self.assertFalse(check["passed"])
+        draw.line((200, 96, 299, 96), fill=(255, 0, 0, 255))
+        check = check_pendant_breakout_effect(cover)
+        self.assertTrue(check["passed"])
+        self.assertIn("偏弱", check["warning"])
+
+        cover = Image.new("RGBA", COVER_PENDANT_SIZE)
+        draw = ImageDraw.Draw(cover)
+        draw.rectangle((200, 114, 299, 213), fill="#ffe2b4")
+        draw.line((200, 78, 299, 78), fill="#ffe2b4")
+        check = check_pendant_breakout_effect(cover)
+        self.assertEqual(check["max_protrude_px"], 36)
+        self.assertLess(check["outside_card_pct"], 8)
+        self.assertFalse(check["passed"])
+
+    def test_dynamic_gate_blocks_only_when_all_sampled_frames_fail(self) -> None:
+        fake = Image.new("RGBA", COVER_PENDANT_SIZE)
+        ImageDraw.Draw(fake).ellipse((280, 150, 772, 299), fill="#ffe2b4")
+        real = Image.new("RGBA", COVER_PENDANT_SIZE)
+        real.alpha_composite(fake.crop((280, 150, 773, 300)), (280, 45))
+
+        with io.BytesIO() as fake_png, io.BytesIO() as real_png:
+            fake.save(fake_png, format="PNG")
+            real.save(real_png, format="PNG")
+            for has_real_frame in (False, True):
+                with self.subTest(has_real_frame=has_real_frame):
+                    path = self.root / f"seq_{has_real_frame}.zip"
+                    with zipfile.ZipFile(path, "w") as archive:
+                        for index in range(1, 25):
+                            frame = real_png if has_real_frame and index == 1 else fake_png
+                            archive.writestr(f"{index:05d}.png", frame.getvalue())
+                    result = validate_asset(path, "cover_pendant_seq")
+                    check = result["meta"]["breakout_check"]
+                    self.assertEqual(len(check["sampled_frames"]), 12)
+                    self.assertEqual(len(check["failed_frames"]), 11 if has_real_frame else 12)
+                    self.assertEqual(result["passed"], has_real_frame, result)
+                    messages = result["warnings"] if has_real_frame else result["errors"]
+                    self.assertTrue(any("假破框" in message for message in messages))
+
+
+if __name__ == "__main__":
+    unittest.main()

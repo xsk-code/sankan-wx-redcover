@@ -18,6 +18,7 @@ from PIL import Image, ImageCms
 
 from .image_ops import (
     check_fullbleed_edge_clipping,
+    check_pendant_breakout_effect,
     check_pendant_clipping_defect,
     check_pendant_corner_coverage,
     check_pendant_top_seating,
@@ -183,11 +184,14 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     errors.append(
                         f"挂件不可编辑禁区 {forb.box} 内检测到 {bad_px} 个非透明像素 (Alpha > 1)，上传后台将直接报错！"
                     )
-                full_alpha = np.array(im.convert("RGBA"))[:, :, 3]
-                if int(np.count_nonzero(full_alpha > 10)) == 0:
-                    warnings.append("挂件整张图完全透明，没有任何可见装饰元素。")
-                else:
-                    ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
+                ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
+                breakout = check_pendant_breakout_effect(im, pendant_type=ptype_short)
+                meta["breakout_check"] = breakout
+                if breakout["error"]:
+                    errors.append(breakout["error"])
+                elif breakout["warning"]:
+                    warnings.append(breakout["warning"])
+                if breakout["visible_pixels"]:
                     clip_chk = check_pendant_clipping_defect(im, pendant_type=ptype_short)
                     meta["edge_cliff_pct"] = clip_chk["edge_cliff_pct"]
                     meta["canvas_border_hits"] = clip_chk.get("canvas_border_hits")
@@ -238,6 +242,7 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     warnings.append("建议将 PNG 直接打包在 ZIP 根目录，避免嵌套子文件夹。")
                 total_bad_frames = 0
                 clipped_frames: list[str] = []
+                breakout_samples: dict[str, dict] = {}
                 sample_indices: set[int] = set()
                 if zip_safe and names:
                     n_cnt = len(names)
@@ -250,12 +255,15 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                                 errors.append(f"帧 {n} 尺寸异常: {fim.size} != {expected_size}")
                                 break
                             if asset_type == "cover_pendant_seq":
-                                if _count_forbidden_violations(fim, COVER_PENDANT_FORBIDDEN_RECT) > 0:
+                                violates_forbidden = _count_forbidden_violations(fim, COVER_PENDANT_FORBIDDEN_RECT) > 0
+                                if violates_forbidden:
                                     total_bad_frames += 1
-                                elif idx in sample_indices:
-                                    f_clip = check_pendant_clipping_defect(fim, pendant_type="cover")
-                                    if not f_clip["passed"]:
-                                        clipped_frames.append(Path(n).name)
+                                if idx in sample_indices:
+                                    breakout_samples[n] = check_pendant_breakout_effect(fim)
+                                    if not violates_forbidden:
+                                        f_clip = check_pendant_clipping_defect(fim, pendant_type="cover")
+                                        if not f_clip["passed"]:
+                                            clipped_frames.append(Path(n).name)
                 if total_bad_frames > 0:
                     errors.append(f"动态挂件共有 {total_bad_frames} 帧侵入了中央不可编辑禁区！")
                 if clipped_frames:
@@ -264,6 +272,22 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                         f"动态挂件抽检帧 {clipped_frames[:4]} 检测到外框边缘裁切截断（紧贴画布外边），"
                         "请先修复静帧挂件外边距后重跑 `animate-pendant`！"
                     )
+                if breakout_samples:
+                    failed_samples = [name for name, check in breakout_samples.items() if not check["passed"]]
+                    weak_samples = [name for name, check in breakout_samples.items() if check["warning"]]
+                    meta["breakout_check"] = {
+                        "passed": len(failed_samples) < len(breakout_samples),
+                        "sampled_frames": breakout_samples,
+                        "failed_frames": failed_samples,
+                        "weak_frames": weak_samples,
+                    }
+                    if len(failed_samples) == len(breakout_samples):
+                        errors.append(f"动态挂件抽检的 {len(failed_samples)} 帧均为假破框。{breakout_samples[failed_samples[0]]['error']}")
+                    elif failed_samples or weak_samples:
+                        warnings.append(
+                            f"动态挂件抽检中有 {len(failed_samples)} 帧假破框、{len(weak_samples)} 帧破框偏弱。"
+                            "请调整静帧压边或动效位移，保留稳定的破框幅度。"
+                        )
         else:
             errors.append("无效的 ZIP 压缩文件")
 
