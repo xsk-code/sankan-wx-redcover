@@ -138,20 +138,20 @@ def render_chat_bubble_scene(
 
     scene.alpha_composite(sub, dest=(212, 296))
 
-    # Add a 2.4x magnified bubble-pendant inspection loupe in the empty lower chat area
-    # so both humans and vision Agents immediately spot any clipped ear, half-face, or white fringe!
+    # Add a 1.5x full-span magnified bubble-pendant inspection loupe in the empty lower chat area
+    # covering BOTH top (y=0..96) and bottom (y=312..384) breakout zones so any clipping is immediately visible!
     if bubble_pendant_img is not None:
-        loupe_src = scene.crop((212, 286, 212 + 720, 286 + 240))
-        lw, lh = 1080, 360
+        loupe_src = scene.crop((212, 286, 212 + 720, 286 + 404))
+        lw, lh = 1080, 606
         loupe_zoom = loupe_src.resize((lw, lh), Image.Resampling.LANCZOS)
-        box_x, box_y = 81, 1020
+        box_x, box_y = 81, 920
         card_fill = (32, 32, 36, 255) if dark_mode else (250, 250, 252, 255)
         border_col = (82, 82, 92, 220) if dark_mode else (200, 202, 210, 235)
         cap_col = (210, 214, 224, 255) if dark_mode else (75, 78, 86, 255)
         s_draw.rounded_rectangle((box_x - 16, box_y - 72, box_x + lw + 16, box_y + lh + 24), radius=24, fill=card_fill, outline=border_col, width=3)
         s_draw.text(
             (621, box_y - 36),
-            f"气泡挂件放大特写 · 核验完整无切边与边缘去背（{mode_tag}）",
+            f"气泡挂件全景特写（含上下破框）· 核验完整无切边与边缘去背（{mode_tag}）",
             font=load_font(30),
             fill=cap_col,
             anchor="mm",
@@ -194,6 +194,7 @@ def generate_suite_preview_board(
     greeting: Optional[str] = None,
     short_name: Optional[str] = None,
     chat_theme: Literal["light", "dark", "both"] = "both",
+    bubble_crop_y_ratio: float = 0.28,
 ) -> dict:
     """Generate a studio-quality official-UI presentation board + individual scene PNGs."""
     cover_im = load_rgba(cover_path)
@@ -202,8 +203,12 @@ def generate_suite_preview_board(
     st_im = load_rgba(story_path) if story_path and Path(story_path).exists() else cover_im
 
     s_open = render_open_packet_scene(cover_im, cp_im, sender_name=sender_name, greeting=greeting)
-    s_chat_light = render_chat_bubble_scene(cover_im, bp_im, short_name=short_name, dark_mode=False)
-    s_chat_dark = render_chat_bubble_scene(cover_im, bp_im, short_name=short_name, dark_mode=True)
+    s_chat_light = render_chat_bubble_scene(
+        cover_im, bp_im, bubble_crop_y_ratio=bubble_crop_y_ratio, short_name=short_name, dark_mode=False
+    )
+    s_chat_dark = render_chat_bubble_scene(
+        cover_im, bp_im, bubble_crop_y_ratio=bubble_crop_y_ratio, short_name=short_name, dark_mode=True
+    )
     s_story = render_story_scene(st_im, short_name=short_name)
 
     out_board = Path(out_board_path)

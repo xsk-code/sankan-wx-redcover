@@ -10,12 +10,14 @@ from PIL import Image, ImageDraw
 from toolkit.image_ops import (
     assemble_modular_pendant,
     check_pendant_breakout_effect,
+    check_pendant_clipping_defect,
     export_bubble_pendant,
     export_cover_pendant,
     prepare_pendant_from_raw,
     split_layered_shaped_master,
 )
-from toolkit.specs import BUBBLE_PENDANT_SIZE, COVER_PENDANT_SIZE, COVER_SIZE
+from toolkit.preview_ops import render_chat_bubble_scene
+from toolkit.specs import BUBBLE_PENDANT_FORBIDDEN_RECT, BUBBLE_PENDANT_SIZE, COVER_PENDANT_SIZE, COVER_SIZE
 from toolkit.validator import validate_asset
 
 
@@ -392,6 +394,116 @@ class BreakoutPendantTests(unittest.TestCase):
         res = split_layered_shaped_master(bg, self.save(fg, "flap_fg.png"), self.root / "flap_out", prefix="flap")
         self.assertIn("lower_flap_relay_warning", res["relay"])
         self.assertIn("红盖", res["relay"]["lower_flap_relay_warning"])
+
+    def test_bubble_through_dual_breakout_passes_validator(self) -> None:
+        # 600x600 circular plate of oranges on white background
+        plate = Image.new("RGB", (600, 600), (255, 255, 255))
+        dp = ImageDraw.Draw(plate)
+        dp.ellipse((60, 70, 540, 550), fill=(242, 236, 224), outline=(190, 145, 95), width=6)
+        dp.ellipse((145, 95, 345, 295), fill=(248, 128, 22))
+        dp.ellipse((260, 110, 455, 305), fill=(245, 118, 18))
+        dp.ellipse((185, 260, 425, 495), fill=(250, 140, 28))
+        dp.polygon([(290, 60), (355, 95), (275, 125)], fill=(72, 158, 56))
+
+        out = self.root / "bubble_through.png"
+        res = prepare_pendant_from_raw(
+            self.save(plate, "plate_white.png"),
+            out,
+            pendant_type="bubble",
+            bg_mode="white",
+            layout="bubble_through",
+        )
+        self.assertTrue(res["passed"], res)
+        self.assertTrue(res["dual_breakout"], res)
+        self.assertEqual(res["bubble_layout"], "bubble_through")
+
+        val = validate_asset(out, "bubble_pendant")
+        self.assertTrue(val["passed"], val)
+        self.assertEqual(val["errors"], [], val["errors"])
+        self.assertFalse(any("悬空" in w for w in val["warnings"]), val["warnings"])
+        bc = val["meta"]["breakout_check"]
+        self.assertGreaterEqual(bc["top_protrude_px"], 14)
+        self.assertGreaterEqual(bc["bottom_protrude_px"], 14)
+        self.assertTrue(bc["dual_breakout"])
+
+        with Image.open(out) as im:
+            arr = np.asarray(im.convert("RGBA"))
+            fb = BUBBLE_PENDANT_FORBIDDEN_RECT
+            forbidden_alpha = arr[fb.y : fb.bottom, fb.x : fb.right, 3]
+            self.assertEqual(int(np.count_nonzero(forbidden_alpha > 1)), 0)
+
+    def test_bubble_through_rejects_overly_wide_subject(self) -> None:
+        wide = Image.new("RGBA", (900, 300), (0, 0, 0, 0))
+        ImageDraw.Draw(wide).ellipse((30, 30, 870, 270), fill=(235, 110, 40, 255))
+        out = self.root / "bubble_through_wide.png"
+        res = prepare_pendant_from_raw(
+            self.save(wide, "wide_banner.png"),
+            out,
+            pendant_type="bubble",
+            bg_mode="keep",
+            layout="bubble_through",
+        )
+        self.assertFalse(res["passed"], res)
+        self.assertEqual(res["geometry_error"]["code"], "BUBBLE_THROUGH_TOO_WIDE")
+        self.assertFalse(out.exists())
+
+    def test_bubble_wrap_paired_top_and_bottom_ornaments(self) -> None:
+        top_orn = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        ImageDraw.Draw(top_orn).ellipse((50, 50, 250, 250), fill=(242, 96, 48, 255))
+        bot_orn = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        ImageDraw.Draw(bot_orn).ellipse((60, 60, 240, 240), fill=(246, 178, 62, 255))
+
+        out = self.root / "bubble_wrap.png"
+        res = prepare_pendant_from_raw(
+            self.save(top_orn, "wrap_top.png"),
+            out,
+            pendant_type="bubble",
+            bg_mode="keep",
+            layout="bubble_wrap",
+            bottom_src_path=self.save(bot_orn, "wrap_bot.png"),
+        )
+        self.assertTrue(res["passed"], res)
+        self.assertTrue(res["dual_breakout"], res)
+
+        val = validate_asset(out, "bubble_pendant")
+        self.assertTrue(val["passed"], val)
+        self.assertEqual(val["errors"], [], val["errors"])
+        self.assertFalse(any("悬空" in w for w in val["warnings"]), val["warnings"])
+        bc = val["meta"]["breakout_check"]
+        self.assertGreaterEqual(bc["top_protrude_px"], 14)
+        self.assertGreaterEqual(bc["bottom_protrude_px"], 14)
+        self.assertTrue(bc["dual_breakout"])
+
+    def test_bubble_bottom_band_floating_warning_uses_canvas_y(self) -> None:
+        # Seated bottom ornament straddling y=324 (y=314..360 -> local by1=48 < 58; must NOT falsely warn y=60!)
+        seated = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+        ImageDraw.Draw(seated).ellipse((180, 314, 300, 360), fill=(240, 120, 42, 255))
+        chk_ok = check_pendant_clipping_defect(seated, pendant_type="bubble")
+        self.assertTrue(chk_ok["passed"], chk_ok)
+        self.assertIsNone(chk_ok["warning"])
+
+        # Floating bottom ornament below y=324 (y=332..378 -> abs_y0=332 > 326) MUST emit bottom-floating warning
+        floating = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+        ImageDraw.Draw(floating).ellipse((180, 332, 300, 378), fill=(240, 120, 42, 255))
+        chk_warn = check_pendant_clipping_defect(floating, pendant_type="bubble")
+        self.assertTrue(chk_warn["passed"], chk_warn)
+        self.assertIsNotNone(chk_warn["warning"])
+        self.assertIn("y=324", chk_warn["warning"])
+
+    def test_chat_bubble_preview_loupe_shows_bottom_breakout(self) -> None:
+        cover = Image.new("RGB", COVER_SIZE, "#7b121c")
+        pendant = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (0, 0, 0, 0))
+        pd = ImageDraw.Draw(pendant)
+        pd.ellipse((180, 14, 300, 88), fill=(245, 130, 35, 255))
+        pd.ellipse((180, 314, 300, 376), fill=(30, 235, 60, 255))  # bright green bottom breakout
+
+        scene = render_chat_bubble_scene(cover, pendant, dark_mode=False)
+        # Loupe is placed at (81, 920) sized 1080x606; lower half (y=1300..1526) holds the bottom breakout
+        loupe_lower = np.asarray(scene.crop((81, 1300, 81 + 1080, 920 + 606)).convert("RGBA"))
+        green_hits = int(
+            np.count_nonzero((loupe_lower[:, :, 1] > 190) & (loupe_lower[:, :, 0] < 90) & (loupe_lower[:, :, 2] < 110))
+        )
+        self.assertGreater(green_hits, 200)
 
 
 if __name__ == "__main__":

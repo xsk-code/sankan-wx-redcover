@@ -124,9 +124,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_prep.add_argument(
         "--layout",
-        choices=["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top"],
+        choices=["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top", "bubble_through", "bubble_wrap"],
         default="auto",
-        help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰)",
+        help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰) | bubble_through(气泡上下贯通破框) | bubble_wrap(气泡上下双元件成对破框)",
+    )
+    p_prep.add_argument("--bottom", default=None, help="仅 bubble_wrap 模式下可选：独立的底部破框元件图路径")
+    p_prep.add_argument(
+        "--bubble-seam-feather",
+        type=int,
+        default=-1,
+        help="仅 bubble_through 模式：气泡内缘禁区接缝羽化像素，-1=自动 12px/6px",
     )
     p_prep.add_argument("--scale", type=float, default=1.0, help="缩放系数（默认 1.0）")
     p_prep.add_argument("--dx", type=int, default=0, help="水平微调像素（默认 0）")
@@ -149,6 +156,13 @@ def main(argv: list[str] | None = None) -> int:
     p_asm.add_argument("--out", required=True, help="输出 1053x1746 透明封面挂件 PNG 路径")
     p_asm.add_argument("--bubble-out", help="可选：同步导出 480x384 气泡挂件 PNG 路径")
     p_asm.add_argument("--bubble-src", help="可选：指定独立气泡徽章原图（不传则自动从角饰/侧边独立元件选取）")
+    p_asm.add_argument(
+        "--bubble-layout",
+        choices=["bubble_top", "bubble_through", "bubble_wrap"],
+        default="bubble_top",
+        help="气泡挂件排版：bubble_top(默认仅顶部) | bubble_through(单图上下贯通) | bubble_wrap(上下成对破框)",
+    )
+    p_asm.add_argument("--bubble-bottom", default=None, help="仅 bubble_wrap 模式可选：独立的底部破框元件图路径")
     p_asm.add_argument(
         "--bg-mode",
         choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
@@ -221,6 +235,13 @@ def main(argv: list[str] | None = None) -> int:
     p_split.add_argument("--side-width", type=int, default=84, help="侧边单元素宽度 px（默认 84，最大 84）")
     p_split.add_argument("--bubble-src", default=None, help="可选：独立 1:1 气泡徽章原图路径")
     p_split.add_argument("--bubble-out", default=None, help="可选：同步导出 480x384 气泡挂件 PNG 路径")
+    p_split.add_argument(
+        "--bubble-layout",
+        choices=["bubble_top", "bubble_through", "bubble_wrap"],
+        default="bubble_top",
+        help="气泡挂件排版：bubble_top(默认仅顶部) | bubble_through(单图上下贯通) | bubble_wrap(上下成对破框)",
+    )
+    p_split.add_argument("--bubble-bottom", default=None, help="仅 bubble_wrap 模式可选：独立的底部破框元件图路径")
 
     # 7. export-story
     p_story = sub.add_parser("export-story", help="导出合规封面故事静态图 (750x1250, <=300KB)")
@@ -391,6 +412,12 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument("--greeting", help="可选：预览祝福语")
     p_prev.add_argument("--short-name", help="可选：封面简称 (≤8字)")
     p_prev.add_argument("--chat-theme", choices=["light", "dark", "both"], default="both", help="聊天气泡浅/深色预览")
+    p_prev.add_argument(
+        "--bubble-crop-y-ratio",
+        type=float,
+        default=0.28,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.28）",
+    )
     p_prev.add_argument("--out", required=True, help="输出总览预览图路径")
     p_prev.add_argument("--gif-out", help="可选：动态拆红包预览 GIF 输出路径")
     p_prev.add_argument("--mp4-out", help="可选：高清 1080p 实机拆红包动态预览 MP4 输出路径")
@@ -433,6 +460,12 @@ def main(argv: list[str] | None = None) -> int:
     p_flow.add_argument("--short-name", help="可选：封面简称 (≤8字；不传则不显示品牌来源)")
     p_flow.add_argument("--amount", default="8.88", help="详情页展示金额（默认 8.88）")
     p_flow.add_argument("--chat-theme", choices=["light", "dark"], default="light", help="聊天背景模式：light | dark")
+    p_flow.add_argument(
+        "--bubble-crop-y-ratio",
+        type=float,
+        default=0.28,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.28）",
+    )
     p_flow.add_argument(
         "--preset",
         choices=list(FLOW_PRESET_CHOICES),
@@ -536,6 +569,8 @@ def main(argv: list[str] | None = None) -> int:
             feather_top=args.feather_top,
             feather_side=args.feather_side,
             outer_margin=args.outer_margin,
+            bottom_src_path=args.bottom,
+            bubble_seam_feather=args.bubble_seam_feather,
         )
         _print_json(res)
         if res.get("passed") is False or res.get("geometry_error"):
@@ -561,6 +596,8 @@ def main(argv: list[str] | None = None) -> int:
             outer_margin=args.outer_margin,
             bubble_out=args.bubble_out,
             bubble_src=args.bubble_src,
+            bubble_layout=args.bubble_layout,
+            bubble_bottom_src=args.bubble_bottom,
         )
         _print_json(res)
         if not res.get("passed", False):
@@ -594,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
             side_width=args.side_width,
             bubble_src=args.bubble_src,
             bubble_out=args.bubble_out,
+            bubble_layout=args.bubble_layout,
+            bubble_bottom_src=args.bubble_bottom,
         )
         _print_json(res)
         return 0 if res.get("passed", True) else 1
@@ -722,6 +761,7 @@ def main(argv: list[str] | None = None) -> int:
             greeting=args.greeting,
             short_name=args.short_name,
             chat_theme=args.chat_theme,
+            bubble_crop_y_ratio=args.bubble_crop_y_ratio,
         )
         if args.gif_out:
             res["animated_gif"] = render_animated_open_preview_gif(
@@ -763,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
                 frame=args.flow_frame,
                 show_touch=not args.no_touch,
                 height=args.mp4_height,
+                bubble_crop_y_ratio=args.bubble_crop_y_ratio,
             )
         _print_json(res)
     elif args.cmd == "preview-flow":
@@ -787,6 +828,7 @@ def main(argv: list[str] | None = None) -> int:
                 show_touch=not args.no_touch,
                 fps=args.fps,
                 height=args.height,
+                bubble_crop_y_ratio=args.bubble_crop_y_ratio,
             )
         )
     elif args.cmd == "validate":

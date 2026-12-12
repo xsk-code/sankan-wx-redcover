@@ -53,7 +53,10 @@
 - 方式 A（角色/实物破框）：画跨坐在顶边中段的立体主体（如双爪扒边的探头萌宠、有夹层的蛋糕顶冠或厚实的立体蝴蝶结）。排版后主体从 y=114 向上探出 40–90px，下缘压边且无黑缝。轮廓饱满紧凑，避免细扁平直横条；
 - 方式 B（对称双翼/细边整框）：若画整框必须用 **9:16 竖版构图**，左右侧边单侧占画宽 **≤8.5%**（确保形变压缩比 ≤1.15×，超标将被 `prep-pendant` 直接拦截），且顶部中段下缘须厚实饱满能压住 `y=114` 卡片顶边不留黑缝；
 - 方式 C（暗夜烟花款）：无需 AI 生成静态顶部弧形烟花！直接运行 `hb.py animate-pendant none out.zip --motion firework_burst --static-out cover_pendant.png` 纯程序化生成全宽+三面连续拉丝真烟花；
-- 气泡挂件防残缺铁律：必须使用 **1:1 正方画幅** 独立小图标/角饰跑 `hb.py prep-pendant ... --type bubble --layout bubble_top`（或 `assemble-pendant --bubble-out`），四周留白 ≥20%，严禁硬切三面封面挂件顶缘成扁条。
+- 气泡挂件 3 条生图与排版赛道（支持单顶饰 & **上下双侧贯通破框**）：
+  - **Track A（`--layout bubble_top`，单顶饰）**：用 **1:1 正方画幅** 独立小图标/角饰原图（四周留白 ≥20%）跑 `hb.py prep-pendant ... --type bubble --layout bubble_top`（或 `assemble-pendant --bubble-out`），跨骑顶边 `y=60`（严禁从宽幅三面封面挂件顶缘硬截成扁条）。
+  - **Track B（`--layout bubble_through`，单图上下贯通破框）**：用 **1:1 或 4:5 立式完整主体**（如整盘砂糖橘、立式萌宠/玩偶、花篮等，上下两端都有丰富剪影、四周留白 ≥12%）跑 `hb.py prep-pendant <完整主体原图> out.png --type bubble --layout bubble_through`。脚本会等比将其纵贯 `y=4..380`，同时在顶部 `y=0..96` 和底部 `y=312..384` 实色破框，并在气泡内侧缘自动做平滑羽化接力、严格清空 `y=96..312`；配合 `preview --bubble-crop-y-ratio` 可把气泡底图中的主体与上下挂件对齐！
+  - **Track C（`--layout bubble_wrap`，上下双配件成对破框）**：分别准备 1:1/4:3 的顶部饰件与底部小饰件（如顶花结 + 底祥云/橘瓣底座），跑 `hb.py prep-pendant <顶部原图> out.png --type bubble --layout bubble_wrap --bottom <底部原图>`，上下分别跨骑 `y=60` 与 `y=324` 双边破框。
 风格与主画面的[风格关键词]完全一致，四边留出 ≥8%–10% 充足边距不裁切，无文字，无完整方框，只绘制轮廓完整闭合的装饰组件本身。
 ```
 

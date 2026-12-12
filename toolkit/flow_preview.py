@@ -424,6 +424,7 @@ def _render_clean_chat_scene(
     dark_mode: bool,
     preset: str,
     sender_initial: str,
+    bubble_crop_y_ratio: float = 0.28,
 ) -> Image.Image:
     """Render studio-grade 1242x2688 WeChat chat screen (no notifications, no loupe, no personal wallpaper)."""
 
@@ -479,7 +480,7 @@ def _render_clean_chat_scene(
     cover_rgba = ImageOps.fit(cover_im.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
     scaled_h = int(round(COVER_SIZE[1] * (720.0 / COVER_SIZE[0])))
     cover_720 = cover_rgba.resize((720, scaled_h), Image.Resampling.LANCZOS)
-    crop_y = int(round(max(0, scaled_h - 264) * 0.28))
+    crop_y = int(round(max(0, scaled_h - 264) * max(0.0, min(1.0, bubble_crop_y_ratio))))
     bubble_art = cover_720.crop((0, crop_y, 720, crop_y + 264))
 
     bmask = _rounded_mask((720, 264), radius=14)
@@ -542,6 +543,7 @@ def _build_open_text_overlay(
     greeting: str,
     preset: str,
     sender_initial: str,
+    bubble_crop_y_ratio: float = 0.28,
 ) -> Image.Image:
     """Build transparent 1053x1746 top text overlay with PingFang Medium typography & soft warm shadow."""
     overlay = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
@@ -589,6 +591,7 @@ def _build_detail_lower_card(
     footer_hint: str,
     preset: str,
     sender_initial: str,
+    bubble_crop_y_ratio: float = 0.28,
 ) -> Image.Image:
     """Build transparent RGBA lower detail block (PingFang SC + DIN Alternate Bold amount)."""
     block_h = 680
@@ -1065,6 +1068,7 @@ def render_full_flow_preview_mp4(
     height: int = 1920,
     open_hold_sec: float = 2.6,
     detail_hold_sec: float = 2.2,
+    bubble_crop_y_ratio: float = 0.28,
 ) -> dict:
     """
     Render a clean, studio-grade 6-act WeChat phone-screen preview MP4:
@@ -1246,6 +1250,7 @@ def render_full_flow_preview_mp4(
             dark_mode=dark_mode,
             preset=preset,
             sender_initial=sender_initial,
+            bubble_crop_y_ratio=bubble_crop_y_ratio,
         )
         chat_scene_scaled = chat_scene_full.resize((scr_w, scr_h), Image.Resampling.LANCZOS)
 

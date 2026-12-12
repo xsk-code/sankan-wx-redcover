@@ -21,6 +21,7 @@ except ImportError:
 from .specs import (
     BUBBLE_BODY_IN_CANVAS,
     BUBBLE_PENDANT_FORBIDDEN_RECT,
+    BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM,
     BUBBLE_PENDANT_OUTER_MARGIN_TOP,
     BUBBLE_PENDANT_OUTER_MARGIN_X,
     BUBBLE_PENDANT_SAFE_BYTES,
@@ -1120,6 +1121,15 @@ def check_pendant_breakout_effect(
         pct_key: round(outside_pct, 2),
         **depths,
         "max_protrude_px": max_depth,
+        **(
+            {
+                "dual_breakout": bool(
+                    depths["top_protrude_px"] >= 14 and depths["bottom_protrude_px"] >= 14
+                )
+            }
+            if pendant_type == "bubble"
+            else {}
+        ),
         "error": error,
         "warning": warning,
     }
@@ -1300,20 +1310,38 @@ def check_pendant_clipping_defect(
     rep_bbox = [fx0, fy0, fx1, fy1]
 
     if pendant_type == "bubble":
-        bands = []
-        if int(np.count_nonzero(alpha[: min(96, h), :] > 45)) > 30:
-            bands.append(alpha[: min(96, h), :])
-        if int(np.count_nonzero(alpha[min(312, h) :, :] > 45)) > 30:
-            bands.append(alpha[min(312, h) :, :])
+        top_limit = min(96, h)
+        bot_start = min(312, h)
+        bands: list[tuple[str, int, np.ndarray]] = []
+        top_band_arr = alpha[:top_limit, :]
+        bot_band_arr = alpha[bot_start:, :]
+        has_top_band = int(np.count_nonzero(top_band_arr > 45)) > 30
+        has_bottom_band = int(np.count_nonzero(bot_band_arr > 45)) > 30
+        if has_top_band:
+            bands.append(("top", 0, top_band_arr))
+        if has_bottom_band:
+            bands.append(("bottom", bot_start, bot_band_arr))
         if not bands:
-            bands.append(alpha)
+            bands.append(("full", 0, alpha))
 
-        for band in bands:
+        is_dual_through = False
+        if has_top_band and has_bottom_band:
+            tys_top = np.where(top_band_arr > 45)[0]
+            bys_bot = np.where(bot_band_arr > 45)[0]
+            top_abs_y1 = int(tys_top.max()) + 1
+            bot_abs_y0 = bot_start + int(bys_bot.min())
+            top_reaches_seam = top_abs_y1 >= 90 or int(np.count_nonzero(alpha[min(90, top_limit):top_limit, :] > 10)) > 20
+            bot_reaches_seam = bot_abs_y0 <= 318 or int(np.count_nonzero(alpha[bot_start:min(318, h), :] > 10)) > 20
+            is_dual_through = top_reaches_seam and bot_reaches_seam
+
+        for band_name, y_off, band in bands:
             bys, bxs = np.where(band > 45)
             if len(bxs) < 16:
                 continue
             bx0, bx1 = int(bxs.min()), int(bxs.max()) + 1
             by0, by1 = int(bys.min()), int(bys.max()) + 1
+            abs_y0 = y_off + by0
+            abs_y1 = y_off + by1
             sub = band[by0:by1, bx0:bx1] > 45
             bl1 = round(float(np.mean(sub[:, 0])) * 100.0, 1)
             br1 = round(float(np.mean(sub[:, -1])) * 100.0, 1)
@@ -1321,19 +1349,31 @@ def check_pendant_clipping_defect(
             bg_stat = _measure_bottom_guillotine(band[by0 : min(band.shape[0], by1 + 1), bx0:bx1])
             bb1 = bg_stat["razor_pct"]
             l1, r1, t1, b1 = max(l1, bl1), max(r1, br1), max(t1, bt1), max(b1, bb1)
-            rep_bbox = [bx0, by0, bx1, by1]
+            rep_bbox = [bx0, abs_y0, bx1, abs_y1]
 
             if error_msg is None:
                 bh = by1 - by0
                 bw = bx1 - bx0
                 aspect = bw / max(1.0, float(bh))
-                if bh < 44 and aspect >= 4.2:
+                is_bottom_seam = band_name == "bottom" and is_dual_through and abs_y0 <= 318
+                is_top_seam = band_name == "top" and is_dual_through and abs_y1 >= 90
+                is_flat_strip = (
+                    (not is_dual_through and bh < 26 and aspect >= 6.0)
+                    if band_name == "bottom"
+                    else (bh < 44 and aspect >= 4.2)
+                )
+                is_solid_rect = (
+                    (bl1 >= 85.0 and br1 >= 85.0 and bg_stat["exact_pct"] >= 85.0)
+                    if is_bottom_seam
+                    else (bl1 >= 85.0 and br1 >= 85.0 and bt1 >= 85.0)
+                )
+                if is_flat_strip:
                     error_msg = (
                         f"检测到{label}过扁残缺（仅高 {bh}px、宽高比 {aspect:.1f}:1），"
                         "疑似从宽幅三面挂件顶缘硬截出的扁条！请改用 1:1/4:3 独立小图标原图跑 "
                         "`prep-pendant --type bubble --layout bubble_top` 或 `assemble-pendant --bubble-out ...`。"
                     )
-                elif bl1 >= 85.0 and br1 >= 85.0 and bt1 >= 85.0:
+                elif is_solid_rect:
                     error_msg = (
                         f"检测到{label}主体呈实心矩形色块（左 {bl1}% / 右 {br1}% / 顶 {bt1}% 均为直边），背景疑似未成功抠除透明！"
                         f"请用 `prep-pendant --type bubble --bg-mode white/black` 重新去背。"
@@ -1344,10 +1384,13 @@ def check_pendant_clipping_defect(
                         bad_sides.append(f"左侧({bl1}%)")
                     if br1 >= 55.0:
                         bad_sides.append(f"右侧({br1}%)")
-                    if bt1 >= 65.0:
+                    if bt1 >= 65.0 and not is_bottom_seam:
                         bad_sides.append(f"顶部({bt1}%)")
-                    if bg_stat["exact_pct"] >= 72.0 and bg_stat["razor_pct"] >= 65.0 and (
-                        bg_stat["wide_gaps"] >= 1 or bg_stat["razor_run"] >= 56
+                    if (
+                        not is_top_seam
+                        and bg_stat["exact_pct"] >= 72.0
+                        and bg_stat["razor_pct"] >= 65.0
+                        and (bg_stat["wide_gaps"] >= 1 or bg_stat["razor_run"] >= 56)
                     ):
                         bad_sides.append(f"底部水平齐切({bg_stat['razor_pct']}%)")
                     if bad_sides:
@@ -1356,11 +1399,17 @@ def check_pendant_clipping_defect(
                             "请勿手工盲裁原图！建议改用 1:1 独立气泡小图标原图跑 `prep-pendant --type bubble --layout bubble_top`，"
                             "或通过 `assemble-pendant --bubble-out` 自动生成。"
                         )
-                    elif warn_msg is None and by1 < 58:
+                    elif warn_msg is None and band_name == "top" and abs_y1 < 58:
                         warn_msg = (
-                            f"提醒：{label}底缘位于 y={by1}，悬空在聊天气泡顶边 y=60 上方，建议适当下移压住 y=72..94。"
+                            f"提醒：{label}底缘位于 y={abs_y1}，悬空在聊天气泡顶边 y=60 上方，建议适当下移压住 y=72..94。"
                         )
-                    elif warn_msg is None and (bl1 >= 38.0 or br1 >= 38.0 or bt1 >= 48.0):
+                    elif warn_msg is None and band_name == "bottom" and abs_y0 > 326:
+                        warn_msg = (
+                            f"提醒：{label}底部元件顶缘位于 y={abs_y0}，悬空在聊天气泡底边 y=324 下方，建议适当上移压住 y=312..324。"
+                        )
+                    elif warn_msg is None and (
+                        bl1 >= 38.0 or br1 >= 38.0 or (not is_bottom_seam and bt1 >= 48.0)
+                    ):
                         warn_msg = (
                             f"提醒：{label}边缘直边占比偏高（左 {bl1}% / 右 {br1}% / 顶 {bt1}%），请放大检查主体是否完整无切耳/缺边。"
                         )
@@ -1764,12 +1813,216 @@ def _fit_hollow_frame_to_editable_zones(
     return Image.fromarray(np.clip(sampled + 0.5, 0, 255).astype(np.uint8)), None
 
 
+def _feather_bubble_inner_seams(canvas: Image.Image, top_px: int = 12, bottom_px: int = 6) -> Image.Image:
+    """Smoothly fade bubble-through inner seams inside bubble body while keeping outer breakout crisp."""
+    arr = np.array(canvas.convert("RGBA"), dtype=np.float32)
+    top_bound = BUBBLE_PENDANT_FORBIDDEN_RECT.y
+    bot_bound = BUBBLE_PENDANT_FORBIDDEN_RECT.bottom
+    if top_px > 0:
+        tp = min(int(top_px), 24)
+        if tp > 1:
+            t = np.linspace(0.0, 1.0, tp, dtype=np.float32)[:, None]
+            ramp_top = 0.5 * (1.0 + np.cos(np.pi * t))
+            arr[top_bound - tp : top_bound, :, 3] *= ramp_top
+    if bottom_px > 0:
+        bp = min(int(bottom_px), 10)
+        if bp > 1:
+            t = np.linspace(0.0, 1.0, bp, dtype=np.float32)[:, None]
+            ramp_bot = 0.5 * (1.0 - np.cos(np.pi * t))
+            arr[bot_bound : bot_bound + bp, :, 3] *= ramp_bot
+    arr[top_bound:bot_bound, :, :] = 0.0
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+
+
+def _resolve_bubble_top_source(
+    cut: Image.Image,
+    cropped: Image.Image,
+    pendant_type: str,
+    out_path: Path | str,
+    cutout_mode: str,
+    eff_layout: str,
+) -> tuple[Optional[Image.Image], Optional[dict]]:
+    """Extract and validate a compact top ornament source for bubble_top / bubble_wrap."""
+    src_b = None
+    if cut.size == COVER_PENDANT_SIZE:
+        cut_alpha = np.asarray(cut, dtype=np.uint8)[:, :, 3]
+        has_side_cols = (
+            int(np.count_nonzero(cut_alpha[600:1450, :96] > 45)) > 300
+            or int(np.count_nonzero(cut_alpha[600:1450, 957:] > 45)) > 300
+        )
+        if has_side_cols:
+            return None, {
+                "passed": False,
+                "type": pendant_type,
+                "out_path": str(out_path),
+                "cutout_mode": cutout_mode,
+                "layout": eff_layout,
+                "geometry_error": {
+                    "code": "BUBBLE_FROM_WIDE_FRAME",
+                    "message": (
+                        "检测到输入是带左右侧边的宽幅三面封面挂件！硬切顶缘只会导致气泡挂件变成一条极扁残片。"
+                        "请改用独立的 1:1 / 4:3 小图标原图运行 `prep-pendant --type bubble --layout bubble_top`，"
+                        "或通过 `assemble-pendant --bubble-out ...` 传入独立角饰/徽章元素生成。"
+                    ),
+                },
+            }
+        if (
+            int(np.count_nonzero(cut_alpha[342:1650, 96:957] > 45)) == 0
+            and int(np.count_nonzero(cut_alpha[:342, :] > 45)) > 200
+        ):
+            mid_ys = np.where(cut_alpha[:342, 200:853] > 45)[0]
+            crown_bottom = min(342, int(mid_ys.max()) + 10) if len(mid_ys) > 0 else 342
+            src_b = cut.crop((0, 0, COVER_PENDANT_SIZE[0], crown_bottom))
+    if src_b is None:
+        if cropped.height > cropped.width * 1.65:
+            src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.42)))
+        else:
+            src_b = cropped
+    bb2 = src_b.getbbox()
+    if bb2:
+        src_b = src_b.crop(bb2)
+    src_aspect = src_b.width / max(1.0, float(src_b.height))
+    if src_aspect > 3.6:
+        return None, {
+            "passed": False,
+            "type": pendant_type,
+            "out_path": str(out_path),
+            "cutout_mode": cutout_mode,
+            "layout": eff_layout,
+            "geometry_error": {
+                "code": "BUBBLE_INPUT_TOO_FLAT",
+                "aspect": round(src_aspect, 2),
+                "message": (
+                    f"气泡挂件输入前景宽高比过扁（{src_aspect:.1f}:1），等比缩入气泡顶区后高度不足 44px 会显得残缺！"
+                    "请换用 1:1 / 4:3 完整独立小图标或角饰元件重跑。"
+                ),
+            },
+        }
+    return src_b, None
+
+
+def _place_bubble_top_ornament(
+    canvas: Image.Image,
+    src_b: Image.Image,
+    mx: int,
+    mt: int,
+    scale: float,
+    dx: int,
+    dy: int,
+) -> int:
+    """Fit and composite a single ornament straddling the bubble top edge y=60, returning its center X."""
+    max_bw = min(BUBBLE_PENDANT_SIZE[0] - 2 * mx, int(round(240.0 * scale)))
+    bubble_top = BUBBLE_BODY_IN_CANVAS.y
+    max_bh = min(bubble_top + 32 - mt, int(round(88.0 * scale)))
+    sc = min(max_bw / max(1.0, float(src_b.width)), max_bh / max(1.0, float(src_b.height)))
+    nw, nh = max(2, int(round(src_b.width * sc))), max(2, int(round(src_b.height * sc)))
+    res_b = src_b.resize((nw, nh), Image.Resampling.LANCZOS)
+    ideal_x = 304 - nw // 2 + dx
+    clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
+    ideal_y = bubble_top - round(nh * 0.60)
+    min_protrude = min(14, max(1, nh - 6))
+    latest_y = max(mt, min(bubble_top - min_protrude, bubble_top + 32 - nh))
+    earliest_y = max(mt, min(latest_y, bubble_top + 6 - nh))
+    clamped_y = max(earliest_y, min(latest_y, ideal_y + dy))
+    _safe_alpha_composite(canvas, res_b, clamped_x, clamped_y)
+    return clamped_x + nw // 2
+
+
+def _place_bubble_through_subject(
+    canvas: Image.Image,
+    cropped: Image.Image,
+    mx: int,
+    mt: int,
+    mb: int,
+    scale: float,
+    dx: int,
+    dy: int,
+    bubble_seam_feather: int,
+    pendant_type: str,
+    out_path: Path | str,
+    cutout_mode: str,
+    eff_layout: str,
+) -> tuple[Image.Image, Optional[dict]]:
+    """Place a complete subject spanning top (y=0..96) & bottom (y=312..384) with inner-seam feathering."""
+    avail_w = BUBBLE_PENDANT_SIZE[0] - 2 * mx
+    avail_h = BUBBLE_PENDANT_SIZE[1] - mt - mb
+    target_w = min(avail_w, max(2, int(round(min(float(avail_w), 380.0 * scale)))))
+    target_h = min(avail_h, max(2, int(round(avail_h * scale))))
+    sc = min(target_w / max(1.0, float(cropped.width)), target_h / max(1.0, float(cropped.height)))
+    nw, nh = max(2, int(round(cropped.width * sc))), max(2, int(round(cropped.height * sc)))
+    if nh < 304:
+        return canvas, {
+            "passed": False,
+            "type": pendant_type,
+            "out_path": str(out_path),
+            "cutout_mode": cutout_mode,
+            "layout": eff_layout,
+            "geometry_error": {
+                "code": "BUBBLE_THROUGH_TOO_WIDE",
+                "placed_height": nh,
+                "message": (
+                    f"上下贯通模式需要主体在等比放入 480×384 气泡挂件后高度 ≥304px（当前仅 {nh}px），"
+                    "当前原图过宽无法同时探出气泡顶边(y<46)和底边(y>338)！请换用 1:1 / 4:5 完整立式主体，"
+                    "或改用 `--layout bubble_wrap --bottom ...` / `--layout bubble_top`。"
+                ),
+            },
+        }
+    res_b = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+    ideal_x = 278 - nw // 2 + dx
+    clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
+    bubble_mid_y = BUBBLE_BODY_IN_CANVAS.y + BUBBLE_BODY_IN_CANVAS.height // 2
+    ideal_y = bubble_mid_y - nh // 2 + dy
+    min_y_for_bot = max(mt, (BUBBLE_BODY_IN_CANVAS.bottom + 14) - nh)
+    max_y_for_top = min(BUBBLE_PENDANT_SIZE[1] - mb - nh, BUBBLE_BODY_IN_CANVAS.y - 14)
+    if min_y_for_bot <= max_y_for_top:
+        clamped_y = max(min_y_for_bot, min(max_y_for_top, ideal_y))
+    else:
+        clamped_y = max(mt, min(BUBBLE_PENDANT_SIZE[1] - mb - nh, ideal_y))
+    _safe_alpha_composite(canvas, res_b, clamped_x, clamped_y)
+
+    top_f = 12 if bubble_seam_feather < 0 else max(0, int(bubble_seam_feather))
+    bot_f = 6 if bubble_seam_feather < 0 else min(10, max(0, int(bubble_seam_feather) // 2))
+    canvas = _feather_bubble_inner_seams(canvas, top_px=top_f, bottom_px=bot_f)
+
+    alpha = np.asarray(canvas, dtype=np.uint8)[:, :, 3]
+    top_vis = int(np.count_nonzero(alpha[: BUBBLE_BODY_IN_CANVAS.y, :] > 45))
+    bot_vis = int(np.count_nonzero(alpha[BUBBLE_BODY_IN_CANVAS.bottom :, :] > 45))
+    if top_vis <= 30 or bot_vis <= 30:
+        missing = "顶部破框区(y<60)" if top_vis <= 30 else "底部破框区(y>=324)"
+        return canvas, {
+            "passed": False,
+            "type": pendant_type,
+            "out_path": str(out_path),
+            "cutout_mode": cutout_mode,
+            "layout": eff_layout,
+            "geometry_error": {
+                "code": "BUBBLE_THROUGH_MISSING_BAND",
+                "top_outside_pixels": top_vis,
+                "bottom_outside_pixels": bot_vis,
+                "message": (
+                    f"上下贯通模式未能在{missing}形成足够破框像素（顶 {top_vis}px / 底 {bot_vis}px，须均 >30px），"
+                    "请检查主体上下轮廓是否过窄，或调大 `--scale` / 改用 `--layout bubble_wrap --bottom ...`。"
+                ),
+            },
+        }
+    return canvas, None
+
+
 def prepare_pendant_from_raw(
     src_path: Path | str,
     out_path: Path | str,
     pendant_type: Literal["cover", "bubble"] = "cover",
     bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
-    layout: Literal["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top"] = "auto",
+    layout: Literal[
+        "auto",
+        "keep",
+        "top_center",
+        "three_sided",
+        "wings_wrap",
+        "bubble_top",
+        "bubble_through",
+        "bubble_wrap",
+    ] = "auto",
     scale: float = 1.0,
     dx: int = 0,
     dy: int = 0,
@@ -1778,12 +2031,14 @@ def prepare_pendant_from_raw(
     outer_margin: int = -1,
     *,
     forbidden_feather_px: int = 0,
+    bottom_src_path: Optional[Path | str] = None,
+    bubble_seam_feather: int = -1,
 ) -> dict:
     """
     End-to-end universal pendant processor from ANY raw AI image (pure black / pure white / transparent):
     1. Auto-cutout solid backdrop with zero dark/white halo
     2. Smart placement strictly inside outer safe margins (ZERO canvas-edge clipping!)
-    3. Optional wings_wrap corner blanketing + smooth top & side forbidden-edge feathering
+    3. Optional wings_wrap corner blanketing, bubble_through / bubble_wrap dual breakout, & edge feathering
     4. Strict forbidden-rect clearing, <=300KB sRGB PNG compression, and clipping + bare-corner checks
     """
     raw = load_rgba(src_path)
@@ -1796,12 +2051,14 @@ def prepare_pendant_from_raw(
 
     mx = (COVER_PENDANT_OUTER_MARGIN_X if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_X) if outer_margin < 0 else max(0, outer_margin)
     mt = (COVER_PENDANT_OUTER_MARGIN_TOP if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_TOP) if outer_margin < 0 else max(0, outer_margin)
-    mb = (COVER_PENDANT_OUTER_MARGIN_BOTTOM if pendant_type == "cover" else 0) if outer_margin < 0 else max(0, outer_margin)
+    mb = (
+        COVER_PENDANT_OUTER_MARGIN_BOTTOM if pendant_type == "cover" else BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM
+    ) if outer_margin < 0 else max(0, outer_margin)
 
     eff_layout = layout
     if eff_layout == "auto":
         if pendant_type == "bubble":
-            eff_layout = "bubble_top"
+            eff_layout = "bubble_wrap" if bottom_src_path is not None else "bubble_top"
         elif cut.size == COVER_PENDANT_SIZE and cutout_mode.endswith("keep"):
             eff_layout = "keep"
         else:
@@ -1819,76 +2076,116 @@ def prepare_pendant_from_raw(
         cropped = cut.crop(bb) if bb else cut
         canvas = Image.new("RGBA", target_size, (0, 0, 0, 0))
 
-        if pendant_type == "bubble" or eff_layout == "bubble_top":
-            src_b = None
-            if cut.size == COVER_PENDANT_SIZE:
-                cut_alpha = np.asarray(cut, dtype=np.uint8)[:, :, 3]
-                has_side_cols = (
-                    int(np.count_nonzero(cut_alpha[600:1450, :96] > 45)) > 300
-                    or int(np.count_nonzero(cut_alpha[600:1450, 957:] > 45)) > 300
+        if pendant_type == "bubble" or eff_layout in ("bubble_top", "bubble_through", "bubble_wrap"):
+            if cut.size == COVER_PENDANT_SIZE and eff_layout != "bubble_top":
+                _, wide_err = _resolve_bubble_top_source(cut, cropped, pendant_type, out_path, cutout_mode, eff_layout)
+                if wide_err and wide_err.get("geometry_error", {}).get("code") == "BUBBLE_FROM_WIDE_FRAME":
+                    return wide_err
+
+            if eff_layout == "bubble_through":
+                canvas, err_res = _place_bubble_through_subject(
+                    canvas,
+                    cropped,
+                    mx,
+                    mt,
+                    mb,
+                    scale,
+                    dx,
+                    dy,
+                    bubble_seam_feather,
+                    pendant_type,
+                    out_path,
+                    cutout_mode,
+                    eff_layout,
                 )
-                if has_side_cols:
-                    return {
-                        "passed": False,
-                        "type": pendant_type,
-                        "out_path": str(out_path),
-                        "cutout_mode": cutout_mode,
-                        "layout": eff_layout,
-                        "geometry_error": {
-                            "code": "BUBBLE_FROM_WIDE_FRAME",
-                            "message": (
-                                "检测到输入是带左右侧边的宽幅三面封面挂件！硬切顶缘只会导致气泡挂件变成一条极扁残片。"
-                                "请改用独立的 1:1 / 4:3 小图标原图运行 `prep-pendant --type bubble --layout bubble_top`，"
-                                "或通过 `assemble-pendant --bubble-out ...` 传入独立角饰/徽章元素生成。"
-                            ),
-                        },
-                    }
-                if (
-                    int(np.count_nonzero(cut_alpha[342:1650, 96:957] > 45)) == 0
-                    and int(np.count_nonzero(cut_alpha[:342, :] > 45)) > 200
-                ):
-                    mid_ys = np.where(cut_alpha[:342, 200:853] > 45)[0]
-                    crown_bottom = min(342, int(mid_ys.max()) + 10) if len(mid_ys) > 0 else 342
-                    src_b = cut.crop((0, 0, COVER_PENDANT_SIZE[0], crown_bottom))
-            if src_b is None:
-                if cropped.height > cropped.width * 1.65:
-                    src_b = cropped.crop((0, 0, cropped.width, int(cropped.height * 0.42)))
+                if err_res is not None:
+                    return err_res
+            elif eff_layout == "bubble_wrap":
+                if bottom_src_path is not None:
+                    src_b, err_res = _resolve_bubble_top_source(cut, cropped, pendant_type, out_path, cutout_mode, eff_layout)
+                    if err_res is not None or src_b is None:
+                        return err_res  # type: ignore[return-value]
+                    top_cx = _place_bubble_top_ornament(canvas, src_b, mx, mt, scale, dx, dy)
+
+                    bot_raw = load_rgba(bottom_src_path)
+                    bot_cut, _ = cutout_solid_background(bot_raw, bg_mode=bg_mode)
+                    bot_clip_warn = _detect_raw_input_edge_clipping(bot_cut)
+                    if bot_clip_warn and not raw_clip_warning:
+                        raw_clip_warning = f"bottom: {bot_clip_warn}"
+                    bot_bb = bot_cut.getbbox()
+                    if not bot_bb:
+                        return {
+                            "passed": False,
+                            "type": pendant_type,
+                            "out_path": str(out_path),
+                            "cutout_mode": cutout_mode,
+                            "layout": eff_layout,
+                            "geometry_error": {"code": "BUBBLE_BOTTOM_EMPTY", "message": "气泡底部元件原图没有可见像素！"},
+                        }
+                    bot_crop = bot_cut.crop(bot_bb)
+                    bot_aspect = bot_crop.width / max(1.0, float(bot_crop.height))
+                    if bot_aspect > 4.5:
+                        return {
+                            "passed": False,
+                            "type": pendant_type,
+                            "out_path": str(out_path),
+                            "cutout_mode": cutout_mode,
+                            "layout": eff_layout,
+                            "geometry_error": {
+                                "code": "BUBBLE_BOTTOM_TOO_FLAT",
+                                "aspect": round(bot_aspect, 2),
+                                "message": (
+                                    f"气泡底部元件宽高比过扁（{bot_aspect:.1f}:1），在仅 72px 高的底部可编辑带中会显得残缺！"
+                                    "请换用 1:1 / 4:3 完整小装饰元件。"
+                                ),
+                            },
+                        }
+                    max_bw = min(BUBBLE_PENDANT_SIZE[0] - 2 * mx, int(round(240.0 * scale)))
+                    max_bh = min(BUBBLE_PENDANT_SIZE[1] - BUBBLE_PENDANT_FORBIDDEN_RECT.bottom - mb, int(round(68.0 * scale)))
+                    bsc = min(max_bw / max(1.0, float(bot_crop.width)), max_bh / max(1.0, float(bot_crop.height)))
+                    b_nw, b_nh = max(2, int(round(bot_crop.width * bsc))), max(2, int(round(bot_crop.height * bsc)))
+                    res_bot = bot_crop.resize((b_nw, b_nh), Image.Resampling.LANCZOS)
+                    bubble_bottom = BUBBLE_BODY_IN_CANVAS.bottom
+                    ideal_bx = top_cx - b_nw // 2 + dx
+                    clamped_bx = max(mx, min(BUBBLE_PENDANT_SIZE[0] - b_nw - mx, ideal_bx))
+                    ideal_by = bubble_bottom - round(b_nh * 0.25)
+                    earliest_by = BUBBLE_PENDANT_FORBIDDEN_RECT.bottom
+                    latest_by = max(earliest_by, min(BUBBLE_PENDANT_SIZE[1] - mb - b_nh, bubble_bottom - 4))
+                    clamped_by = max(earliest_by, min(latest_by, ideal_by + dy))
+                    _safe_alpha_composite(canvas, res_bot, clamped_bx, clamped_by)
                 else:
-                    src_b = cropped
-            bb2 = src_b.getbbox()
-            if bb2:
-                src_b = src_b.crop(bb2)
-            src_aspect = src_b.width / max(1.0, float(src_b.height))
-            if src_aspect > 3.6:
-                return {
-                    "passed": False,
-                    "type": pendant_type,
-                    "out_path": str(out_path),
-                    "cutout_mode": cutout_mode,
-                    "layout": eff_layout,
-                    "geometry_error": {
-                        "code": "BUBBLE_INPUT_TOO_FLAT",
-                        "aspect": round(src_aspect, 2),
-                        "message": (
-                            f"气泡挂件输入前景宽高比过扁（{src_aspect:.1f}:1），等比缩入气泡顶区后高度不足 44px 会显得残缺！"
-                            "请换用 1:1 / 4:3 完整独立小图标或角饰元件重跑。"
-                        ),
-                    },
-                }
-            max_bw = min(BUBBLE_PENDANT_SIZE[0] - 2 * mx, int(round(240.0 * scale)))
-            bubble_top = BUBBLE_BODY_IN_CANVAS.y
-            max_bh = min(bubble_top + 32 - mt, int(round(88.0 * scale)))
-            sc = min(max_bw / max(1.0, float(src_b.width)), max_bh / max(1.0, float(src_b.height)))
-            nw, nh = max(2, int(round(src_b.width * sc))), max(2, int(round(src_b.height * sc)))
-            res_b = src_b.resize((nw, nh), Image.Resampling.LANCZOS)
-            ideal_x = 304 - nw // 2 + dx
-            clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
-            ideal_y = bubble_top - round(nh * 0.60)
-            min_protrude = min(14, max(1, nh - 6))
-            latest_y = max(mt, min(bubble_top - min_protrude, bubble_top + 32 - nh))
-            earliest_y = max(mt, min(latest_y, bubble_top + 6 - nh))
-            clamped_y = max(earliest_y, min(latest_y, ideal_y + dy))
-            _safe_alpha_composite(canvas, res_b, clamped_x, clamped_y)
+                    c_alpha = np.asarray(cropped, dtype=np.uint8)[:, :, 3] > 45
+                    ch = c_alpha.shape[0]
+                    tot_px = int(np.count_nonzero(c_alpha))
+                    top_band_px = int(np.count_nonzero(c_alpha[: max(1, int(round(ch * 0.35))), :]))
+                    mid_band_px = int(np.count_nonzero(c_alpha[int(round(ch * 0.35)) : max(1, int(round(ch * 0.65))), :]))
+                    bot_band_px = int(np.count_nonzero(c_alpha[int(round(ch * 0.65)) :, :]))
+                    if tot_px > 0 and top_band_px > 30 and bot_band_px > 30 and (mid_band_px / tot_px) < 0.05:
+                        src_pair = cut if cut.size == BUBBLE_PENDANT_SIZE else cropped
+                        canvas = _contain_on_transparent_canvas(src_pair, target_size, margin_x=mx, margin_top=mt, margin_bottom=mb)
+                    else:
+                        canvas, err_res = _place_bubble_through_subject(
+                            canvas,
+                            cropped,
+                            mx,
+                            mt,
+                            mb,
+                            scale,
+                            dx,
+                            dy,
+                            bubble_seam_feather,
+                            pendant_type,
+                            out_path,
+                            cutout_mode,
+                            eff_layout,
+                        )
+                        if err_res is not None:
+                            return err_res
+            else:
+                src_b, err_res = _resolve_bubble_top_source(cut, cropped, pendant_type, out_path, cutout_mode, eff_layout)
+                if err_res is not None or src_b is None:
+                    return err_res  # type: ignore[return-value]
+                _place_bubble_top_ornament(canvas, src_b, mx, mt, scale, dx, dy)
 
         elif eff_layout == "top_center":
             max_tw = COVER_PENDANT_SIZE[0] - 2 * mx
@@ -2075,10 +2372,13 @@ def prepare_pendant_from_raw(
     raw_clip_blocking = False
     if raw_clip_warning:
         info["raw_input_clipped_warning"] = raw_clip_warning
-        if eff_layout in ("top_center", "bubble_top", "wings_wrap", "bottom_corner") or ("底部(" in raw_clip_warning):
+        if eff_layout in ("top_center", "bubble_top", "bubble_through", "bubble_wrap", "wings_wrap", "bottom_corner") or ("底部(" in raw_clip_warning):
             info["raw_input_clipped_error"] = raw_clip_warning
             raw_clip_blocking = True
     info["breakout_check"] = breakout_check
+    if pendant_type == "bubble":
+        info["bubble_layout"] = eff_layout
+        info["dual_breakout"] = breakout_check.get("dual_breakout", False)
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type=pendant_type)
     if pendant_type == "cover":
         info["corner_check"] = check_pendant_corner_coverage(canvas)
@@ -2137,6 +2437,8 @@ def assemble_modular_pendant(
     outer_margin: int = 8,
     bubble_out: Optional[Path | str] = None,
     bubble_src: Optional[Path | str] = None,
+    bubble_layout: Literal["bubble_top", "bubble_through", "bubble_wrap"] = "bubble_top",
+    bubble_bottom_src: Optional[Path | str] = None,
 ) -> dict:
     """
     Assemble a 1053x1746 WeChat cover pendant (and optional 480x384 bubble pendant) from
@@ -2363,7 +2665,8 @@ def assemble_modular_pendant(
                 bubble_out,
                 pendant_type="bubble",
                 bg_mode=bg_mode,
-                layout="bubble_top",
+                layout=bubble_layout,
+                bottom_src_path=bubble_bottom_src,
             )
             info["bubble_pendant"] = b_res
             if b_res.get("passed") is False:
@@ -2387,9 +2690,10 @@ def export_bubble_pendant(
     out_path: Path | str,
     auto_clean_forbidden: bool = True,
     feather_px: int = 0,
+    layout: Literal["bubble_top", "bubble_through", "bubble_wrap"] = "bubble_top",
 ) -> dict:
-    """Export a bubble pendant, anchoring off-size artwork across the bubble top."""
-    return _export_pendant(src_path, out_path, "bubble", auto_clean_forbidden, feather_px)
+    """Export a bubble pendant (480x384), anchoring off-size artwork via top or dual-band layout."""
+    return _export_pendant(src_path, out_path, "bubble", auto_clean_forbidden, feather_px, bubble_layout=layout)
 
 
 def _export_pendant(
@@ -2398,13 +2702,14 @@ def _export_pendant(
     pendant_type: Literal["cover", "bubble"],
     auto_clean_forbidden: bool,
     feather_px: int,
+    bubble_layout: Literal["bubble_top", "bubble_through", "bubble_wrap"] = "bubble_top",
 ) -> dict:
     src = load_rgba(src_path)
     is_cover = pendant_type == "cover"
     if src.size != (COVER_PENDANT_SIZE if is_cover else BUBBLE_PENDANT_SIZE):
         return prepare_pendant_from_raw(
             src_path, out_path, pendant_type=pendant_type, bg_mode="keep",
-            layout="top_center" if is_cover else "bubble_top",
+            layout="top_center" if is_cover else bubble_layout,
             forbidden_feather_px=feather_px if auto_clean_forbidden else 0,
         )
     cleared = 0
@@ -2425,6 +2730,8 @@ def _export_pendant(
     info["cleared_forbidden_pixels"] = cleared
     info["clipping_check"] = check_pendant_clipping_defect(src, pendant_type=pendant_type)
     info["breakout_check"] = breakout_check
+    if not is_cover:
+        info["dual_breakout"] = breakout_check.get("dual_breakout", False)
     return info
 
 
@@ -2484,6 +2791,8 @@ def split_layered_shaped_master(
     side_width: int = 84,
     bubble_src: Optional[Path | str] = None,
     bubble_out: Optional[Path | str] = None,
+    bubble_layout: Literal["bubble_top", "bubble_through", "bubble_wrap"] = "bubble_top",
+    bubble_bottom_src: Optional[Path | str] = None,
 ) -> dict:
     """
     Core "Layered Master -> Seamless Cover + Pendant Layer Relay" Auto-Splitter!
@@ -2776,7 +3085,9 @@ def split_layered_shaped_master(
 
     if bubble_out is not None:
         chosen_bubble_src = bubble_src
-        if chosen_bubble_src is None:
+        if chosen_bubble_src is None and bubble_layout == "bubble_through":
+            chosen_bubble_src = fg_pendant_path
+        elif chosen_bubble_src is None:
             for cand_p in [p for p in [corner_path, *(side_paths or []), fg_pendant_path] if p is not None]:
                 c_img, _, _ = _load_clean_component(cand_p, bg_mode=bg_mode)
                 if c_img.width / max(1.0, float(c_img.height)) <= 3.5:
@@ -2788,7 +3099,8 @@ def split_layered_shaped_master(
                 bubble_out,
                 pendant_type="bubble",
                 bg_mode=bg_mode,
-                layout="bubble_top",
+                layout=bubble_layout,
+                bottom_src_path=bubble_bottom_src,
             )
             out_payload["bubble_pendant"] = b_res
             if b_res.get("passed") is False:
@@ -3084,10 +3396,12 @@ def build_gpt_layered_prompts(
             f"4. 背景 100% 纯净无脏边，禁止包含任何文字、矩形外框或手机按钮。"
         ),
         "3_异形气泡挂件小图标_AI提示词 (透明底PNG，480x384聊天框小挂饰)": (
-            f"【推荐做法】：使用 `hb.py assemble-pendant ... --bubble-out build/my_bubble_pendant.png --bubble-src <1:1独立气泡徽章>` 或直接用 1:1/4:3 独立角饰/徽章跑 `hb.py prep-pendant ... --type bubble --layout bubble_top`（严禁从宽幅三面封面挂件硬截顶缘，否则会变成极扁残片！）。\n"
-            f"如需单独生图，请使用【1:1 正方画幅】（禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成迷你高反差气泡破框小图标{style_tag}：\n"
+            f"【推荐做法】：\n"
+            f"- 方案 A（顶部迷你破框）：使用 `hb.py assemble-pendant ... --bubble-out build/my_bubble_pendant.png --bubble-src <1:1独立气泡徽章>` 或 `hb.py prep-pendant ... --type bubble --layout bubble_top`（严禁从宽幅三面封面挂件硬截顶缘，否则会变成极扁残片！）。\n"
+            f"- 方案 B（上下贯通双破框，官方 480×384 顶+底双可编辑区最强玩法）：生成一张【1:1 或 4:5 立式完整独立主体】（如整盘砂糖橘/整只萌宠抱气球/立式福灯笼，上下两端均具备饱满廓形、四周留白 ≥12%），运行 `hb.py prep-pendant <完整主体原图> build/my_bubble_pendant.png --type bubble --layout bubble_through`，自动将上部自然破出气泡顶区 (`y=0..96`)、下部自然破出气泡底区 (`y=312..384`)，中部 `y=96..312` 严格清空为 `Alpha=0` 并柔和羽化接缝！也可用 `--layout bubble_wrap --bottom <底部配件>` 上下双配件成对破框。\n"
+            f"如需单独生图，请使用【1:1 正方画幅】（禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成高反差气泡破框主体{style_tag}：\n"
             f"【画面内容】：{preset['bubble_extra']}（主体设定：{mascot_desc}；{theme_desc}风格；配色：{palette}）。\n"
-            f"【防残缺铁律】：画有立体纵深的探头半身、头像或徽章，排版后跨骑气泡顶边 `y=60`，下缘压到 `y=66..92`。主体居中，四周留出 ≥20% 纯净空白边距，轮廓完整闭合、无细扁平直横条、无底座、无阴影脏边、无文字。"
+            f"【防残缺铁律】：顶部单饰排版后跨骑气泡顶边 `y=60`（下缘 `y=66..92`）；上下贯通主体则保持上下轮廓饱满延展，排版后顶部探出 `y<46` 且底部探出 `y>338`。主体四周留出 ≥15% 纯净空白边距，轮廓完整闭合、无细扁平直横条、无底座、无阴影脏边、无文字。"
         ),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
             f"请保持参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感插画{style_tag}。\n"
