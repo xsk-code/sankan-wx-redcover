@@ -16,18 +16,24 @@ import subprocess
 import tempfile
 from typing import Literal, Optional
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from .flow_preview import (
+    ARC_HALF_RATIO,
+    ARC_SAG_RATIO,
     FLOW_FRAME_CHOICES,
     FLOW_PRESET_CHOICES,
+    PHONE_H,
+    PHONE_W,
+    _build_arc_mask_and_rim,
+    _build_detail_lower_card,
+    _make_hud_icon_pack,
     discover_bundle_assets,
     render_full_flow_preview_mp4,
 )
 from .image_ops import load_font, load_rgba
 from .specs import (
-    BUBBLE_BODY_IN_CANVAS,
-    BUBBLE_CANVAS_SIZE,
     BUBBLE_PENDANT_IN_CANVAS,
     BUBBLE_PENDANT_SIZE,
     COVER_PENDANT_SIZE,
@@ -35,7 +41,7 @@ from .specs import (
     STORY_IMAGE_SIZE,
 )
 from .ui_procedural import (
-    build_bubble_ui_layer,
+    build_bubble_composite_canvas,
     build_open_bg_layer,
     build_open_packet_ui_layer,
     build_story_ui_layer,
@@ -82,7 +88,7 @@ def render_open_packet_scene(
 def render_chat_bubble_scene(
     cover_img: Image.Image,
     bubble_pendant_img: Optional[Image.Image] = None,
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
     short_name: Optional[str] = None,
     dark_mode: bool = False,
 ) -> Image.Image:
@@ -111,24 +117,11 @@ def render_chat_bubble_scene(
     s_draw.text((124, 416), (short_name or "福")[0], font=f_av, fill=(255, 238, 195, 255), anchor="mm")
     s_draw.polygon([(196, 416), (214, 400), (214, 432)], fill=(250, 157, 59, 255))
 
-    sub = Image.new("RGBA", BUBBLE_CANVAS_SIZE, (0, 0, 0, 0))
-    cover_rgba = ImageOps.fit(cover_img.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
-    scaled_h = int(round(COVER_SIZE[1] * (720.0 / COVER_SIZE[0])))
-    cover_720 = cover_rgba.resize((720, scaled_h), Image.Resampling.LANCZOS)
-    max_y = max(0, scaled_h - 264)
-    crop_y = int(round(max_y * max(0.0, min(1.0, bubble_crop_y_ratio))))
-    bubble_art = cover_720.crop((0, crop_y, 720, crop_y + 264))
-
-    bmask = _rounded_mask((720, 264), radius=14)
-    bubble_body = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-    bubble_body.paste(bubble_art, (0, 0), mask=bmask)
-    sub.alpha_composite(bubble_body, dest=(BUBBLE_BODY_IN_CANVAS.x, BUBBLE_BODY_IN_CANVAS.y))
-
-    b_ui = build_bubble_ui_layer(short_name=short_name)
-    b_ui_body = b_ui.crop((0, 60, 720, 324))
-    b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-    b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
-    sub.alpha_composite(b_ui_masked, dest=(0, 60))
+    sub = build_bubble_composite_canvas(
+        cover_img=cover_img,
+        bubble_crop_y_ratio=bubble_crop_y_ratio,
+        short_name=short_name,
+    )
 
     if bubble_pendant_img is not None:
         bp = bubble_pendant_img.convert("RGBA")
@@ -184,6 +177,110 @@ def render_story_scene(
     return scene
 
 
+def render_story_fold_compare_scene(
+    story_img: Image.Image,
+    sender_name: Optional[str] = None,
+    greeting: Optional[str] = None,
+    short_name: Optional[str] = None,
+    story_caption: Optional[str] = None,
+    amount: str = "8.88",
+) -> Image.Image:
+    """
+    Generate a 1242x1344 side-by-side Cover Story inspection image comparing:
+    - Left phone: half-collapsed default detail view (ARC_HALF_RATIO=0.425, ARC_SAG_RATIO=0.042,
+      champagne-gold rim, downward capsule '⌄', white detail backdrop with avatar/sender/amount)
+    - Right phone: full pull-down expanded story view with bottom dark vignette scrim
+    """
+    fitted = ImageOps.fit(story_img.convert("RGBA"), STORY_IMAGE_SIZE, method=Image.Resampling.LANCZOS)
+    scaled_story = fitted.resize((PHONE_W, 2070), Image.Resampling.LANCZOS)
+
+    story_np = np.zeros((PHONE_H, PHONE_W, 4), dtype=np.float32)
+    story_np[:2070, :, :] = np.array(scaled_story, dtype=np.float32)
+
+    arc_half_y = PHONE_H * ARC_HALF_RATIO
+    sag_px = PHONE_H * ARC_SAG_RATIO
+    arc_mask, arc_rim = _build_arc_mask_and_rim(PHONE_W, PHONE_H, arc_half_y, sag_px, 2.2)
+
+    white_bg = np.full((PHONE_H, PHONE_W, 3), 255.0, dtype=np.float32)
+    gold_rim_rgb = np.array([232.0, 200.0, 140.0], dtype=np.float32)
+    a3 = arc_mask[:, :, None]
+    r3 = arc_rim[:, :, None] * 0.78
+    comp_rgb = story_np[:, :, :3] * a3 + white_bg * (1.0 - a3)
+    comp_rgb = comp_rgb * (1.0 - r3) + gold_rim_rgb[None, None, :] * r3
+    left_phone = Image.fromarray(np.clip(comp_rgb, 0, 255).astype(np.uint8)).convert("RGBA")
+
+    hud = _make_hud_icon_pack(1.0)
+    chev = hud["chevron"]
+    cap = hud["capsule"]
+    arc_bottom_px = int(round(arc_half_y))
+    left_phone.alpha_composite(chev, dest=(38, 178 - chev.height // 2))
+    left_phone.alpha_composite(cap, dest=(PHONE_W // 2 - cap.width // 2, arc_bottom_px - 52 - cap.height // 2))
+
+    clean_sender = sender_name.strip() if sender_name and sender_name.strip() else None
+    clean_short = short_name.strip()[:8] if short_name and short_name.strip() else None
+    disp_greet = (greeting or "恭喜发财，大吉大利").strip()
+    if clean_sender:
+        sender_label = clean_sender if clean_sender.endswith(("红包", "封面")) else f"{clean_sender}的红包"
+    elif clean_short:
+        sender_label = f"{clean_short}的红包"
+    else:
+        sender_label = "三看玩点AI的红包"
+    sender_initial = (clean_sender or clean_short or "福")[0]
+
+    if clean_short:
+        ldraw = ImageDraw.Draw(left_phone)
+        ldraw.text(
+            (PHONE_W // 2, arc_bottom_px + 48),
+            f"封面来自 {clean_short}",
+            font=load_font(30),
+            fill=(146, 146, 152, 255),
+            anchor="mm",
+        )
+
+    lower_card = _build_detail_lower_card(
+        sender_label=sender_label,
+        greeting=disp_greet,
+        amount=amount,
+        footer_hint="已存入零钱，可直接消费",
+        preset="showcase",
+        sender_initial=sender_initial,
+    )
+    lower_y = arc_bottom_px + (92 if clean_short else 48)
+    left_phone.alpha_composite(lower_card, dest=(0, lower_y))
+
+    right_phone = render_story_scene(story_img, short_name=short_name, story_caption=story_caption)
+
+    board_w, board_h = 1242, 1344
+    board = Image.new("RGBA", (board_w, board_h), (24, 22, 26, 255))
+    draw = ImageDraw.Draw(board)
+    draw.text(
+        (board_w // 2, 46),
+        "封面故事 · 未下拉折叠态 vs 下拉完整态 自检",
+        font=load_font(32),
+        fill=(255, 230, 185, 255),
+        anchor="mm",
+    )
+
+    card_w, card_h = 536, 1160
+    margin_x, gap, top_y = 58, 54, 142
+    cards = [
+        ("未下拉首屏（默认可见）", left_phone),
+        ("下拉全屏（完整故事）", right_phone),
+    ]
+    f_label = load_font(24)
+    for idx, (label, phone_img) in enumerate(cards):
+        x = margin_x + idx * (card_w + gap)
+        thumb = phone_img.resize((card_w, card_h), Image.Resampling.LANCZOS)
+        rmask = _rounded_mask((card_w, card_h), 28)
+        card = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
+        card.paste(thumb, (0, 0), mask=rmask)
+        board.alpha_composite(card, dest=(x, top_y))
+        draw.rounded_rectangle((x, top_y, x + card_w, top_y + card_h), radius=28, outline=(90, 80, 75, 210), width=2)
+        draw.text((x + card_w // 2, top_y - 26), label, font=f_label, fill=(220, 216, 210, 255), anchor="mm")
+
+    return board
+
+
 def generate_suite_preview_board(
     cover_path: Path | str,
     out_board_path: Path | str,
@@ -194,7 +291,7 @@ def generate_suite_preview_board(
     greeting: Optional[str] = None,
     short_name: Optional[str] = None,
     chat_theme: Literal["light", "dark", "both"] = "both",
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
 ) -> dict:
     """Generate a studio-quality official-UI presentation board + individual scene PNGs."""
     cover_im = load_rgba(cover_path)
@@ -210,6 +307,12 @@ def generate_suite_preview_board(
         cover_im, bp_im, bubble_crop_y_ratio=bubble_crop_y_ratio, short_name=short_name, dark_mode=True
     )
     s_story = render_story_scene(st_im, short_name=short_name)
+    s_story_compare = render_story_fold_compare_scene(
+        st_im,
+        sender_name=sender_name,
+        greeting=greeting,
+        short_name=short_name,
+    )
 
     out_board = Path(out_board_path)
     out_board.parent.mkdir(parents=True, exist_ok=True)
@@ -219,12 +322,14 @@ def generate_suite_preview_board(
     chat_file = out_board.parent / f"{stem}_聊天气泡页.png"
     chat_dark_file = out_board.parent / f"{stem}_聊天气泡深色页.png"
     story_file = out_board.parent / f"{stem}_封面故事页.png"
+    story_compare_file = out_board.parent / f"{stem}_封面故事_折叠对比.png"
 
     s_open.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(open_file, optimize=True)
     s_chat_light.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_file, optimize=True)
     if chat_theme in ("dark", "both"):
         s_chat_dark.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_dark_file, optimize=True)
     s_story.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(story_file, optimize=True)
+    s_story_compare.convert("RGB").save(story_compare_file, optimize=True)
 
     cards: list[tuple[str, Image.Image]] = [("1. 拆红包页（主封面 + 封面挂件）", s_open)]
     if chat_theme == "light":
@@ -273,6 +378,7 @@ def generate_suite_preview_board(
         "open_scene": str(open_file),
         "chat_scene_light": str(chat_file),
         "story_scene": str(story_file),
+        "story_fold_compare": str(story_compare_file),
     }
     if chat_theme in ("dark", "both"):
         res["chat_scene_dark"] = str(chat_dark_file)

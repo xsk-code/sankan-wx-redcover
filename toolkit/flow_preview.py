@@ -31,8 +31,6 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .image_ops import load_rgba
 from .specs import (
-    BUBBLE_BODY_IN_CANVAS,
-    BUBBLE_CANVAS_SIZE,
     BUBBLE_PENDANT_IN_CANVAS,
     BUBBLE_PENDANT_SIZE,
     COVER_IN_PENDANT_RECT,
@@ -41,7 +39,7 @@ from .specs import (
     STORY_IMAGE_SIZE,
 )
 from .ui_procedural import (
-    build_bubble_ui_layer,
+    build_bubble_composite_canvas,
     build_open_coin_front_layer,
     build_open_packet_flap_layer,
 )
@@ -424,7 +422,7 @@ def _render_clean_chat_scene(
     dark_mode: bool,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
 ) -> Image.Image:
     """Render studio-grade 1242x2688 WeChat chat screen (no notifications, no loupe, no personal wallpaper)."""
 
@@ -472,27 +470,16 @@ def _render_clean_chat_scene(
     bshadow = bshadow.filter(ImageFilter.GaussianBlur(radius=8))
     scene.alpha_composite(bshadow, dest=(0, 316))
 
-    # Bubble pointer triangle (matching official warm orange #F79A39)
-    draw.polygon([(192, 442), (214, 424), (214, 460)], fill=(247, 154, 57, 255))
+    # Bubble pointer triangle (matching official warm orange #FA9D3B)
+    draw.polygon([(192, 442), (214, 424), (214, 460)], fill=(250, 157, 59, 255))
 
     # Official 720x384 bubble canvas placed at (212, 326) -> body at y=386..650
-    sub = Image.new("RGBA", BUBBLE_CANVAS_SIZE, (0, 0, 0, 0))
-    cover_rgba = ImageOps.fit(cover_im.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
-    scaled_h = int(round(COVER_SIZE[1] * (720.0 / COVER_SIZE[0])))
-    cover_720 = cover_rgba.resize((720, scaled_h), Image.Resampling.LANCZOS)
-    crop_y = int(round(max(0, scaled_h - 264) * max(0.0, min(1.0, bubble_crop_y_ratio))))
-    bubble_art = cover_720.crop((0, crop_y, 720, crop_y + 264))
-
-    bmask = _rounded_mask((720, 264), radius=14)
-    bubble_body = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-    bubble_body.paste(bubble_art, (0, 0), mask=bmask)
-    sub.alpha_composite(bubble_body, dest=(BUBBLE_BODY_IN_CANVAS.x, BUBBLE_BODY_IN_CANVAS.y))
-
-    b_ui = build_bubble_ui_layer(greeting=greeting, short_name=short_name)
-    b_ui_body = b_ui.crop((0, 60, 720, 324))
-    b_ui_masked = Image.new("RGBA", (720, 264), (0, 0, 0, 0))
-    b_ui_masked.paste(b_ui_body, (0, 0), mask=bmask)
-    sub.alpha_composite(b_ui_masked, dest=(0, 60))
+    sub = build_bubble_composite_canvas(
+        cover_img=cover_im,
+        bubble_crop_y_ratio=bubble_crop_y_ratio,
+        greeting=greeting,
+        short_name=short_name,
+    )
 
     if bubble_pendant_im is not None:
         bp = bubble_pendant_im.convert("RGBA")
@@ -543,7 +530,7 @@ def _build_open_text_overlay(
     greeting: str,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
 ) -> Image.Image:
     """Build transparent 1053x1746 top text overlay with PingFang Medium typography & soft warm shadow."""
     overlay = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
@@ -591,7 +578,7 @@ def _build_detail_lower_card(
     footer_hint: str,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
 ) -> Image.Image:
     """Build transparent RGBA lower detail block (PingFang SC + DIN Alternate Bold amount)."""
     block_h = 680
@@ -1068,7 +1055,7 @@ def render_full_flow_preview_mp4(
     height: int = 1920,
     open_hold_sec: float = 2.6,
     detail_hold_sec: float = 2.2,
-    bubble_crop_y_ratio: float = 0.28,
+    bubble_crop_y_ratio: float = 0.48,
 ) -> dict:
     """
     Render a clean, studio-grade 6-act WeChat phone-screen preview MP4:

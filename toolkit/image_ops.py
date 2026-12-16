@@ -6,6 +6,7 @@ Visual Alignment Guides, and Layered Anti-UI-Pollution Prompt Builder.
 
 from __future__ import annotations
 
+import glob
 from io import BytesIO
 from pathlib import Path
 from typing import Literal, Optional
@@ -54,11 +55,25 @@ from .specs import (
 )
 
 
+_ASSET_PINGFANG_CACHE: Optional[str] = None
+_ASSET_PINGFANG_CHECKED = False
+
+
 def find_chinese_font(custom_font: Optional[str] = None) -> Optional[str]:
+    global _ASSET_PINGFANG_CACHE, _ASSET_PINGFANG_CHECKED
     if custom_font and Path(custom_font).is_file():
         return custom_font
+    direct_pf = "/System/Library/Fonts/PingFang.ttc"
+    if Path(direct_pf).is_file():
+        return direct_pf
+    if not _ASSET_PINGFANG_CHECKED:
+        _ASSET_PINGFANG_CHECKED = True
+        matches = sorted(glob.glob("/System/Library/AssetsV2/**/PingFang.ttc", recursive=True))
+        if matches:
+            _ASSET_PINGFANG_CACHE = matches[0]
+    if _ASSET_PINGFANG_CACHE and Path(_ASSET_PINGFANG_CACHE).is_file():
+        return _ASSET_PINGFANG_CACHE
     candidates = [
-        "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/System/Library/Fonts/STHeiti Light.ttc",
@@ -3109,8 +3124,41 @@ def split_layered_shaped_master(
     return out_payload
 
 
+def _draw_dashed_rect(
+    draw: ImageDraw.ImageDraw,
+    box: tuple[int, int, int, int],
+    outline: tuple[int, int, int, int],
+    width: int = 3,
+    dash: int = 16,
+    gap: int = 10,
+) -> None:
+    x0, y0, x1, y1 = box
+    step = dash + gap
+    for x in range(x0, x1, step):
+        draw.line([(x, y0), (min(x + dash, x1), y0)], fill=outline, width=width)
+        draw.line([(x, y1), (min(x + dash, x1), y1)], fill=outline, width=width)
+    for y in range(y0, y1, step):
+        draw.line([(x0, y), (x0, min(y + dash, y1))], fill=outline, width=width)
+        draw.line([(x1, y), (x1, min(y + dash, y1))], fill=outline, width=width)
+
+
+def _draw_dashed_hline(
+    draw: ImageDraw.ImageDraw,
+    x0: int,
+    x1: int,
+    y: int,
+    fill: tuple[int, int, int, int],
+    width: int = 2,
+    dash: int = 14,
+    gap: int = 10,
+) -> None:
+    step = dash + gap
+    for x in range(x0, x1, step):
+        draw.line([(x, y), (min(x + dash, x1), y)], fill=fill, width=width)
+
+
 def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
-    """Generate visual alignment & safe-zone blueprint PNGs for Cover, Cover Pendant, and Bubble Pendant."""
+    """Generate visual alignment & safe-zone blueprint PNGs for Cover, Cover Pendant, Bubble Pendant, and Story."""
     out_dir.mkdir(parents=True, exist_ok=True)
     f_title = load_font(28)
     f_small = load_font(20)
@@ -3130,9 +3178,17 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     orad = COVER_OPEN_BUTTON_RADIUS
     d1.ellipse((ocx - orad, ocy - orad, ocx + orad, ocy + orad), fill=(235, 185, 95, 175), outline=(160, 100, 30, 255), width=4)
 
+    # Chat-bubble right-transparent easter-egg window (y=32%–64%, x=45%–100%)
+    bx0 = int(round(COVER_SIZE[0] * 0.45))
+    by0 = int(round(COVER_SIZE[1] * 0.32))
+    bx1 = COVER_SIZE[0] - 2
+    by1 = int(round(COVER_SIZE[1] * 0.64))
+    _draw_dashed_rect(d1, (bx0, by0, bx1, by1), outline=(135, 45, 210, 245), width=4, dash=18, gap=12)
+
     d1.text((478, 130), "顶部安全留白区 (y=0~468, 占 36.6%)\n实机头像/昵称/祝福语位于 y=250~465\n【禁放人脸与花哨高光，保持净面衬白字】", font=f_title, fill=(140, 70, 0, 255), anchor="mm", align="center")
+    d1.text(((bx0 + bx1) // 2, by0 + 96), "聊天气泡右透彩蛋窗\n(y=32%–64%, x=45%–100%)", font=f_small, fill=(115, 30, 185, 255), anchor="mm", align="center")
     d1.text((478, 760), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n独立装饰图案收进 x=76~881，底纹铺满四边", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
-    d1.text((478, 1190), "2026实机“開”按钮圆心\n(y=1258 / 98.4%, r=149px)\n借位圆环/旋钮严格对齐此处", font=f_small, fill=(100, 45, 5, 255), anchor="mm", align="center")
+    d1.text((478, 1225), "2026实机“開”按钮圆心\n(y=1258 / 98.4%, r=149px)\n借位圆环/旋钮严格对齐此处", font=f_small, fill=(100, 45, 5, 255), anchor="mm", align="center")
 
     p1 = out_dir / "guide_cover_957x1278.png"
     g1.save(p1)
@@ -3192,6 +3248,46 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     p3 = out_dir / "guide_bubble_pendant_480x384.png"
     g3.save(p3)
     generated.append(str(p3))
+
+    # 4. Cover Story Guide (750 x 1250) — 5-band two-act dual-state composition
+    sw, sh = STORY_IMAGE_SIZE
+    g4 = Image.new("RGBA", STORY_IMAGE_SIZE, (250, 246, 240, 255))
+    d4 = ImageDraw.Draw(g4)
+    sy_15 = STORY_VERTICAL_SAFE_INSET                # 188 (15%)
+    sy_18 = int(round(sh * 0.18))                    # 225 (18%)
+    sy_24 = int(round(sh * 0.24))                    # 300 (24%)
+    sy_28 = int(round(sh * 0.28))                    # 350 (28%)
+    sy_42 = int(round(sh * 0.42))                    # 525 (42%)
+    sy_78 = int(round(sh * 0.78))                    # 975 (78%)
+    sy_85 = sh - STORY_VERTICAL_SAFE_INSET           # 1062 (85%)
+
+    d4.rectangle((0, 0, sw - 1, sy_15), fill=(255, 190, 90, 85), outline=(220, 120, 20, 220), width=3)
+    d4.rectangle((0, sy_15, sw - 1, sy_42), fill=(60, 185, 110, 70), outline=(30, 150, 80, 255), width=3)
+    d4.rectangle((0, sy_42, sw - 1, sy_78), fill=(80, 165, 235, 60), outline=(30, 115, 200, 225), width=3)
+    d4.rectangle((0, sy_78, sw - 1, sy_85), fill=(235, 185, 70, 75), outline=(185, 130, 20, 220), width=3)
+    d4.rectangle((0, sy_85, sw - 1, sh - 1), fill=(195, 55, 65, 85), outline=(175, 40, 50, 230), width=3)
+
+    # Sub-bands inside 15–42% first-screen anchor: head top (18–24%) & eyes/mouth (28–42%)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_18, fill=(20, 130, 65, 200), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_24, fill=(20, 130, 65, 200), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_28, fill=(135, 45, 210, 210), width=2)
+
+    # Horizontal safe inset lines (x=60..690, 8% margin each side)
+    d4.line([(STORY_HORIZONTAL_SAFE_INSET, 0), (STORY_HORIZONTAL_SAFE_INSET, sh)], fill=(24, 140, 190, 210), width=2)
+    d4.line([(sw - STORY_HORIZONTAL_SAFE_INSET, 0), (sw - STORY_HORIZONTAL_SAFE_INSET, sh)], fill=(24, 140, 190, 210), width=2)
+
+    f_s24 = load_font(24)
+    f_s19 = load_font(19)
+    d4.text((sw // 2, sy_15 // 2), "0–15% 顶安全区 (y=0~188)\n状态栏与弧线顶部缓冲，禁放关键五官", font=f_s24, fill=(140, 70, 0, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_18 + sy_24) // 2), "15–42% 未下拉首屏锚点 · 头顶 18–24% (y=225~300)", font=f_s19, fill=(15, 110, 55, 255), anchor="mm")
+    d4.text((sw // 2, (sy_28 + sy_42) // 2), "眼嘴核心区 28–42% (y=350~525)\n未下拉弧线默认露出（避开顶部与底部下拉胶囊压脸）", font=f_s19, fill=(105, 30, 175, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_42 + sy_78) // 2), "42–78% 下拉第二幕彩蛋区 (y=525~975)\n下拉全屏后完整呈现的主叙事 / 互动彩蛋\n前景收在 x=60~690（左右留 8%）", font=f_s24, fill=(15, 85, 165, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_78 + sy_85) // 2), "78–85% 托底收口区 (y=975~1062)", font=f_s19, fill=(135, 85, 10, 255), anchor="mm")
+    d4.text((sw // 2, (sy_85 + sh) // 2), "85–100% 底部暗角安全区 (y=1062~1250)\n15% 延伸底纹 + 系统暗角遮罩与文案区", font=f_s24, fill=(135, 25, 35, 255), anchor="mm", align="center")
+
+    p4 = out_dir / "guide_story_750x1250.png"
+    g4.save(p4)
+    generated.append(str(p4))
 
     return generated
 

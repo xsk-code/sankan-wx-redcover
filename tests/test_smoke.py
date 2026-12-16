@@ -118,13 +118,15 @@ class SmokeTestSuite(unittest.TestCase):
             tmp = Path(td)
             code, res = _run_cli(["guides", "--out-dir", str(tmp / "guides")])
             self.assertEqual(code, 0)
-            self.assertEqual(len(res["generated_guides"]), 3)
+            self.assertEqual(len(res["generated_guides"]), 4)
             with Image.open(tmp / "guides" / "guide_cover_957x1278.png") as im:
                 self.assertEqual(im.size, COVER_SIZE)
             with Image.open(tmp / "guides" / "guide_cover_pendant_1053x1746.png") as im:
                 self.assertEqual(im.size, COVER_PENDANT_SIZE)
             with Image.open(tmp / "guides" / "guide_bubble_pendant_480x384.png") as im:
                 self.assertEqual(im.size, BUBBLE_PENDANT_SIZE)
+            with Image.open(tmp / "guides" / "guide_story_750x1250.png") as im:
+                self.assertEqual(im.size, STORY_IMAGE_SIZE)
 
             for style in PROMPT_STYLE_CHOICES:
                 md_path = tmp / f"prompts_{style}.md"
@@ -316,7 +318,7 @@ class SmokeTestSuite(unittest.TestCase):
                 self.assertEqual(names[-1], "00024.png")
 
             # 3. 1:1 official UI 4-in-1 preview board
-            c_prev, _ = _run_cli(
+            c_prev, res_prev = _run_cli(
                 [
                     "preview",
                     "--cover",
@@ -341,6 +343,9 @@ class SmokeTestSuite(unittest.TestCase):
             )
             self.assertEqual(c_prev, 0)
             self.assertTrue((preview_dir / "suite_board.png").is_file())
+            self.assertTrue((preview_dir / "suite_board_封面故事页.png").is_file())
+            self.assertTrue((preview_dir / "suite_board_封面故事_折叠对比.png").is_file())
+            self.assertIn("story_fold_compare", res_prev)
 
             # 4. Directory preflight validation
             report_md = preview_dir / "preflight_report.md"
@@ -1797,6 +1802,63 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertTrue(symlink_path.is_symlink())
             self.assertEqual(symlink_path.resolve(), outside_target.resolve())
             self.assertEqual(outside_target.read_bytes(), outside_bytes)
+
+    def test_bubble_left_solid_right_transparent_gradient(self) -> None:
+        from toolkit.ui_procedural import build_bubble_composite_canvas, build_bubble_ui_layer
+
+        ui_arr = np.asarray(build_bubble_ui_layer(greeting="恭喜发财", short_name="三看"))
+        # Left x in [0%, 25%] (avoiding icon at y=108..212 and divider at y=258): alpha > 240
+        left_alpha = ui_arr[220:250, 12:176, 3]
+        self.assertGreater(int(left_alpha.min()), 240)
+
+        # Right x in [65%, 99%] (avoiding bottom text & divider): alpha in ~75..105
+        right_alpha = ui_arr[195:250, 470:710, 3]
+        self.assertGreaterEqual(int(right_alpha.min()), 75)
+        self.assertLessEqual(int(right_alpha.max()), 105)
+
+        # Mid greeting band (y~60..190) is deeper orange than lower mid band
+        self.assertGreater(int(ui_arr[100, 300, 3]), int(ui_arr[235, 300, 3]) + 15)
+
+        # Divider line at y=258 must be alpha-composited without punching an alpha hole on left (x=40)
+        self.assertGreaterEqual(int(ui_arr[258, 40, 3]), 240)
+        self.assertGreaterEqual(int(ui_arr[259, 40, 3]), 240)
+
+        # Right-aligned 83% cover bleed-through vs 17% solid #FA9D3B left strip
+        blue_cover = Image.new("RGB", COVER_SIZE, (20, 80, 240))
+        comp = np.asarray(build_bubble_composite_canvas(blue_cover, greeting="恭喜发财"))
+        # Left pure orange area (x=24, y=230): #FA9D3B
+        self.assertGreater(int(comp[230, 24, 0]), 240)
+        self.assertLess(int(comp[230, 24, 2]), 70)
+        # Right cover bleed-through area (x=580, y=215): blue channel strongly shines through
+        self.assertGreater(int(comp[215, 580, 2]), 130)
+
+    def test_story_fold_compare_scene_and_repo_guides(self) -> None:
+        from toolkit.preview_ops import render_story_fold_compare_scene
+
+        story = Image.new("RGB", STORY_IMAGE_SIZE, (180, 45, 45))
+        cmp_img = render_story_fold_compare_scene(
+            story,
+            sender_name="三看测试",
+            greeting="恭喜发财，大吉大利",
+            short_name="三看封面",
+        )
+        self.assertEqual(cmp_img.mode, "RGBA")
+        self.assertEqual(cmp_img.size, (1242, 1344))
+
+        arr = np.asarray(cmp_img)
+        # Left phone (x=58..594) lower half shows bright white detail background
+        left_lower_rgb = arr[900:1100, 120:200, :3].mean()
+        # Right phone (x=648..1184) lower half shows dark story bottom scrim
+        right_lower_rgb = arr[1050:1200, 720:900, :3].mean()
+        self.assertGreater(float(left_lower_rgb), 220.0)
+        self.assertLess(float(right_lower_rgb), 60.0)
+
+        # Verify repo assets/guides contains all 4 updated guide PNGs
+        guides_dir = ROOT_DIR / "assets" / "guides"
+        with Image.open(guides_dir / "guide_cover_957x1278.png") as im:
+            self.assertEqual(im.size, COVER_SIZE)
+        with Image.open(guides_dir / "guide_story_750x1250.png") as im:
+            self.assertEqual(im.size, STORY_IMAGE_SIZE)
 
 
 if __name__ == "__main__":

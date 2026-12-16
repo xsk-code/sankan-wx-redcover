@@ -11,13 +11,15 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from .image_ops import load_font
+from .image_ops import find_chinese_font, load_font
 from .specs import (
+    BUBBLE_BODY_IN_CANVAS,
     BUBBLE_CANVAS_SIZE,
     COVER_OPEN_BUTTON_CENTER,
     COVER_PENDANT_SIZE,
+    COVER_SIZE,
 )
 
 # Open-packet canvas (1053x1746) coin center matching COVER_IN_PENDANT_RECT (48, 114)
@@ -138,22 +140,67 @@ def build_open_packet_ui_layer(
     return layer
 
 
+def _load_medium_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load Medium-weight Chinese UI font (PingFang SC Medium / fallback) for crisp bubble text."""
+    fp = find_chinese_font()
+    if fp:
+        if fp.endswith("PingFang.ttc"):
+            try:
+                return ImageFont.truetype(fp, size, index=7)
+            except Exception:
+                pass
+        for bold_cand in ("/System/Library/Fonts/STHeiti Medium.ttc", "C:/Windows/Fonts/msyhbd.ttc"):
+            try:
+                return ImageFont.truetype(bold_cand, size)
+            except Exception:
+                pass
+    return load_font(size)
+
+
+def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 def build_bubble_ui_layer(
     greeting: str = "恭喜发财，大吉大利",
     short_name: Optional[str] = None,
 ) -> Image.Image:
-    """Build 720x384 procedural chat-bubble overlay (active body y=60..324)."""
+    """
+    Build 720x384 procedural chat-bubble overlay (active body y=60..324):
+    - Left-solid / right-transparent diagonal orange scrim (#FA9D3B base with warm bottom taper):
+      * x in [0%, 25%]: 95%~100% opacity (alpha > 240) protecting icon & "微信红包"
+      * x in [25%, 60%]: smooth transition from ~95% to ~52% (+8%~12% deeper at y=60..190 for greeting)
+      * x in [60%, 100%]: ~30%~38% opacity (alpha ~75..105) letting right-aligned cover shine through
+    - Crisp red-packet icon, white greeting, bottom divider, "微信红包" and optional short_name on top.
+    """
     w, h = BUBBLE_CANVAS_SIZE
-    yy, _ = np.mgrid[0:h, 0:w].astype(np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
 
     arr = np.zeros((h, w, 4), dtype=np.uint8)
     body_mask = (yy >= 60.0) & (yy < 324.0)
-    t = np.clip((yy - 60.0) / 264.0, 0.0, 1.0)
+    nx = xx / float(w - 1)
+    ny = np.clip((yy - 60.0) / 263.0, 0.0, 1.0)
 
-    r_ch = 247.0 - 11.0 * t
-    g_ch = 154.0 - 16.0 * t
-    b_ch = 57.0 - 11.0 * t
-    a_ch = 178.0 + 30.0 * t
+    # Slight top-left -> bottom-right diagonal tilt
+    nx_eff = nx + 0.045 * (ny - 0.5)
+    s1 = _smoothstep(0.14, 0.27, nx_eff)
+    s2 = _smoothstep(0.27, 0.57, nx_eff)
+    s3 = _smoothstep(0.57, 0.65, nx_eff)
+
+    # Right side (x >= ~60%) tapers smoothly to ~30%..37% opacity (alpha ~76..95)
+    right_target = 0.365 - 0.055 * ny - 0.015 * np.clip((nx - 0.65) / 0.35, 0.0, 1.0)
+    op = 1.0 - 0.045 * s1 - 0.435 * s2 - (0.52 - right_target) * s3
+
+    # Upper greeting readability boost (+8%~10% deeper orange around y=60..190 in mid zone)
+    greet_y_band = 1.0 - _smoothstep(0.32, 0.60, ny)
+    greet_x_band = _smoothstep(0.20, 0.30, nx) * (1.0 - _smoothstep(0.50, 0.63, nx))
+    op = np.clip(op + 0.10 * greet_y_band * greet_x_band, 0.0, 1.0)
+
+    r_ch = 250.0 - 6.0 * ny
+    g_ch = 157.0 - 11.0 * ny
+    b_ch = 59.0 - 7.0 * ny
+    a_ch = op * 255.0
 
     arr[body_mask, 0] = np.clip(r_ch[body_mask], 0, 255).astype(np.uint8)
     arr[body_mask, 1] = np.clip(g_ch[body_mask], 0, 255).astype(np.uint8)
@@ -161,23 +208,77 @@ def build_bubble_ui_layer(
     arr[body_mask, 3] = np.clip(a_ch[body_mask], 0, 255).astype(np.uint8)
 
     layer = Image.fromarray(arr)
-    draw = ImageDraw.Draw(layer)
+    ui_fg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ui_fg)
 
-    # Mini red-packet icon on the left
+    # Mini red-packet icon on the left (38, 108) -> (122, 212), 2x supersampled & clipped to rounded rect
     ix0, iy0, ix1, iy1 = 38, 108, 122, 212
-    draw.rounded_rectangle((ix0, iy0, ix1, iy1), radius=10, fill=(224, 72, 54, 245))
-    draw.arc((ix0 - 10, iy0 - 18, ix1 + 10, iy0 + 46), start=15, end=165, fill=(246, 188, 108, 255), width=3)
-    draw.ellipse((71, 134, 89, 152), fill=(248, 214, 146, 255))
+    iw, ih = ix1 - ix0, iy1 - iy0  # 84 x 104
+    ss = 2
+    icon_hi = Image.new("RGBA", (iw * ss, ih * ss), (0, 0, 0, 0))
+    idraw = ImageDraw.Draw(icon_hi)
+    idraw.rounded_rectangle((0, 0, iw * ss - 1, ih * ss - 1), radius=10 * ss, fill=(224, 72, 54, 250))
+    idraw.arc((-6 * ss, -16 * ss, (iw + 6) * ss, 40 * ss), start=15, end=165, fill=(246, 188, 108, 255), width=3 * ss)
+    icon_mask = Image.new("L", (iw * ss, ih * ss), 0)
+    ImageDraw.Draw(icon_mask).rounded_rectangle((0, 0, iw * ss - 1, ih * ss - 1), radius=10 * ss, fill=255)
+    icon_clipped = Image.new("RGBA", (iw * ss, ih * ss), (0, 0, 0, 0))
+    icon_clipped.paste(icon_hi, (0, 0), mask=icon_mask)
+    cdraw = ImageDraw.Draw(icon_clipped)
+    cx_hi, cy_hi, cr_hi = (80 - ix0) * ss, (143 - iy0) * ss, 12 * ss
+    cdraw.ellipse((cx_hi - cr_hi, cy_hi - cr_hi, cx_hi + cr_hi, cy_hi + cr_hi), fill=(248, 214, 146, 255))
+    cdraw.text((cx_hi, cy_hi), "¥", font=_load_medium_font(15 * ss), fill=(217, 68, 54, 255), anchor="mm")
+    ui_fg.alpha_composite(icon_clipped.resize((iw, ih), Image.Resampling.LANCZOS), dest=(ix0, iy0))
 
-    # Greeting text
-    draw.text((146, 160), greeting[:12], font=load_font(40), fill=(255, 255, 255, 250), anchor="lm")
+    # Greeting text (Medium weight for legibility over sky/cloud areas)
+    draw.text((146, 160), greeting[:12], font=_load_medium_font(40), fill=(255, 255, 255, 252), anchor="lm")
 
-    # Bottom divider & label strip (y=260..324)
+    # Bottom divider & label strip (y=260..324) composited cleanly without punching alpha holes
     draw.line([(36, 258), (684, 258)], fill=(255, 255, 255, 70), width=2)
-    draw.text((38, 291), "微信红包", font=load_font(25), fill=(255, 248, 236, 230), anchor="lm")
+    draw.text((38, 291), "微信红包", font=load_font(25), fill=(255, 248, 236, 235), anchor="lm")
     if short_name:
         draw.text((688, 291), short_name[:8], font=load_font(25), fill=(255, 248, 236, 235), anchor="rm")
+    layer.alpha_composite(ui_fg)
     return layer
+
+
+def build_bubble_composite_canvas(
+    cover_img: Image.Image,
+    bubble_crop_y_ratio: float = 0.48,
+    greeting: str = "恭喜发财，大吉大利",
+    short_name: Optional[str] = None,
+) -> Image.Image:
+    """
+    Build the 720x384 chat bubble canvas (with active body rounded-rect at (0, 60, 720, 324)):
+    1. Solid official orange base #FA9D3B (250, 157, 59);
+    2. Main cover scaled proportionally to ~83% bubble width (598x799), right-aligned (x=122..720),
+       cropped vertically around y~32%-64% by default (adjustable via bubble_crop_y_ratio);
+    3. Left-solid / right-transparent orange scrim + crisp UI elements composited above.
+    """
+    w, h = BUBBLE_CANVAS_SIZE
+    body_h = BUBBLE_BODY_IN_CANVAS.height
+    sub = Image.new("RGBA", BUBBLE_CANVAS_SIZE, (0, 0, 0, 0))
+
+    cover_rgba = ImageOps.fit(cover_img.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
+    scaled_w = int(round(w * 0.83))  # 598 px (~83% of 720px, leaving 122px / ~17% solid orange on left)
+    scaled_h = int(round(COVER_SIZE[1] * (scaled_w / float(COVER_SIZE[0]))))  # 799 px
+    cover_scaled = cover_rgba.resize((scaled_w, scaled_h), Image.Resampling.LANCZOS)
+    max_y = max(0, scaled_h - body_h)
+    crop_y = int(round(max_y * max(0.0, min(1.0, bubble_crop_y_ratio))))
+    bubble_art = cover_scaled.crop((0, crop_y, scaled_w, crop_y + body_h))
+
+    bubble_body = Image.new("RGBA", (w, body_h), (250, 157, 59, 255))
+    bubble_body.alpha_composite(bubble_art, dest=(w - scaled_w, 0))
+
+    b_ui = build_bubble_ui_layer(greeting=greeting, short_name=short_name)
+    b_ui_body = b_ui.crop((0, BUBBLE_BODY_IN_CANVAS.y, w, BUBBLE_BODY_IN_CANVAS.bottom))
+    bubble_body.alpha_composite(b_ui_body, dest=(0, 0))
+
+    bmask = Image.new("L", (w, body_h), 0)
+    ImageDraw.Draw(bmask).rounded_rectangle((0, 0, w - 1, body_h - 1), radius=14, fill=255)
+    body_masked = Image.new("RGBA", (w, body_h), (0, 0, 0, 0))
+    body_masked.paste(bubble_body, (0, 0), mask=bmask)
+    sub.alpha_composite(body_masked, dest=(BUBBLE_BODY_IN_CANVAS.x, BUBBLE_BODY_IN_CANVAS.y))
+    return sub
 
 
 def build_story_ui_layer() -> Image.Image:

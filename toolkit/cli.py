@@ -415,8 +415,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument(
         "--bubble-crop-y-ratio",
         type=float,
-        default=0.28,
-        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.28）",
+        default=0.48,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.48，对应真机 y≈32%%~64%%）",
     )
     p_prev.add_argument("--out", required=True, help="输出总览预览图路径")
     p_prev.add_argument("--gif-out", help="可选：动态拆红包预览 GIF 输出路径")
@@ -463,8 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     p_flow.add_argument(
         "--bubble-crop-y-ratio",
         type=float,
-        default=0.28,
-        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.28）",
+        default=0.48,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.48，对应真机 y≈32%%~64%%）",
     )
     p_flow.add_argument(
         "--preset",
