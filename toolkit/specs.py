@@ -92,10 +92,10 @@ BUBBLE_PENDANT_OUTER_MARGIN_X = 14
 BUBBLE_PENDANT_OUTER_MARGIN_TOP = 4
 BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM = 4
 
-# Chat bubble in template space is 720 x 264 inside a 720 x 384 canvas:
-BUBBLE_CANVAS_SIZE = (720, 384)
-BUBBLE_BODY_IN_CANVAS = Rect(0, 60, 720, 264)
-BUBBLE_PENDANT_IN_CANVAS = Rect(228, 0, 480, 384)
+# Chat bubble in real WeChat iOS template space is 750 x 264 (aspect 2.845:1) inside a 750 x 384 canvas:
+BUBBLE_CANVAS_SIZE = (750, 384)
+BUBBLE_BODY_IN_CANVAS = Rect(0, 60, 750, 264)
+BUBBLE_PENDANT_IN_CANVAS = Rect(258, 0, 480, 384)
 
 # STRICT FORBIDDEN MIDDLE BAND in Bubble Pendant (480x384):
 # Top editable: y = 0..96 | Forbidden: y = 96..312 | Bottom editable: y = 312..384

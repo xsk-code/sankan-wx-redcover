@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -115,7 +116,7 @@ class MotionVideoSyncTest(_ExportTestCase):
         original = source / "frame1.png"
         pendant.save(original)
         for i in range(2, 25):
-            (source / f"frame{i}.png").hardlink_to(original)
+            os.link(original, source / f"frame{i}.png")
 
         normal = self.root / "normal.zip"
         initial = motion_ops.pack_external_sequence_frames(source, normal)

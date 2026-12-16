@@ -105,7 +105,7 @@ class SmokeTestSuite(unittest.TestCase):
         layers = [
             (build_open_bg_layer(), (1242, 2688)),
             (build_open_packet_ui_layer(), (1053, 1746)),
-            (build_bubble_ui_layer(), (720, 384)),
+            (build_bubble_ui_layer(), (750, 384)),
             (build_story_ui_layer(), (1242, 2688)),
         ]
         for img, expected_size in layers:
@@ -145,10 +145,14 @@ class SmokeTestSuite(unittest.TestCase):
                 )
                 self.assertEqual(code, 0)
                 self.assertTrue(md_path.is_file())
-                self.assertGreaterEqual(len(prompts), 4)
+                self.assertGreaterEqual(len(prompts), 5)
+                cov_key = next(k for k in prompts.keys() if k.startswith("1_"))
+                self.assertIn("60%", prompts[cov_key])
                 story_key = next(k for k in prompts.keys() if k.startswith("4_"))
+                self.assertNotIn("灵动岛", prompts[story_key])
                 for forbidden_kw in ("截屏", "鼠标手", "播放按钮", "指引箭头", "二维码"):
                     self.assertIn(forbidden_kw, prompts[story_key])
+                self.assertIn("6_默认全配本地动静与有声工作流指令", prompts)
                 if style in ("studio_3d", "dreamy_3d"):
                     self.assertTrue(any("1b_" in k for k in prompts.keys()))
 
@@ -343,6 +347,11 @@ class SmokeTestSuite(unittest.TestCase):
             )
             self.assertEqual(c_prev, 0)
             self.assertTrue((preview_dir / "suite_board.png").is_file())
+            with Image.open(preview_dir / "suite_board.png") as sb_im:
+                self.assertEqual(sb_im.size, (1680, 1740))
+                sb_arr = np.asarray(sb_im.convert("RGB"))
+                for cy, cx in ((10, 10), (10, 1669), (1729, 10), (1729, 1669)):
+                    self.assertGreaterEqual(int(sb_arr[cy, cx].min()), 250)
             self.assertTrue((preview_dir / "suite_board_封面故事页.png").is_file())
             self.assertTrue((preview_dir / "suite_board_封面故事_折叠对比.png").is_file())
             self.assertIn("story_fold_compare", res_prev)
@@ -1807,35 +1816,35 @@ class SmokeTestSuite(unittest.TestCase):
         from toolkit.ui_procedural import build_bubble_composite_canvas, build_bubble_ui_layer
 
         ui_arr = np.asarray(build_bubble_ui_layer(greeting="恭喜发财", short_name="三看"))
-        # Left x in [0%, 25%] (avoiding icon at y=108..212 and divider at y=258): alpha > 240
-        left_alpha = ui_arr[220:250, 12:176, 3]
+        self.assertEqual(ui_arr.shape, (384, 750, 4))
+        # Left x in [0%, 22%] (avoiding icon at y=91..225 and "红包" at y=256..288): alpha > 240
+        left_alpha = ui_arr[68:88, 12:165, 3]
         self.assertGreater(int(left_alpha.min()), 240)
+        # No white divider line at y=258 in left solid strip
+        self.assertLess(int(ui_arr[258, 16, 2]), 70)
 
-        # Right x in [65%, 99%] (avoiding bottom text & divider): alpha in ~75..105
-        right_alpha = ui_arr[195:250, 470:710, 3]
-        self.assertGreaterEqual(int(right_alpha.min()), 75)
-        self.assertLessEqual(int(right_alpha.max()), 105)
+        # Far-right x in [88%, 99%] (avoiding bottom text): 2D diagonal scrim alpha in ~58..105
+        right_alpha = ui_arr[135:235, 675:742, 3]
+        self.assertGreaterEqual(int(right_alpha.min()), 55)
+        self.assertLessEqual(int(right_alpha.max()), 108)
 
-        # Mid greeting band (y~60..190) is deeper orange than lower mid band
-        self.assertGreater(int(ui_arr[100, 300, 3]), int(ui_arr[235, 300, 3]) + 15)
-
-        # Divider line at y=258 must be alpha-composited without punching an alpha hole on left (x=40)
-        self.assertGreaterEqual(int(ui_arr[258, 40, 3]), 240)
-        self.assertGreaterEqual(int(ui_arr[259, 40, 3]), 240)
-
-        # Right-aligned 83% cover bleed-through vs 17% solid #FA9D3B left strip
+        # 97.7%-width right cover bleed-through vs 3.4% solid #FA9D3B left strip
         blue_cover = Image.new("RGB", COVER_SIZE, (20, 80, 240))
         comp = np.asarray(build_bubble_composite_canvas(blue_cover, greeting="恭喜发财"))
-        # Left pure orange area (x=24, y=230): #FA9D3B
-        self.assertGreater(int(comp[230, 24, 0]), 240)
-        self.assertLess(int(comp[230, 24, 2]), 70)
-        # Right cover bleed-through area (x=580, y=215): blue channel strongly shines through
-        self.assertGreater(int(comp[215, 580, 2]), 130)
+        self.assertEqual(comp.shape, (384, 750, 4))
+        # Left pure orange strip (x=14, y=230): #FA9D3B
+        self.assertGreater(int(comp[230, 14, 0]), 240)
+        self.assertLess(int(comp[230, 14, 2]), 70)
+        # Right cover bleed-through area (x=640, y=215): blue channel strongly shines through
+        self.assertGreater(int(comp[215, 640, 2]), 130)
 
     def test_story_fold_compare_scene_and_repo_guides(self) -> None:
         from toolkit.preview_ops import render_story_fold_compare_scene
 
-        story = Image.new("RGB", STORY_IMAGE_SIZE, (180, 45, 45))
+        story = Image.new("RGB", STORY_IMAGE_SIZE, (220, 40, 40))
+        sd = ImageDraw.Draw(story)
+        # Top 0%..19.7% (y=0..246) green -> hidden on left collapsed phone, visible on right expanded phone
+        sd.rectangle((0, 0, STORY_IMAGE_SIZE[0], 246), fill=(40, 220, 60))
         cmp_img = render_story_fold_compare_scene(
             story,
             sender_name="三看测试",
@@ -1846,12 +1855,22 @@ class SmokeTestSuite(unittest.TestCase):
         self.assertEqual(cmp_img.size, (1242, 1344))
 
         arr = np.asarray(cmp_img)
-        # Left phone (x=58..594) lower half shows bright white detail background
+        # Left phone (x=58..594) top story area (~y=230..290) shows RED (19.7% top green scrolled past top)
+        left_top_px = arr[240:280, 180:280, :3].mean(axis=(0, 1))
+        self.assertGreater(float(left_top_px[0]), float(left_top_px[1]) + 80.0)
+        # Right phone (x=648..1184) top story area (~y=230..255) shows GREEN (y=0% top revealed)
+        right_top_px = arr[230:250, 770:870, :3].mean(axis=(0, 1))
+        self.assertGreater(float(right_top_px[1]), float(right_top_px[0]) + 80.0)
+        # Top-center notch/island zone (y=158..180, x=860..970 on right, x=270..380 on left) has NO black pill
+        right_island_px = arr[158:180, 860:970, :3].mean(axis=(0, 1))
+        self.assertGreater(float(right_island_px[1]), float(right_island_px[0]) + 80.0)
+        left_island_px = arr[158:180, 270:380, :3].mean(axis=(0, 1))
+        self.assertGreater(float(left_island_px[0]), float(left_island_px[1]) + 80.0)
+        # Both phones lower detail area shows bright white detail card
         left_lower_rgb = arr[900:1100, 120:200, :3].mean()
-        # Right phone (x=648..1184) lower half shows dark story bottom scrim
-        right_lower_rgb = arr[1050:1200, 720:900, :3].mean()
+        right_lower_rgb = arr[1080:1200, 720:900, :3].mean()
         self.assertGreater(float(left_lower_rgb), 220.0)
-        self.assertLess(float(right_lower_rgb), 60.0)
+        self.assertGreater(float(right_lower_rgb), 200.0)
 
         # Verify repo assets/guides contains all 4 updated guide PNGs
         guides_dir = ROOT_DIR / "assets" / "guides"
@@ -1859,6 +1878,123 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(im.size, COVER_SIZE)
         with Image.open(guides_dir / "guide_story_750x1250.png") as im:
             self.assertEqual(im.size, STORY_IMAGE_SIZE)
+
+    def test_bubble_link_guide_and_bubble_linked_pendant(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            cover_p = tmp / "cover.jpg"
+            cov = Image.new("RGB", COVER_SIZE, (235, 195, 210))
+            dc = ImageDraw.Draw(cov)
+            dc.ellipse((460, 480, 880, 840), fill=(215, 70, 85))
+            cov.save(cover_p, quality=92)
+
+            code_g, res_g = _run_cli([
+                "bubble-link-guide",
+                str(cover_p),
+                "--out-dir",
+                str(tmp / "guides"),
+                "--prefix",
+                "demo",
+                "--short-name",
+                "三看测试",
+            ])
+            self.assertEqual(code_g, 0, res_g)
+            with Image.open(res_g["canvas_480x384"]) as im:
+                self.assertEqual(im.size, BUBBLE_PENDANT_SIZE)
+            with Image.open(res_g["preview_750x384"]) as im:
+                self.assertEqual(im.size, (750, 384))
+
+            # 5:4 HD canvas (960x768) with deliberate left-shifted top motif (x=120..300 -> 480 scale x=60..150)
+            # and middle cover pixels inside y=192..624 (which would touch edges before forbidden-zone clearing)
+            raw_linked = Image.new("RGBA", (960, 768), (0, 0, 0, 0))
+            dr = ImageDraw.Draw(raw_linked)
+            dr.ellipse((120, 24, 300, 184), fill=(230, 75, 95, 255))    # y=12..92 in 480x384
+            dr.ellipse((560, 628, 760, 752), fill=(65, 175, 95, 255))  # y=314..376 in 480x384
+            dr.rectangle((0, 220, 960, 600), fill=(210, 120, 140, 255))  # middle forbidden zone reference
+            raw_p = tmp / "linked_raw.png"
+            raw_linked.save(raw_p)
+
+            out_p = tmp / "bubble_linked.png"
+            code_p, res_p = _run_cli([
+                "prep-pendant",
+                str(raw_p),
+                str(out_p),
+                "--type",
+                "bubble",
+                "--bg-mode",
+                "keep",
+                "--layout",
+                "bubble_linked",
+                "--cover",
+                str(cover_p),
+            ])
+            self.assertEqual(code_p, 0, res_p)
+            self.assertTrue(res_p["passed"], res_p)
+            self.assertEqual(res_p["bubble_layout"], "bubble_linked")
+            self.assertTrue(res_p["dual_breakout"])
+            self.assertEqual(res_p["linked_cover"]["cover_path"], str(cover_p))
+
+            with Image.open(out_p) as bp:
+                self.assertEqual(bp.size, BUBBLE_PENDANT_SIZE)
+                arr = np.asarray(bp.convert("RGBA"))
+                # Forbidden zone y=96..312 must be completely transparent
+                self.assertEqual(int(arr[96:312, :, 3].max()), 0)
+                # Top motif must preserve its canvas X alignment (left-shifted around x=60..150, not centered at 278)
+                top_xs = np.where(arr[:60, :, 3] > 128)[1]
+                self.assertLess(int(top_xs.mean()), 140)
+
+            code_v, res_v = _run_cli(["validate", str(out_p), "--type", "bubble_pendant"])
+            self.assertEqual(code_v, 0, res_v)
+
+    def test_bubble_breakout_direct_continuation(self) -> None:
+        from toolkit.validator import validate_asset
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # Construct a 1053x1746 aligned foreground with rounded silhouette inside right golden window
+            # (cover x=60%..90%, y=31%..69% -> pendant x=622..909, y=510..996)
+            fg = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
+            df = ImageDraw.Draw(fg)
+            df.ellipse((620, 505, 890, 965), fill=(235, 165, 45, 255), outline=(45, 20, 15, 255), width=6)
+            # Rounded cluster of golden beads along bottom protrusion (cover y=65%..69% -> bubble y=332..365)
+            for idx in range(6):
+                bx = 640 + idx * 42
+                df.ellipse((bx, 938, bx + 48, 986), fill=(215, 55, 45, 255), outline=(45, 20, 15, 255), width=3)
+            fg_p = tmp / "fg_master_1053x1746.png"
+            fg.save(fg_p)
+
+            cov = Image.new("RGB", COVER_SIZE, (230, 80, 65))
+            cov.paste(fg.crop((48, 114, 48 + COVER_SIZE[0], 114 + COVER_SIZE[1])), (0, 0), fg.crop((48, 114, 48 + COVER_SIZE[0], 114 + COVER_SIZE[1])))
+            cov_p = tmp / "cover.jpg"
+            cov.save(cov_p, quality=92)
+
+            out_p = tmp / "bubble_breakout.png"
+            code_b, res_b = _run_cli([
+                "bubble-breakout",
+                str(fg_p),
+                str(out_p),
+                "--bg-mode",
+                "keep",
+                "--cover",
+                str(cov_p),
+                "--short-name",
+                "三看测试",
+            ])
+            self.assertEqual(code_b, 0, res_b)
+            self.assertTrue(res_b["passed"], res_b)
+            self.assertEqual(res_b["layout"], "bubble_breakout")
+            self.assertTrue(res_b["dual_breakout"], res_b)
+            self.assertTrue(Path(res_b["preview_750x384"]).is_file())
+            self.assertLessEqual(out_p.stat().st_size, 300 * 1024)
+
+            with Image.open(out_p) as bp:
+                self.assertEqual(bp.size, BUBBLE_PENDANT_SIZE)
+                arr = np.asarray(bp.convert("RGBA"))
+                self.assertEqual(int(arr[96:312, :, 3].max()), 0)
+
+            val_res = validate_asset(out_p, "bubble_pendant")
+            self.assertTrue(val_res["passed"], val_res)
+            self.assertTrue(val_res["meta"]["breakout_check"]["dual_breakout"])
 
 
 if __name__ == "__main__":

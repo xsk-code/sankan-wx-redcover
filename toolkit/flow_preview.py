@@ -31,14 +31,17 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .image_ops import load_rgba
 from .specs import (
-    BUBBLE_PENDANT_IN_CANVAS,
-    BUBBLE_PENDANT_SIZE,
     COVER_IN_PENDANT_RECT,
     COVER_PENDANT_SIZE,
     COVER_SIZE,
     STORY_IMAGE_SIZE,
 )
 from .ui_procedural import (
+    BUBBLE_CANVAS_SIZE,
+    BUBBLE_CORNER_RADIUS,
+    BUBBLE_COVER_DEFAULT_CROP_Y,
+    BUBBLE_ORANGE_RGB,
+    BUBBLE_PENDANT_POS,
     build_bubble_composite_canvas,
     build_open_coin_front_layer,
     build_open_packet_flap_layer,
@@ -61,10 +64,11 @@ COIN_CENTER_PHONE = (
     OPEN_CARD_DEST[1] + COIN_CENTER_IN_PENDANT[1],
 )
 
-# Story dome arc geometry (fraction of PHONE_H)
-ARC_HALF_RATIO = 0.425
-ARC_FULL_RATIO = 0.825
-ARC_SAG_RATIO = 0.042
+# Story dome arc geometry (fraction of PHONE_H, calibrated 1:1 against iOS WeChat captures)
+ARC_HALF_RATIO = 0.454
+ARC_FULL_RATIO = 0.761
+ARC_SAG_RATIO = 0.041
+STORY_FOLD_TOP_OFFSET_RATIO = 0.197
 
 # Module-level font discovery cache
 _PINGFANG_CACHE: Optional[str] = None
@@ -422,16 +426,16 @@ def _render_clean_chat_scene(
     dark_mode: bool,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.48,
+    bubble_crop_y_ratio: float = BUBBLE_COVER_DEFAULT_CROP_Y,
 ) -> Image.Image:
-    """Render studio-grade 1242x2688 WeChat chat screen (no notifications, no loupe, no personal wallpaper)."""
+    """Render studio-grade 1242x2688 WeChat chat screen (1:1 iOS layout, clean background)."""
 
     bg_col = (17, 17, 19, 255) if dark_mode else (237, 237, 237, 255)
     nav_col = (24, 24, 27, 255) if dark_mode else (237, 237, 237, 255)
     div_col = (44, 44, 48, 255) if dark_mode else (218, 218, 222, 255)
     nav_txt = (238, 238, 242, 255) if dark_mode else (22, 22, 26, 255)
     time_txt = (156, 156, 162, 255) if dark_mode else (130, 130, 136, 255)
-    pill_bg = (255, 255, 255, 20) if dark_mode else (0, 0, 0, 14)
+    pill_bg = (255, 255, 255, 20) if dark_mode else (0, 0, 0, 16)
 
     scene = Image.new("RGBA", (PHONE_W, PHONE_H), bg_col)
     draw = ImageDraw.Draw(scene)
@@ -454,40 +458,56 @@ def _render_clean_chat_scene(
     draw.text((PHONE_W // 2, 180), nav_title, font=_load_ui_font(48, role="medium"), fill=nav_txt, anchor="mm")
 
     # Subtle timestamp pill above bubble (composited cleanly over RGBA background)
-    pill_overlay = Image.new("RGBA", (128, 46), (0, 0, 0, 0))
-    ImageDraw.Draw(pill_overlay).rounded_rectangle((0, 0, 127, 45), radius=10, fill=pill_bg)
-    scene.alpha_composite(pill_overlay, dest=(PHONE_W // 2 - 64, 281))
-    draw.text((PHONE_W // 2, 304), "09:41", font=_load_ui_font(28, role="regular"), fill=time_txt, anchor="mm")
+    pill_overlay = Image.new("RGBA", (134, 46), (0, 0, 0, 0))
+    ImageDraw.Draw(pill_overlay).rounded_rectangle((0, 0, 133, 45), radius=10, fill=pill_bg)
+    scene.alpha_composite(pill_overlay, dest=(PHONE_W // 2 - 67, 276))
+    draw.text((PHONE_W // 2, 299), "12:35", font=_load_ui_font(28, role="regular"), fill=time_txt, anchor="mm")
 
-    # Sender avatar at left of bubble (4x supersampled WeChat green badge or crimson avatar)
-    badge = _make_wechat_badge(108) if preset == "review" else _make_red_packet_avatar(108, sender_initial)
-    scene.alpha_composite(badge, dest=(64, 388))
+    # 1:1 iOS geometry: bubble canvas (750x384) at (204, 320) -> body at x=204..954, y=380..644
+    bub_x, bub_canvas_y = 204, 320
+    bub_body_y = bub_canvas_y + 60  # 380
 
-    # Bubble drop shadow layer for subtle card lift
+    # Sender avatar at left of bubble: 126x126 at (38, 381), gap=40px to bubble left edge
+    badge = _make_wechat_badge(126) if preset == "review" else _make_red_packet_avatar(126, sender_initial)
+    scene.alpha_composite(badge, dest=(38, bub_body_y + 1))
+
+    # Subtle card elevation shadow
     bshadow = Image.new("RGBA", (PHONE_W, 420), (0, 0, 0, 0))
     bsd = ImageDraw.Draw(bshadow)
-    bsd.rounded_rectangle((212, 74, 932, 338), radius=14, fill=(0, 0, 0, 26))
-    bshadow = bshadow.filter(ImageFilter.GaussianBlur(radius=8))
-    scene.alpha_composite(bshadow, dest=(0, 316))
+    bsd.rounded_rectangle(
+        (bub_x, 70, bub_x + BUBBLE_CANVAS_SIZE[0], 70 + 264),
+        radius=BUBBLE_CORNER_RADIUS,
+        fill=(0, 0, 0, 22),
+    )
+    bshadow = bshadow.filter(ImageFilter.GaussianBlur(radius=7))
+    scene.alpha_composite(bshadow, dest=(0, bub_body_y - 70))
 
-    # Bubble pointer triangle (matching official warm orange #FA9D3B)
-    draw.polygon([(192, 442), (214, 424), (214, 460)], fill=(250, 157, 59, 255))
+    # Bubble pointer triangle (matching official warm orange #FA9D3B, tip dx=-16, dy=58)
+    draw.polygon(
+        [
+            (bub_x - 16, bub_body_y + 58),
+            (bub_x + 2, bub_body_y + 40),
+            (bub_x + 2, bub_body_y + 81),
+        ],
+        fill=(*BUBBLE_ORANGE_RGB, 255),
+    )
 
-    # Official 720x384 bubble canvas placed at (212, 326) -> body at y=386..650
+    # Official 750x384 bubble canvas
     sub = build_bubble_composite_canvas(
         cover_img=cover_im,
         bubble_crop_y_ratio=bubble_crop_y_ratio,
         greeting=greeting,
         short_name=short_name,
+        dark=dark_mode,
     )
 
     if bubble_pendant_im is not None:
         bp = bubble_pendant_im.convert("RGBA")
-        if bp.size != BUBBLE_PENDANT_SIZE:
-            bp = bp.resize(BUBBLE_PENDANT_SIZE, Image.Resampling.LANCZOS)
-        sub.alpha_composite(bp, dest=(BUBBLE_PENDANT_IN_CANVAS.x, BUBBLE_PENDANT_IN_CANVAS.y))
+        if bp.size != (480, 384):
+            bp = bp.resize((480, 384), Image.Resampling.LANCZOS)
+        sub.alpha_composite(bp, dest=BUBBLE_PENDANT_POS)
 
-    scene.alpha_composite(sub, dest=(212, 326))
+    scene.alpha_composite(sub, dest=(bub_x, bub_canvas_y))
 
     # Bottom safe-area strip (clean workbench footer in review mode; crisp WeChat toolbar in showcase mode)
     if preset == "showcase":
@@ -530,7 +550,7 @@ def _build_open_text_overlay(
     greeting: str,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.48,
+    bubble_crop_y_ratio: float = BUBBLE_COVER_DEFAULT_CROP_Y,
 ) -> Image.Image:
     """Build transparent 1053x1746 top text overlay with PingFang Medium typography & soft warm shadow."""
     overlay = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
@@ -538,34 +558,34 @@ def _build_open_text_overlay(
     sd = ImageDraw.Draw(shadow)
     od = ImageDraw.Draw(overlay)
 
-    f_name = _load_ui_font(44, role="medium")
-    f_greet = _load_ui_font(58, role="medium")
+    f_name = _load_ui_font(48, role="medium")
+    f_greet = _load_ui_font(64, role="medium")
     cx = COVER_PENDANT_SIZE[0] // 2
 
     bbox = od.textbbox((0, 0), sender_label, font=f_name)
     tw = bbox[2] - bbox[0]
-    badge_sz = 56
-    gap = 16
+    badge_sz = 68
+    gap = 14
     group_w = badge_sz + gap + tw
     group_x0 = cx - group_w // 2
     badge_cx = group_x0 + badge_sz // 2
-    badge_cy = 392
+    badge_cy = 366
     text_x = group_x0 + badge_sz + gap
 
     sd.rounded_rectangle(
         (badge_cx - badge_sz // 2, badge_cy - badge_sz // 2, badge_cx + badge_sz // 2, badge_cy + badge_sz // 2),
-        radius=12,
-        fill=(0, 0, 0, 125),
+        radius=max(4, int(round(badge_sz * 0.18))),
+        fill=(0, 0, 0, 95),
     )
-    sd.text((text_x, badge_cy), sender_label, font=f_name, fill=(0, 0, 0, 135), anchor="lm")
-    sd.text((cx, 508), greeting[:14], font=f_greet, fill=(0, 0, 0, 145), anchor="mm")
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=7))
+    sd.text((text_x, badge_cy), sender_label, font=f_name, fill=(0, 0, 0, 115), anchor="lm")
+    sd.text((cx, 502), greeting[:14], font=f_greet, fill=(0, 0, 0, 115), anchor="mm")
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=5))
 
     badge = _make_wechat_badge(badge_sz) if preset == "review" else _make_red_packet_avatar(badge_sz, sender_initial)
     overlay.alpha_composite(badge, dest=(badge_cx - badge_sz // 2, badge_cy - badge_sz // 2))
 
-    od.text((text_x, badge_cy), sender_label, font=f_name, fill=(255, 236, 192, 255), anchor="lm")
-    od.text((cx, 508), greeting[:14], font=f_greet, fill=(255, 244, 212, 255), anchor="mm")
+    od.text((text_x, badge_cy), sender_label, font=f_name, fill=(255, 246, 229, 255), anchor="lm")
+    od.text((cx, 502), greeting[:14], font=f_greet, fill=(255, 246, 229, 255), anchor="mm")
 
     shadow.alpha_composite(overlay)
     return shadow
@@ -578,7 +598,7 @@ def _build_detail_lower_card(
     footer_hint: str,
     preset: str,
     sender_initial: str,
-    bubble_crop_y_ratio: float = 0.48,
+    bubble_crop_y_ratio: float = BUBBLE_COVER_DEFAULT_CROP_Y,
 ) -> Image.Image:
     """Build transparent RGBA lower detail block (PingFang SC + DIN Alternate Bold amount)."""
     block_h = 680
@@ -622,8 +642,14 @@ def _build_detail_lower_card(
     return card
 
 
-def _make_status_bar_overlay(out_w: int, out_h: int, scale_xy: float, dark_icons: bool) -> Image.Image:
-    """Pre-render 2x supersampled crisp iOS Dynamic Island + status bar overlay."""
+def _make_status_bar_overlay(
+    out_w: int,
+    out_h: int,
+    scale_xy: float,
+    dark_icons: bool,
+    show_island: bool = False,
+) -> Image.Image:
+    """Pre-render 2x supersampled crisp iOS status bar overlay (Dynamic Island optional, disabled by default)."""
     ss = 2
     w_s = out_w * ss
     bar_h = max(48, int(round(118 * scale_xy))) * ss
@@ -636,15 +662,15 @@ def _make_status_bar_overlay(out_w: int, out_h: int, scale_xy: float, dark_icons
     f_time = _load_ui_font(max(16, int(round(44 * s))), role="time")
     d.text((int(round(138 * s)), int(round(62 * s))), "9:41", font=f_time, fill=fg, anchor="mm")
 
-    # Sleek Dynamic Island pill with subtle lens reflection dot
-    ix0, iy0 = int(round(448 * s)), int(round(27 * s))
-    ix1, iy1 = int(round(794 * s)), int(round(97 * s))
-    d.rounded_rectangle((ix0, iy0, ix1, iy1), radius=max(10, (iy1 - iy0) // 2), fill=(8, 8, 10, 255))
-    lens_cx, lens_cy = int(round(744 * s)), int(round(62 * s))
-    lr = max(3, int(round(11 * s)))
-    d.ellipse((lens_cx - lr, lens_cy - lr, lens_cx + lr, lens_cy + lr), fill=(18, 22, 34, 255))
-    lr_in = max(1, int(round(5 * s)))
-    d.ellipse((lens_cx - lr_in, lens_cy - lr_in, lens_cx + lr_in, lens_cy + lr_in), fill=(32, 48, 78, 210))
+    if show_island:
+        ix0, iy0 = int(round(448 * s)), int(round(27 * s))
+        ix1, iy1 = int(round(794 * s)), int(round(97 * s))
+        d.rounded_rectangle((ix0, iy0, ix1, iy1), radius=max(10, (iy1 - iy0) // 2), fill=(8, 8, 10, 255))
+        lens_cx, lens_cy = int(round(744 * s)), int(round(62 * s))
+        lr = max(3, int(round(11 * s)))
+        d.ellipse((lens_cx - lr, lens_cy - lr, lens_cx + lr, lens_cy + lr), fill=(18, 22, 34, 255))
+        lr_in = max(1, int(round(5 * s)))
+        d.ellipse((lens_cx - lr_in, lens_cy - lr_in, lens_cx + lr_in, lens_cy + lr_in), fill=(32, 48, 78, 210))
 
     # Signal bars (4 rounded bars)
     bx0 = int(round(1010 * s))
@@ -1016,20 +1042,21 @@ def _draw_story_hud_icons(
             exp_attr_alpha = int(round(255 * max(0.0, (collapse_progress - 0.35) / 0.65)))
             if exp_attr_alpha > 6:
                 f_exp = _load_ui_font(max(12, int(round(34 * scale_xy))), role="medium")
-                bbox = draw.textbbox((0, 0), sn, font=f_exp)
-                tw = bbox[2] - bbox[0]
-                bsz = max(14, int(round(40 * scale_xy)))
-                gap = max(6, int(round(12 * scale_xy)))
-                gx0 = w // 2 - (bsz + gap + tw) // 2
-                by = arc_bottom_px - int(round(88 * scale_xy))
-                badge = _make_wechat_badge(bsz) if preset == "review" else _make_red_packet_avatar(bsz, sender_initial)
-                _composite_with_alpha(canvas, badge, dest=(gx0, by - bsz // 2), alpha=exp_attr_alpha / 255.0)
+                by = arc_bottom_px - int(round(108 * scale_xy))
+                # Subtle readability shadow above the expanded bottom arc
                 draw.text(
-                    (gx0 + bsz + gap, by),
+                    (w // 2, by + max(1, int(round(2 * scale_xy)))),
+                    sn,
+                    font=f_exp,
+                    fill=(0, 0, 0, int(round(exp_attr_alpha * 0.28))),
+                    anchor="mm",
+                )
+                draw.text(
+                    (w // 2, by),
                     sn,
                     font=f_exp,
                     fill=(255, 255, 255, exp_attr_alpha),
-                    anchor="lm",
+                    anchor="mm",
                 )
 
 
@@ -1055,7 +1082,7 @@ def render_full_flow_preview_mp4(
     height: int = 1920,
     open_hold_sec: float = 2.6,
     detail_hold_sec: float = 2.2,
-    bubble_crop_y_ratio: float = 0.48,
+    bubble_crop_y_ratio: float = BUBBLE_COVER_DEFAULT_CROP_Y,
 ) -> dict:
     """
     Render a clean, studio-grade 6-act WeChat phone-screen preview MP4:
@@ -1364,14 +1391,16 @@ def render_full_flow_preview_mp4(
                     sf_im = z_im.crop((ox, oy, ox + story_w, oy + story_h_full))
 
             story_np = np.array(sf_im, dtype=np.float32)
-            if story_np.shape[0] < scr_h:
+            # True iOS WeChat collapse crops top ~19.7% (STORY_FOLD_TOP_OFFSET_RATIO) so subject centers in arc
+            shift_y = int(round(story_h_full * STORY_FOLD_TOP_OFFSET_RATIO * (1.0 - expand_p)))
+            end_y = min(story_np.shape[0], shift_y + scr_h)
+            cropped_np = story_np[shift_y:end_y, :scr_w, :]
+            if cropped_np.shape[0] < scr_h:
                 pad_np = np.zeros((scr_h, scr_w, 4), dtype=np.float32)
-                pad_np[: story_np.shape[0], :, :] = story_np
+                pad_np[: cropped_np.shape[0], :, :] = cropped_np
                 story_np = pad_np
             else:
-                max_shift = max(0, min(story_h_full - int(round(arc_full_y)), int(round(120 * scale_xy))))
-                shift_y = int(round(max_shift * (1.0 - expand_p)))
-                story_np = story_np[shift_y : shift_y + scr_h, :scr_w, :]
+                story_np = cropped_np
 
             white_bg = np.full((scr_h, scr_w, 3), 255.0, dtype=np.float32)
             a3 = arc_mask[:, :, None]
@@ -1411,8 +1440,14 @@ def render_full_flow_preview_mp4(
 
             return page, True
 
-        def finalize_frame(scr_frame: Image.Image, dark_icons: bool, dark_indicator: bool) -> Image.Image:
-            scr_frame.alpha_composite(status_dark if dark_icons else status_light, dest=(0, 0))
+        def finalize_frame(
+            scr_frame: Image.Image,
+            dark_icons: bool,
+            dark_indicator: bool,
+            draw_status_bar: bool = True,
+        ) -> Image.Image:
+            if draw_status_bar:
+                scr_frame.alpha_composite(status_dark if dark_icons else status_light, dest=(0, 0))
             _draw_home_indicator(scr_frame, scale_xy, dark_indicator=dark_indicator)
             if studio_bg is None:
                 return scr_frame
@@ -1466,8 +1501,8 @@ def render_full_flow_preview_mp4(
                         tp = (t - (t1_end - 0.36)) / 0.36
                         _draw_touch_ripple(
                             scr_frame,
-                            cx=int(round(572 * scale_xy)),
-                            cy=int(round(518 * scale_xy)),
+                            cx=int(round(579 * scale_xy)),
+                            cy=int(round(512 * scale_xy)),
                             progress=tp,
                             scale_xy=scale_xy,
                         )
@@ -1548,11 +1583,11 @@ def render_full_flow_preview_mp4(
                     dn_dy = int(round(+1180 * scale_xy * ease_sp))
                     _composite_with_alpha(scr_frame, card_top, dest=(card_x, card_y + up_dy), alpha=fade_sp)
                     _composite_with_alpha(scr_frame, flap_scaled, dest=(card_x, card_y + dn_dy), alpha=fade_sp)
-                    out_frame = finalize_frame(scr_frame, dark_icons=dark_icons, dark_indicator=True)
+                    out_frame = finalize_frame(scr_frame, dark_icons=dark_icons, dark_indicator=True, draw_status_bar=False)
 
                 else:
                     scr_frame, dark_icons = compose_detail_screen(t)
-                    out_frame = finalize_frame(scr_frame, dark_icons=dark_icons, dark_indicator=True)
+                    out_frame = finalize_frame(scr_frame, dark_icons=dark_icons, dark_indicator=True, draw_status_bar=False)
 
                 proc.stdin.write(out_frame.convert("RGB").tobytes())
 

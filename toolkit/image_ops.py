@@ -21,7 +21,9 @@ except ImportError:
 
 from .specs import (
     BUBBLE_BODY_IN_CANVAS,
+    BUBBLE_CANVAS_SIZE,
     BUBBLE_PENDANT_FORBIDDEN_RECT,
+    BUBBLE_PENDANT_IN_CANVAS,
     BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM,
     BUBBLE_PENDANT_OUTER_MARGIN_TOP,
     BUBBLE_PENDANT_OUTER_MARGIN_X,
@@ -1366,12 +1368,36 @@ def check_pendant_clipping_defect(
             l1, r1, t1, b1 = max(l1, bl1), max(r1, br1), max(t1, bt1), max(b1, bb1)
             rep_bbox = [bx0, abs_y0, bx1, abs_y1]
 
+            has_bot_feather_seam = (
+                band_name == "bottom"
+                and abs_y0 <= 324
+                and by0 >= 1
+                and int(
+                    np.count_nonzero(
+                        (band[max(0, by0 - 3) : by0, bx0:bx1] > 4) & (band[max(0, by0 - 3) : by0, bx0:bx1] <= 45)
+                    )
+                )
+                >= 8
+            )
+            has_top_feather_seam = (
+                band_name == "top"
+                and abs_y1 >= 60
+                and by1 < band.shape[0]
+                and int(
+                    np.count_nonzero(
+                        (band[by1 : min(band.shape[0], by1 + 3), bx0:bx1] > 4)
+                        & (band[by1 : min(band.shape[0], by1 + 3), bx0:bx1] <= 45)
+                    )
+                )
+                >= 8
+            )
+
             if error_msg is None:
                 bh = by1 - by0
                 bw = bx1 - bx0
                 aspect = bw / max(1.0, float(bh))
-                is_bottom_seam = band_name == "bottom" and is_dual_through and abs_y0 <= 318
-                is_top_seam = band_name == "top" and is_dual_through and abs_y1 >= 90
+                is_bottom_seam = band_name == "bottom" and ((is_dual_through and abs_y0 <= 318) or has_bot_feather_seam)
+                is_top_seam = band_name == "top" and ((is_dual_through and abs_y1 >= 90) or has_top_feather_seam)
                 is_flat_strip = (
                     (not is_dual_through and bh < 26 and aspect >= 6.0)
                     if band_name == "bottom"
@@ -2023,6 +2049,477 @@ def _place_bubble_through_subject(
     return canvas, None
 
 
+def _is_bubble_canvas_aspect(img: Image.Image) -> bool:
+    """Check whether an image matches the 480x384 (5:4 = 1.25) bubble pendant canvas ratio."""
+    ratio = img.width / max(1.0, float(img.height))
+    return 0.90 <= (ratio / 1.25) <= 1.12
+
+
+def _place_bubble_linked_subject(
+    canvas: Image.Image,
+    cut: Image.Image,
+    cropped: Image.Image,
+    mx: int,
+    mt: int,
+    mb: int,
+    dx: int,
+    dy: int,
+    bubble_seam_feather: int,
+    pendant_type: str,
+    out_path: Path | str,
+    cutout_mode: str,
+    eff_layout: str,
+    bottom_cut: Optional[Image.Image] = None,
+) -> tuple[Image.Image, Optional[dict]]:
+    """
+    Coordinate-preserving compositor for `bubble_linked` (aligned 1:1 with main cover in 750x384 bubble space):
+    - Keeps exact canvas X/Y positions when input is 480x384 (or any 5:4 HD canvas from bubble-link-guide),
+      never recentering or shifting to x=278!
+    - Clears forbidden middle band y=96..312 (Alpha=0) with smooth inner-seam feathering (12px top / 6px bottom).
+    """
+    pw, ph = BUBBLE_PENDANT_SIZE
+    fy0, fy1 = BUBBLE_PENDANT_FORBIDDEN_RECT.y, BUBBLE_PENDANT_FORBIDDEN_RECT.bottom  # 96, 312
+    top_f = 12 if bubble_seam_feather < 0 else max(0, int(bubble_seam_feather))
+    bot_f = 6 if bubble_seam_feather < 0 else min(10, max(0, int(bubble_seam_feather) // 2))
+
+    if bottom_cut is not None:
+        if _is_bubble_canvas_aspect(cut):
+            top_aligned = cut.resize(BUBBLE_PENDANT_SIZE, Image.Resampling.LANCZOS)
+            t_arr = np.array(top_aligned, dtype=np.uint8)
+            t_arr[fy0:, :, :] = 0
+            _safe_alpha_composite(canvas, Image.fromarray(t_arr), dx, dy)
+            t_alpha = t_arr[:, :, 3] > 45
+            xs = np.where(t_alpha)[1]
+            top_cx = int(round((xs.min() + xs.max()) / 2.0)) if len(xs) else pw // 2
+        else:
+            top_cx = _place_bubble_top_ornament(canvas, cropped, mx, mt, 1.0, dx, dy)
+
+        if _is_bubble_canvas_aspect(bottom_cut):
+            bot_aligned = bottom_cut.resize(BUBBLE_PENDANT_SIZE, Image.Resampling.LANCZOS)
+            b_arr = np.array(bot_aligned, dtype=np.uint8)
+            b_arr[:fy1, :, :] = 0
+            _safe_alpha_composite(canvas, Image.fromarray(b_arr), dx, dy)
+        else:
+            bbb = bottom_cut.getbbox()
+            if not bbb:
+                return canvas, {
+                    "passed": False,
+                    "type": pendant_type,
+                    "out_path": str(out_path),
+                    "cutout_mode": cutout_mode,
+                    "layout": eff_layout,
+                    "geometry_error": {"code": "BUBBLE_BOTTOM_EMPTY", "message": "气泡底部元件原图没有可见像素！"},
+                }
+            bot_crop = bottom_cut.crop(bbb)
+            max_bw = min(pw - 2 * mx, 320)
+            max_bh = ph - fy1 - mb
+            bsc = min(max_bw / max(1.0, float(bot_crop.width)), max_bh / max(1.0, float(bot_crop.height)))
+            b_nw, b_nh = max(2, int(round(bot_crop.width * bsc))), max(2, int(round(bot_crop.height * bsc)))
+            res_bot = bot_crop.resize((b_nw, b_nh), Image.Resampling.LANCZOS)
+            bubble_bottom = BUBBLE_BODY_IN_CANVAS.bottom
+            clamped_bx = max(mx, min(pw - b_nw - mx, top_cx - b_nw // 2 + dx))
+            clamped_by = max(fy1, min(ph - mb - b_nh, bubble_bottom - round(b_nh * 0.25) + dy))
+            _safe_alpha_composite(canvas, res_bot, clamped_bx, clamped_by)
+    elif _is_bubble_canvas_aspect(cut):
+        aligned = cut.resize(BUBBLE_PENDANT_SIZE, Image.Resampling.LANCZOS)
+        _safe_alpha_composite(canvas, aligned, dx, dy)
+    else:
+        avail_w = pw - 2 * mx
+        avail_h = ph - mt - mb
+        sc = min(avail_w / max(1.0, float(cropped.width)), avail_h / max(1.0, float(cropped.height)))
+        nw, nh = max(2, int(round(cropped.width * sc))), max(2, int(round(cropped.height * sc)))
+        res_b = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+        cx = (pw - nw) // 2 + dx
+        cy = (ph - nh) // 2 + dy
+        _safe_alpha_composite(canvas, res_b, cx, cy)
+
+    canvas = _feather_bubble_inner_seams(canvas, top_px=top_f, bottom_px=bot_f)
+
+    alpha = np.asarray(canvas, dtype=np.uint8)[:, :, 3]
+    top_vis = int(np.count_nonzero(alpha[: BUBBLE_BODY_IN_CANVAS.y, :] > 45))
+    bot_vis = int(np.count_nonzero(alpha[BUBBLE_BODY_IN_CANVAS.bottom :, :] > 45))
+    if top_vis <= 25 and bot_vis <= 25:
+        return canvas, {
+            "passed": False,
+            "type": pendant_type,
+            "out_path": str(out_path),
+            "cutout_mode": cutout_mode,
+            "layout": eff_layout,
+            "geometry_error": {
+                "code": "BUBBLE_LINKED_EMPTY_BREAKOUT",
+                "top_outside_pixels": top_vis,
+                "bottom_outside_pixels": bot_vis,
+                "message": (
+                    f"bubble_linked 未在气泡顶边(y<60, {top_vis}px)或底边(y>=324, {bot_vis}px)形成有效破框像素，"
+                    "请基于 `hb.py bubble-link-guide` 生成的 480×384 底版向顶/底区域延展破框元素。"
+                ),
+            },
+        }
+    return canvas, None
+
+
+def build_bubble_link_guide(
+    cover_path: Path | str,
+    out_dir: Path | str,
+    prefix: str = "bubble",
+    bubble_crop_y_ratio: float = 0.503,
+    greeting: str = "恭喜发财，大吉大利",
+    short_name: str = "",
+) -> dict:
+    """Delegate to `ui_procedural.build_bubble_link_guide` without creating circular imports."""
+    from .ui_procedural import build_bubble_link_guide as _build_guide
+
+    return _build_guide(
+        cover_path=cover_path,
+        out_dir=out_dir,
+        prefix=prefix,
+        bubble_crop_y_ratio=bubble_crop_y_ratio,
+        greeting=greeting,
+        short_name=short_name,
+    )
+
+
+def _map_master_fg_to_bubble_2x(
+    fg_cut: Image.Image,
+    bubble_crop_y_ratio: float,
+) -> tuple[Image.Image, dict]:
+    """
+    Project a 957x1278 or 1053x1746 aligned foreground onto 2x bubble pendant canvas (960x768)
+    matching `ui_procedural.py`'s exact 1:1 iOS chat-bubble geometry:
+      cover_w = round(750 * 0.977) = 733, cover_x0 = round(750 * 0.034) = 26,
+      pendant_in_canvas = (258, 0, 480, 384).
+    """
+    from .ui_procedural import (
+        BUBBLE_COVER_DEFAULT_CROP_Y,
+        BUBBLE_COVER_LEFT_RATIO,
+        BUBBLE_COVER_WIDTH_RATIO,
+    )
+
+    bw, bh = BUBBLE_CANVAS_SIZE  # 750 x 384
+    pw, ph = BUBBLE_PENDANT_SIZE  # 480 x 384
+    body_h = BUBBLE_BODY_IN_CANVAS.height  # 264
+    by0 = BUBBLE_BODY_IN_CANVAS.y  # 60
+    px_off = BUBBLE_PENDANT_IN_CANVAS.x  # 258
+
+    cover_w = int(round(bw * BUBBLE_COVER_WIDTH_RATIO))  # 733
+    cover_h = int(round(COVER_SIZE[1] * (cover_w / float(COVER_SIZE[0]))))  # 979
+    scale = cover_w / float(COVER_SIZE[0])
+    cover_x0 = int(round(bw * BUBBLE_COVER_LEFT_RATIO))  # 26
+    clamped_ratio = max(0.0, min(1.0, float(bubble_crop_y_ratio if bubble_crop_y_ratio >= 0 else BUBBLE_COVER_DEFAULT_CROP_Y)))
+    crop_y = int(round(max(0, cover_h - body_h) * clamped_ratio))
+
+    # Map from COVER coordinates (cx, cy) -> 2x pendant canvas (2*px, 2*py)
+    dx_1x = float(cover_x0 - px_off)
+    dy_1x = float(by0 - crop_y)
+
+    # Normalize fg_cut to 1053x1746 if needed, keeping any above-card breakout (y < 114) intact!
+    if fg_cut.size == COVER_SIZE:
+        fg_src = fg_cut
+        origin_in_cover_x, origin_in_cover_y = 0.0, 0.0
+    elif fg_cut.size == COVER_PENDANT_SIZE:
+        fg_src = fg_cut
+        origin_in_cover_x = -float(COVER_IN_PENDANT_RECT.x)  # -48
+        origin_in_cover_y = -float(COVER_IN_PENDANT_RECT.y)  # -114
+    else:
+        # Proportionally fit unknown size onto 957x1278 cover space first
+        fg_src = ImageOps.contain(fg_cut.convert("RGBA"), COVER_SIZE, method=Image.Resampling.LANCZOS)
+        origin_in_cover_x = float((COVER_SIZE[0] - fg_src.width) // 2)
+        origin_in_cover_y = float((COVER_SIZE[1] - fg_src.height) // 2)
+
+    scale_2x = 2.0 * scale
+    dst_w = max(2, int(round(fg_src.width * scale_2x)))
+    dst_h = max(2, int(round(fg_src.height * scale_2x)))
+    fg_scaled = fg_src.resize((dst_w, dst_h), Image.Resampling.LANCZOS)
+
+    dst_x = int(round(2.0 * (origin_in_cover_x * scale + dx_1x)))
+    dst_y = int(round(2.0 * (origin_in_cover_y * scale + dy_1x)))
+
+    canvas_2x = Image.new("RGBA", (pw * 2, ph * 2), (0, 0, 0, 0))
+    _safe_alpha_composite(canvas_2x, fg_scaled, dst_x, dst_y)
+    return canvas_2x, {
+        "scale": round(scale, 4),
+        "crop_y_px": crop_y,
+        "bubble_crop_y_ratio": round(clamped_ratio, 4),
+        "input_size": list(fg_cut.size),
+    }
+
+
+def _soft_squeeze_zone_vertical(
+    band: Image.Image,
+    seam_row: int,
+    edge_pad: int,
+    anchor: Literal["bottom", "top"],
+    power: float = 1.8,
+) -> Image.Image:
+    """
+    Lock inner bubble seam pixels untouched, and gently compress ONLY the outer overflow zone
+    when visible breakout pixels cross edge_pad (top y < edge_pad or bottom y > h-1-edge_pad).
+    """
+    del power
+    arr = np.asarray(band, dtype=np.float32)
+    h, _ = arr.shape[:2]
+    vis = arr[:, :, 3] > 20
+    ys = np.where(vis.any(axis=1))[0]
+    if len(ys) == 0:
+        return band
+
+    if anchor == "bottom":
+        y_min = int(ys.min())
+        if y_min >= edge_pad:
+            return band
+        # Keep rows [seam_row .. h-1] 100% locked; compress outer [y_min .. seam_row) into [edge_pad .. seam_row)
+        seam = max(edge_pad + 4, min(h - 1, int(seam_row)))
+        if y_min >= seam:
+            return band
+        out = arr.copy()
+        out[:edge_pad, :, :] = 0.0
+        src_span = float(seam - y_min)
+        dst_span = float(seam - edge_pad)
+        dst_ys = np.arange(edge_pad, seam, dtype=np.float32)
+        src_ys = np.clip(float(y_min) + ((dst_ys - float(edge_pad)) / dst_span) * src_span, 0.0, float(h - 1))
+        y0 = np.floor(src_ys).astype(np.int32)
+        y1 = np.minimum(y0 + 1, h - 1)
+        wy = (src_ys - y0)[:, None, None]
+        out[edge_pad:seam] = arr[y0] * (1.0 - wy) + arr[y1] * wy
+        return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8))
+
+    # anchor == "top": keep rows [0 .. seam_row] 100% locked; compress outer [seam_row+1 .. y_max]
+    # and softly feather the outer 6px tip only when compressed from an overflowing foreground!
+    y_max = int(ys.max())
+    max_allowed = h - 1 - edge_pad
+    if y_max <= max_allowed:
+        return band
+    seam = max(0, min(max_allowed - 4, int(seam_row)))
+    if y_max <= seam:
+        return band
+    out = arr.copy()
+    out[max_allowed + 1 :, :, :] = 0.0
+    src_span = float(y_max - seam)
+    dst_span = float(max_allowed - seam)
+    dst_ys = np.arange(seam + 1, max_allowed + 1, dtype=np.float32)
+    src_ys = np.clip(float(seam + 1) + ((dst_ys - float(seam + 1)) / dst_span) * src_span, 0.0, float(h - 1))
+    y0 = np.floor(src_ys).astype(np.int32)
+    y1 = np.minimum(y0 + 1, h - 1)
+    wy = (src_ys - y0)[:, None, None]
+    out[seam + 1 : max_allowed + 1] = arr[y0] * (1.0 - wy) + arr[y1] * wy
+    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8))
+
+
+def _place_bubble_overlay_component(
+    canvas: Image.Image,
+    src_path: Path | str,
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
+    zone: Literal["top", "bottom"],
+    scale: float = 1.0,
+    dx: int = 0,
+    dy: int = 0,
+    max_h_override: Optional[int] = None,
+    anchor_y_override: Optional[int] = None,
+) -> tuple[Optional[Image.Image], str, Optional[str]]:
+    """Load, clean, scale, and clamp an optional top/bottom overlay strictly inside bubble safe bounds."""
+    comp, cm, cw = _load_clean_component(src_path, bg_mode=bg_mode)
+    mx = BUBBLE_PENDANT_OUTER_MARGIN_X  # 14
+    mt = BUBBLE_PENDANT_OUTER_MARGIN_TOP  # 4
+    mb = BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM  # 4
+    pw, ph = BUBBLE_PENDANT_SIZE  # 480 x 384
+    fy0 = BUBBLE_PENDANT_FORBIDDEN_RECT.y  # 96
+    fy1 = BUBBLE_PENDANT_FORBIDDEN_RECT.bottom  # 312
+
+    avail_w = pw - 2 * mx
+    if zone == "top":
+        max_h = min(fy0 - mt - 2, max(18, int(round((max_h_override or 74) * scale))))
+        max_w = min(avail_w, max(40, int(round(320 * scale))))
+    else:
+        max_h = min(ph - fy1 - mb, max(18, int(round((max_h_override or 66) * scale))))
+        max_w = min(avail_w, max(40, int(round(380 * scale))))
+
+    res = _resize_uniform(comp, max_w, max_h)
+    if zone == "top":
+        default_cx = int(round(pw * 0.68))  # sits in right golden window above bubble body
+        px = max(mx, min(pw - mx - res.width, default_cx - res.width // 2 + dx))
+        ay = anchor_y_override if anchor_y_override is not None else mt
+        py = max(mt, min(fy0 - res.height - 2, ay + dy))
+        _safe_alpha_composite(canvas, res, px, py)
+    else:
+        default_cx = int(round(pw * 0.64))
+        px = max(mx, min(pw - mx - res.width, default_cx - res.width // 2 + dx))
+        ay = anchor_y_override if anchor_y_override is not None else (BUBBLE_BODY_IN_CANVAS.bottom - int(round(res.height * 0.16)))
+        py = max(fy1, min(ph - mb - res.height, ay + dy))
+        _safe_alpha_composite(canvas, res, px, py)
+    return res, cm, cw
+
+
+def extract_bubble_breakout_pendant(
+    fg_path: Path | str,
+    out_path: Path | str,
+    *,
+    bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
+    bubble_crop_y_ratio: float = 0.503,
+    seam_feather_top: int = 12,
+    seam_feather_bottom: int = 12,
+    squeeze_power: float = 1.8,
+    top_overlay: Optional[Path | str] = None,
+    top_scale: float = 1.0,
+    top_dx: int = 0,
+    top_dy: int = 0,
+    top_max_h: int = 74,
+    top_anchor_y: int = 4,
+    bottom_overlay: Optional[Path | str] = None,
+    bottom_scale: float = 1.0,
+    bottom_dx: int = 0,
+    bottom_dy: int = 0,
+    bottom_max_h: int = 66,
+    cover_path: Optional[Path | str] = None,
+    greeting: str = "恭喜发财，大吉大利",
+    short_name: Optional[str] = None,
+) -> dict:
+    """
+    Direct Cover-Continuation Bubble Breakout Engine (`hb.py bubble-breakout`):
+    Projects an aligned 957x1278 or 1053x1746 foreground onto 2x iOS bubble coordinates (480x384),
+    locks the bubble seam with smooth cosine fading across y=60..60+f_top and y=324-f_bot..324,
+    clears the forbidden y=96..312 band, applies optional top/bottom overlays and soft edge tapers,
+    and optionally writes a 750x384 simulated composite preview alongside the compressed PNG.
+    """
+    raw_fg = load_rgba(fg_path)
+    fg_cut, cutout_mode = cutout_solid_background(raw_fg, bg_mode=bg_mode)
+    canvas_2x, proj_meta = _map_master_fg_to_bubble_2x(fg_cut, bubble_crop_y_ratio=bubble_crop_y_ratio)
+
+    pw, ph = BUBBLE_PENDANT_SIZE  # 480 x 384
+    fy0, fy1 = BUBBLE_PENDANT_FORBIDDEN_RECT.y, BUBBLE_PENDANT_FORBIDDEN_RECT.bottom  # 96, 312
+    by0, by1 = BUBBLE_BODY_IN_CANVAS.y, BUBBLE_BODY_IN_CANVAS.bottom  # 60, 324
+    mx, mt, mb = BUBBLE_PENDANT_OUTER_MARGIN_X, BUBBLE_PENDANT_OUTER_MARGIN_TOP, BUBBLE_PENDANT_OUTER_MARGIN_BOTTOM
+
+    # 1. Apply 2x cosine inner-seam fade right inside bubble top/bottom edges & zero middle forbidden zone
+    f_top = max(0, min(fy0 - by0 - 2, int(seam_feather_top)))
+    f_bot = max(0, min(by1 - fy1, int(seam_feather_bottom)))
+
+    arr2x = np.array(canvas_2x, dtype=np.float32)
+    by0_2x, by1_2x = by0 * 2, by1 * 2
+    fy0_2x, fy1_2x = fy0 * 2, fy1 * 2
+    if f_top > 0:
+        ft_2x = f_top * 2
+        t = np.linspace(0.0, 1.0, ft_2x, dtype=np.float32)[:, None]
+        arr2x[by0_2x : by0_2x + ft_2x, :, 3] *= 0.5 * (1.0 + np.cos(np.pi * t))
+        arr2x[by0_2x + ft_2x : fy0_2x, :, :] = 0.0
+    else:
+        arr2x[by0_2x:fy0_2x, :, :] = 0.0
+
+    arr2x[fy0_2x:fy1_2x, :, :] = 0.0
+
+    if f_bot > 0:
+        fb_2x = f_bot * 2
+        t = np.linspace(0.0, 1.0, fb_2x, dtype=np.float32)[:, None]
+        arr2x[by1_2x - fb_2x : by1_2x, :, 3] *= 0.5 * (1.0 - np.cos(np.pi * t))
+        arr2x[fy1_2x : by1_2x - fb_2x, :, :] = 0.0
+    else:
+        arr2x[fy1_2x:by1_2x, :, :] = 0.0
+
+    canvas = Image.fromarray(np.clip(arr2x + 0.5, 0, 255).astype(np.uint8)).resize(
+        (pw, ph), Image.Resampling.LANCZOS
+    )
+
+    # 2. Gentle seam-locked compression if outer continuation kisses y=0..3 or y=381..383
+    top_band = canvas.crop((0, 0, pw, fy0))
+    top_band = _soft_squeeze_zone_vertical(top_band, seam_row=by0, edge_pad=mt, anchor="bottom", power=squeeze_power)
+    bot_band = canvas.crop((0, fy1, pw, ph))
+    bot_band = _soft_squeeze_zone_vertical(bot_band, seam_row=by1 - fy1, edge_pad=mb, anchor="top", power=squeeze_power)
+
+    canvas_squeezed = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
+    canvas_squeezed.paste(top_band, (0, 0))
+    canvas_squeezed.paste(bot_band, (0, fy1))
+    canvas = canvas_squeezed
+
+    # 3. Optional top / bottom overlays (e.g., mini title banner or corner currency/beads)
+    overlay_modes: dict[str, str] = {}
+    overlay_warnings: list[str] = []
+    if top_overlay:
+        _, om_t, ow_t = _place_bubble_overlay_component(
+            canvas,
+            top_overlay,
+            bg_mode=bg_mode,
+            zone="top",
+            scale=top_scale,
+            dx=top_dx,
+            dy=top_dy,
+            max_h_override=top_max_h,
+            anchor_y_override=top_anchor_y,
+        )
+        overlay_modes["top_overlay"] = om_t
+        if ow_t:
+            overlay_warnings.append(f"top_overlay: {ow_t}")
+    if bottom_overlay:
+        _, om_b, ow_b = _place_bubble_overlay_component(
+            canvas,
+            bottom_overlay,
+            bg_mode=bg_mode,
+            zone="bottom",
+            scale=bottom_scale,
+            dx=bottom_dx,
+            dy=bottom_dy,
+            max_h_override=bottom_max_h,
+        )
+        overlay_modes["bottom_overlay"] = om_b
+        if ow_b:
+            overlay_warnings.append(f"bottom_overlay: {ow_b}")
+
+    # 4. Taper outer margins smoothly (14px left/right, 4px top/bottom) to prevent straight canvas-edge cliffs
+    # Wait: in bubble-breakout, continuous foreground from cover extends below y=380 -> also softly feather y=370..380
+    # and right edge x=456..466 if continuous silhouette runs to the outer box border!
+    arr = np.array(canvas, dtype=np.float32)
+    arr[:mt, :, 3] = 0.0
+    arr[ph - mb :, :, 3] = 0.0
+    arr[:, :mx, 3] = 0.0
+    arr[:, pw - mx :, 3] = 0.0
+    lr_f = 6
+    arr[:, mx : mx + lr_f, 3] *= np.linspace(0.0, 1.0, lr_f, dtype=np.float32)[None, :]
+    arr[:, pw - mx - lr_f : pw - mx, 3] *= np.linspace(1.0, 0.0, lr_f, dtype=np.float32)[None, :]
+    # Soften extreme bottom boundary y=372..380 ONLY when extracted continuation pixels run past y=377
+    if int(np.count_nonzero(arr[ph - mb - 3 : ph - mb, :, 3] > 60)) > 40:
+        bf_h = 8
+        bf_start = ph - mb - bf_h
+        arr[bf_start : ph - mb, :, 3] *= np.linspace(1.0, 0.0, bf_h, dtype=np.float32)[:, None]
+    canvas = Image.fromarray(np.clip(arr + 0.5, 0, 255).astype(np.uint8))
+
+    # 5. Clear forbidden rect, validate, compress to <= 300KB PNG
+    canvas, cleared = clear_forbidden_rect(canvas, BUBBLE_PENDANT_FORBIDDEN_RECT, feather_px=0)
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    info = save_png_under_limit(canvas, out_p, max_bytes=BUBBLE_PENDANT_SAFE_BYTES, preserve_alpha=True)
+    info["type"] = "bubble"
+    info["layout"] = "bubble_breakout"
+    info["cutout_mode"] = cutout_mode
+    info["projection"] = proj_meta
+    info["seam_feather"] = {"top_px": f_top, "bottom_px": f_bot}
+    info["cleared_forbidden_pixels"] = cleared
+    if overlay_modes:
+        info["overlay_modes"] = overlay_modes
+    if overlay_warnings:
+        info["overlay_warnings"] = overlay_warnings
+    info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type="bubble")
+    info["breakout_check"] = check_pendant_breakout_effect(canvas, pendant_type="bubble")
+    info["dual_breakout"] = bool(info["breakout_check"].get("dual_breakout", False))
+    info["passed"] = bool(info["clipping_check"]["passed"] and info["breakout_check"]["passed"])
+
+    if cover_path:
+        from .ui_procedural import build_bubble_composite_canvas
+
+        with Image.open(cover_path) as cov_raw:
+            cov_rgba = cov_raw.convert("RGBA")
+        comp = build_bubble_composite_canvas(
+            cover_img=cov_rgba,
+            greeting=greeting,
+            short_name=short_name,
+            dark=False,
+            bubble_crop_y_ratio=proj_meta["bubble_crop_y_ratio"],
+        )
+        comp.alpha_composite(canvas, dest=(BUBBLE_PENDANT_IN_CANVAS.x, BUBBLE_PENDANT_IN_CANVAS.y))
+        prev_out = out_p.with_name(f"{out_p.stem}_preview_750x384.png")
+        comp.save(prev_out)
+        info["preview_750x384"] = str(prev_out)
+
+    return info
+
+
 def prepare_pendant_from_raw(
     src_path: Path | str,
     out_path: Path | str,
@@ -2037,6 +2534,7 @@ def prepare_pendant_from_raw(
         "bubble_top",
         "bubble_through",
         "bubble_wrap",
+        "bubble_linked",
     ] = "auto",
     scale: float = 1.0,
     dx: int = 0,
@@ -2048,6 +2546,7 @@ def prepare_pendant_from_raw(
     forbidden_feather_px: int = 0,
     bottom_src_path: Optional[Path | str] = None,
     bubble_seam_feather: int = -1,
+    cover_path: Optional[Path | str] = None,
 ) -> dict:
     """
     End-to-end universal pendant processor from ANY raw AI image (pure black / pure white / transparent):
@@ -2091,13 +2590,39 @@ def prepare_pendant_from_raw(
         cropped = cut.crop(bb) if bb else cut
         canvas = Image.new("RGBA", target_size, (0, 0, 0, 0))
 
-        if pendant_type == "bubble" or eff_layout in ("bubble_top", "bubble_through", "bubble_wrap"):
+        if pendant_type == "bubble" or eff_layout in ("bubble_top", "bubble_through", "bubble_wrap", "bubble_linked"):
             if cut.size == COVER_PENDANT_SIZE and eff_layout != "bubble_top":
                 _, wide_err = _resolve_bubble_top_source(cut, cropped, pendant_type, out_path, cutout_mode, eff_layout)
                 if wide_err and wide_err.get("geometry_error", {}).get("code") == "BUBBLE_FROM_WIDE_FRAME":
                     return wide_err
 
-            if eff_layout == "bubble_through":
+            if eff_layout == "bubble_linked":
+                bot_cut_linked = None
+                if bottom_src_path is not None:
+                    bot_raw = load_rgba(bottom_src_path)
+                    bot_cut_linked, _ = cutout_solid_background(bot_raw, bg_mode=bg_mode)
+                canvas, err_res = _place_bubble_linked_subject(
+                    canvas,
+                    cut,
+                    cropped,
+                    mx,
+                    mt,
+                    mb,
+                    dx,
+                    dy,
+                    bubble_seam_feather,
+                    pendant_type,
+                    out_path,
+                    cutout_mode,
+                    eff_layout,
+                    bottom_cut=bot_cut_linked,
+                )
+                if err_res is not None:
+                    return err_res
+                # In bubble_linked mode, middle forbidden band y=96..312 may have contained cover reference pixels
+                # before clearing; check edge clipping strictly on the resulting editable top/bottom zones only.
+                raw_clip_warning = _detect_raw_input_edge_clipping(canvas)
+            elif eff_layout == "bubble_through":
                 canvas, err_res = _place_bubble_through_subject(
                     canvas,
                     cropped,
@@ -2387,13 +2912,20 @@ def prepare_pendant_from_raw(
     raw_clip_blocking = False
     if raw_clip_warning:
         info["raw_input_clipped_warning"] = raw_clip_warning
-        if eff_layout in ("top_center", "bubble_top", "bubble_through", "bubble_wrap", "wings_wrap", "bottom_corner") or ("底部(" in raw_clip_warning):
+        if eff_layout in ("top_center", "bubble_top", "bubble_through", "bubble_wrap", "bubble_linked", "wings_wrap", "bottom_corner") or ("底部(" in raw_clip_warning):
             info["raw_input_clipped_error"] = raw_clip_warning
             raw_clip_blocking = True
     info["breakout_check"] = breakout_check
     if pendant_type == "bubble":
         info["bubble_layout"] = eff_layout
         info["dual_breakout"] = breakout_check.get("dual_breakout", False)
+        if cover_path is not None:
+            info["linked_cover"] = {
+                "cover_path": str(cover_path),
+                "bubble_body_cover_y_pct": [36.8, 63.7],
+                "pendant_mapped_cover_x_pct": [31.7, 97.1],
+                "pendant_mapped_cover_y_pct": [30.6, 69.9],
+            }
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type=pendant_type)
     if pendant_type == "cover":
         info["corner_check"] = check_pendant_corner_coverage(canvas)
@@ -2808,6 +3340,7 @@ def split_layered_shaped_master(
     bubble_out: Optional[Path | str] = None,
     bubble_layout: Literal["bubble_top", "bubble_through", "bubble_wrap"] = "bubble_top",
     bubble_bottom_src: Optional[Path | str] = None,
+    save_master_fg: bool = False,
 ) -> dict:
     """
     Core "Layered Master -> Seamless Cover + Pendant Layer Relay" Auto-Splitter!
@@ -3097,6 +3630,10 @@ def split_layered_shaped_master(
         "cover": cover_info,
         "cover_pendant": pendant_info,
     }
+    if save_master_fg:
+        fg_master_out = out_dir / f"{prefix}_fg_master_1053x1746.png"
+        master_fg.save(fg_master_out)
+        out_payload["fg_master_1053x1746"] = str(fg_master_out)
 
     if bubble_out is not None:
         chosen_bubble_src = bubble_src
@@ -3178,16 +3715,24 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     orad = COVER_OPEN_BUTTON_RADIUS
     d1.ellipse((ocx - orad, ocy - orad, ocx + orad, ocy + orad), fill=(235, 185, 95, 175), outline=(160, 100, 30, 255), width=4)
 
-    # Chat-bubble right-transparent easter-egg window (y=32%–64%, x=45%–100%)
-    bx0 = int(round(COVER_SIZE[0] * 0.45))
-    by0 = int(round(COVER_SIZE[1] * 0.32))
-    bx1 = COVER_SIZE[0] - 2
-    by1 = int(round(COVER_SIZE[1] * 0.64))
-    _draw_dashed_rect(d1, (bx0, by0, bx1, by1), outline=(135, 45, 210, 245), width=4, dash=18, gap=12)
+    # Chat-bubble middle heavy scrim (x=35%–60%) vs right golden transparent window (x=60%–97%)
+    bx_mid = int(round(COVER_SIZE[0] * 0.35))
+    bx0 = int(round(COVER_SIZE[0] * 0.60))
+    bx1 = int(round(COVER_SIZE[0] * 0.97))
+    by_top_ext = int(round(COVER_SIZE[1] * 0.306))
+    by0 = int(round(COVER_SIZE[1] * 0.368))
+    by1 = int(round(COVER_SIZE[1] * 0.637))
+    by_bot_ext = int(round(COVER_SIZE[1] * 0.699))
+    _draw_dashed_rect(d1, (bx_mid, by0, bx0, by1), outline=(225, 130, 40, 210), width=2, dash=12, gap=8)
+    _draw_dashed_rect(d1, (bx0, by_top_ext, bx1, by_bot_ext), outline=(175, 95, 225, 185), width=2, dash=10, gap=10)
+    # Highlight right golden transparent window with soft lilac wash + bold magenta/purple dashed frame
+    d1.rectangle((bx0, by0, bx1, by1), fill=(155, 65, 225, 34))
+    _draw_dashed_rect(d1, (bx0, by0, bx1, by1), outline=(145, 35, 210, 250), width=4, dash=18, gap=10)
 
     d1.text((478, 130), "顶部安全留白区 (y=0~468, 占 36.6%)\n实机头像/昵称/祝福语位于 y=250~465\n【禁放人脸与花哨高光，保持净面衬白字】", font=f_title, fill=(140, 70, 0, 255), anchor="mm", align="center")
-    d1.text(((bx0 + bx1) // 2, by0 + 96), "聊天气泡右透彩蛋窗\n(y=32%–64%, x=45%–100%)", font=f_small, fill=(115, 30, 185, 255), anchor="mm", align="center")
-    d1.text((478, 760), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n独立装饰图案收进 x=76~881，底纹铺满四边", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
+    d1.text(((bx_mid + bx0) // 2, by0 + 92), "中部重橙+\n祝福语区\n65-93%遮罩", font=f_small, fill=(175, 85, 10, 255), anchor="mm", align="center")
+    d1.text(((bx0 + bx1) // 2, by0 + 132), "★ 气泡右侧黄金透出窗\nx=60%–97%, y=36.8%–63.7%\n仅 23-55% 橙罩·无字遮挡\n上下 y=30.6%–36.8% / 63.7%–69.9%\n为直裁延续破框接力带", font=load_font(18), fill=(115, 20, 185, 255), anchor="mm", align="center")
+    d1.text((478, 888), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n独立装饰图案收进 x=76~881，底纹铺满四边", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
     d1.text((478, 1225), "2026实机“開”按钮圆心\n(y=1258 / 98.4%, r=149px)\n借位圆环/旋钮严格对齐此处", font=f_small, fill=(100, 45, 5, 255), anchor="mm", align="center")
 
     p1 = out_dir / "guide_cover_957x1278.png"
@@ -3224,8 +3769,9 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     g2.save(p2)
     generated.append(str(p2))
 
-    # 3. Bubble Pendant Guide (480 x 384)
-    f_b = load_font(18)
+    # 3. Bubble Pendant Guide (480 x 384) — zero text clipping, paired with 750x384 bubble at x=258..738
+    f_b15 = load_font(15)
+    f_b13 = load_font(13)
     g3 = Image.new("RGBA", BUBBLE_PENDANT_SIZE, (210, 236, 255, 180))
     d3 = ImageDraw.Draw(g3)
     d3.line([(0, 60), (480, 60)], fill=(230, 130, 30, 220), width=2)
@@ -3241,49 +3787,54 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
         width=2,
     )
     d3.rectangle(BUBBLE_PENDANT_FORBIDDEN_RECT.box, fill=(255, 165, 95, 225), outline=(200, 70, 10, 255), width=3)
-    d3.text((240, 48), "气泡顶部挂件编辑区 (y=4~96, 左右收在绿框 x=14..466 内防切边)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
-    d3.text((240, 204), "【不可编辑禁区 y=96~312 (216px)】\n必须 100% 透明 (Alpha=0)", font=f_b, fill=(135, 35, 0, 255), anchor="mm", align="center")
-    d3.text((240, 350), "气泡底部挂件编辑区 (y=312~380)", font=f_b, fill=(10, 80, 150, 255), anchor="mm")
+    d3.text((240, 26), "气泡顶部挂件区 (y=4~96, 跨气泡顶边y=60)", font=f_b15, fill=(10, 80, 150, 255), anchor="mm")
+    d3.text((240, 46), "收在绿框 x=14..466 防切边 | 对应 750x384 气泡 x=258..738", font=f_b13, fill=(20, 110, 75, 255), anchor="mm")
+    d3.text((240, 204), "【不可编辑禁区 y=96~312 (216px)】\n必须 100% 透明 (Alpha=0)\n建议用 `hb.py bubble-link-guide` 对位主封面顺势破框", font=f_b15, fill=(135, 35, 0, 255), anchor="mm", align="center")
+    d3.text((240, 352), "气泡底部挂件区 (y=312~380, 跨气泡底边y=324)", font=f_b15, fill=(10, 80, 150, 255), anchor="mm")
 
     p3 = out_dir / "guide_bubble_pendant_480x384.png"
     g3.save(p3)
     generated.append(str(p3))
 
-    # 4. Cover Story Guide (750 x 1250) — 5-band two-act dual-state composition
+    # 4. Cover Story Guide (750 x 1250) — calibrated 1:1 to true iOS collapse (top 19.7% hidden, arc 45.4%)
     sw, sh = STORY_IMAGE_SIZE
     g4 = Image.new("RGBA", STORY_IMAGE_SIZE, (250, 246, 240, 255))
     d4 = ImageDraw.Draw(g4)
-    sy_15 = STORY_VERTICAL_SAFE_INSET                # 188 (15%)
-    sy_18 = int(round(sh * 0.18))                    # 225 (18%)
-    sy_24 = int(round(sh * 0.24))                    # 300 (24%)
-    sy_28 = int(round(sh * 0.28))                    # 350 (28%)
-    sy_42 = int(round(sh * 0.42))                    # 525 (42%)
-    sy_78 = int(round(sh * 0.78))                    # 975 (78%)
-    sy_85 = sh - STORY_VERTICAL_SAFE_INSET           # 1062 (85%)
+    sy_20 = int(round(sh * 0.197))                   # 246 (19.7% top scroll reveal)
+    sy_26 = int(round(sh * 0.26))                    # 325 (26% head top start)
+    sy_28 = int(round(sh * 0.28))                    # 350 (28% status bar / Dynamic Island bottom)
+    sy_32 = int(round(sh * 0.32))                    # 400 (32% eyes/mouth zone start)
+    sy_48 = int(round(sh * 0.48))                    # 600 (48% eyes/mouth zone end)
+    sy_72 = int(round(sh * 0.72))                    # 900 (72% core stage bottom)
+    sy_79 = int(round(sh * 0.787))                   # 984 (78.7% collapsed arc bottom)
+    sy_88 = int(round(sh * 0.88))                    # 1100 (88% attribution start)
+    sy_95 = int(round(sh * 0.95))                    # 1188 (95% attribution end)
 
-    d4.rectangle((0, 0, sw - 1, sy_15), fill=(255, 190, 90, 85), outline=(220, 120, 20, 220), width=3)
-    d4.rectangle((0, sy_15, sw - 1, sy_42), fill=(60, 185, 110, 70), outline=(30, 150, 80, 255), width=3)
-    d4.rectangle((0, sy_42, sw - 1, sy_78), fill=(80, 165, 235, 60), outline=(30, 115, 200, 225), width=3)
-    d4.rectangle((0, sy_78, sw - 1, sy_85), fill=(235, 185, 70, 75), outline=(185, 130, 20, 220), width=3)
-    d4.rectangle((0, sy_85, sw - 1, sh - 1), fill=(195, 55, 65, 85), outline=(175, 40, 50, 230), width=3)
+    d4.rectangle((0, 0, sw - 1, sy_20), fill=(80, 165, 235, 75), outline=(30, 115, 200, 225), width=3)
+    d4.rectangle((0, sy_20, sw - 1, sy_28), fill=(255, 190, 90, 90), outline=(220, 120, 20, 225), width=3)
+    d4.rectangle((0, sy_28, sw - 1, sy_72), fill=(60, 185, 110, 70), outline=(30, 150, 80, 255), width=3)
+    d4.rectangle((0, sy_72, sw - 1, sy_79), fill=(235, 185, 70, 80), outline=(185, 130, 20, 225), width=3)
+    d4.rectangle((0, sy_79, sw - 1, sh - 1), fill=(195, 55, 65, 80), outline=(175, 40, 50, 230), width=3)
 
-    # Sub-bands inside 15–42% first-screen anchor: head top (18–24%) & eyes/mouth (28–42%)
-    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_18, fill=(20, 130, 65, 200), width=2)
-    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_24, fill=(20, 130, 65, 200), width=2)
-    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_28, fill=(135, 45, 210, 210), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_26, fill=(20, 130, 65, 210), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_32, fill=(135, 45, 210, 210), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_48, fill=(135, 45, 210, 210), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_88, fill=(155, 30, 50, 210), width=2)
+    _draw_dashed_hline(d4, STORY_HORIZONTAL_SAFE_INSET, sw - STORY_HORIZONTAL_SAFE_INSET, sy_95, fill=(155, 30, 50, 210), width=2)
 
     # Horizontal safe inset lines (x=60..690, 8% margin each side)
     d4.line([(STORY_HORIZONTAL_SAFE_INSET, 0), (STORY_HORIZONTAL_SAFE_INSET, sh)], fill=(24, 140, 190, 210), width=2)
     d4.line([(sw - STORY_HORIZONTAL_SAFE_INSET, 0), (sw - STORY_HORIZONTAL_SAFE_INSET, sh)], fill=(24, 140, 190, 210), width=2)
 
-    f_s24 = load_font(24)
-    f_s19 = load_font(19)
-    d4.text((sw // 2, sy_15 // 2), "0–15% 顶安全区 (y=0~188)\n状态栏与弧线顶部缓冲，禁放关键五官", font=f_s24, fill=(140, 70, 0, 255), anchor="mm", align="center")
-    d4.text((sw // 2, (sy_18 + sy_24) // 2), "15–42% 未下拉首屏锚点 · 头顶 18–24% (y=225~300)", font=f_s19, fill=(15, 110, 55, 255), anchor="mm")
-    d4.text((sw // 2, (sy_28 + sy_42) // 2), "眼嘴核心区 28–42% (y=350~525)\n未下拉弧线默认露出（避开顶部与底部下拉胶囊压脸）", font=f_s19, fill=(105, 30, 175, 255), anchor="mm", align="center")
-    d4.text((sw // 2, (sy_42 + sy_78) // 2), "42–78% 下拉第二幕彩蛋区 (y=525~975)\n下拉全屏后完整呈现的主叙事 / 互动彩蛋\n前景收在 x=60~690（左右留 8%）", font=f_s24, fill=(15, 85, 165, 255), anchor="mm", align="center")
-    d4.text((sw // 2, (sy_78 + sy_85) // 2), "78–85% 托底收口区 (y=975~1062)", font=f_s19, fill=(135, 85, 10, 255), anchor="mm")
-    d4.text((sw // 2, (sy_85 + sh) // 2), "85–100% 底部暗角安全区 (y=1062~1250)\n15% 延伸底纹 + 系统暗角遮罩与文案区", font=f_s24, fill=(135, 25, 35, 255), anchor="mm", align="center")
+    f_s22 = load_font(22)
+    f_s18 = load_font(18)
+    d4.text((sw // 2, sy_20 // 2), "0–19.7% 下拉顶幕彩蛋区 (y=0~246)\n未下拉时隐藏于顶部，下拉全屏完整展开天空/云霞/彩虹", font=f_s22, fill=(15, 85, 165, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_20 + sy_28) // 2), "19.7–28.0% 未下拉顶部留白带 (y=246~350)\n(全屏无黑框遮挡 · 推荐头顶自 26% 起防贴顶)", font=f_s18, fill=(140, 70, 0, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_32 + sy_48) // 2), "32–48% 眼嘴核心区 (y=400~600)\n【未下拉首屏黄金视觉中心 · 处于中上部】", font=f_s22, fill=(105, 30, 175, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_48 + sy_72) // 2), "28.0–72.0% 未下拉首屏主舞台 (y=350~900)\n主角色/道具/姿态饱满呈现，前景收在 x=60~690", font=f_s22, fill=(15, 110, 55, 255), anchor="mm", align="center")
+    d4.text((sw // 2, (sy_72 + sy_79) // 2), "72.0–78.7% 未下拉弧底与下拉提示胶囊区 (y=900~984)", font=f_s18, fill=(135, 85, 10, 255), anchor="mm")
+    d4.text((sw // 2, (sy_79 + sy_88) // 2), "78.7–100% 下拉底幕展开区 (y=984~1250)", font=f_s18, fill=(135, 25, 35, 255), anchor="mm")
+    d4.text((sw // 2, (sy_88 + sy_95) // 2), "88–95% 弧底上方居中品牌名区（预留纯背景）", font=f_s18, fill=(155, 25, 45, 255), anchor="mm")
 
     p4 = out_dir / "guide_story_750x1250.png"
     g4.save(p4)
@@ -3476,7 +4027,8 @@ def build_gpt_layered_prompts(
             f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。\n"
             f"【严格构图与留白约束（已校准 2026 官方像素坐标）】：\n"
             f"{preset['cover_extra']}\n"
-            f"4. 【左右零裁切完整构图铁律】：底色氛围自然铺满画布四边，但所有独立前景图案（角色肢体/耳朵/祥云/花枝/两侧装饰）必须完整收束在左右 ≥8% 安全留白以内，严禁贴左右边缘画半朵云、半只角或被画布切平的装饰！\n"
+            f"4. 【聊天气泡右侧黄金透出窗法则（2026 双端一图通吃）】：微信实机气泡底色仅在最右侧 `x=60%~97%, y=36.8%~63.7%` 仅剩 23%~55% 极薄橙罩且无祝福语文字遮挡（中央 `x=35%~60%` 仍有 65%~93% 橙罩+白字！）。强烈建议将主角面部/花冠/核心道具（或右偏面朝左向左侧伸手/抛物的主角重心）布局在 `x=56%~95%, y=37%~64%`——头冠贴近 `y=37%`、底座/道具贴近 `y=64%`，上下 `y=30.6%~36.8%` 与 `63.7%~69.9%` 作为气泡挂件直接延续破框的接力带。\n"
+            f"5. 【左右零裁切完整构图铁律】：底色氛围自然铺满画布四边，但所有独立前景图案（角色肢体/耳朵/祥云/花枝/两侧装饰）必须完整收束在左右 ≥8% 安全留白以内，严禁贴左右边缘画半朵云、半只角或被画布切平的装饰！\n"
             f"【绝对禁止】：禁止出现任何文字、字母、水印、圆角边框、内嵌画框、底部弧线分割、圆形按钮、“开”字、手机界面、二维码、商品实物直拍硬广、促销价格、小程序码、条形码、微信号/联系方式、截屏状态栏、鼠标手/光标、播放按钮或指引箭头，画面必须无边框铺满四边。"
         ),
         "2_异形封面挂件组件_AI提示词 (透明底PNG，用于合成破框效果)": (
@@ -3492,21 +4044,38 @@ def build_gpt_layered_prompts(
             f"4. 背景 100% 纯净无脏边，禁止包含任何文字、矩形外框或手机按钮。"
         ),
         "3_异形气泡挂件小图标_AI提示词 (透明底PNG，480x384聊天框小挂饰)": (
-            f"【推荐做法】：\n"
-            f"- 方案 A（顶部迷你破框）：使用 `hb.py assemble-pendant ... --bubble-out build/my_bubble_pendant.png --bubble-src <1:1独立气泡徽章>` 或 `hb.py prep-pendant ... --type bubble --layout bubble_top`（严禁从宽幅三面封面挂件硬截顶缘，否则会变成极扁残片！）。\n"
-            f"- 方案 B（上下贯通双破框，官方 480×384 顶+底双可编辑区最强玩法）：生成一张【1:1 或 4:5 立式完整独立主体】（如整盘砂糖橘/整只萌宠抱气球/立式福灯笼，上下两端均具备饱满廓形、四周留白 ≥12%），运行 `hb.py prep-pendant <完整主体原图> build/my_bubble_pendant.png --type bubble --layout bubble_through`，自动将上部自然破出气泡顶区 (`y=0..96`)、下部自然破出气泡底区 (`y=312..384`)，中部 `y=96..312` 严格清空为 `Alpha=0` 并柔和羽化接缝！也可用 `--layout bubble_wrap --bottom <底部配件>` 上下双配件成对破框。\n"
-            f"如需单独生图，请使用【1:1 正方画幅】（禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成高反差气泡破框主体{style_tag}：\n"
+            f"【推荐做法（按无缝一体效果排序）】：\n"
+            f"- 路线 A（【推荐首选 · 直裁延续破框 `bubble-breakout`】）：当主封面前景已按右侧黄金窗（`x=60%~97%, y=37%~64%`）构图、且顶部有帽冠/道具探近 `y=30.6%~36.8%` 或底部有底座/道具延伸至 `y=63.7%~69.9%` 时，直接把对齐的主前景（`957×1278` 或 `split-shaped --save-master-fg` 导出的 `1053×1746` 前景母版）交给：\n"
+            f"  `uv run scripts/hb.py bubble-breakout <主前景> build/my_bubble_pendant.png --cover <主封面> --top-overlay <可选迷你顶标/气泡装饰> --bottom-overlay <可选底部散钱/饰件>`\n"
+            f"  脚本会在 2× 像素空间精准对齐微信实机气泡位置，锁死 `y=60`/`y=324` 接缝余弦渐隐，只提取顶/底延续元素破框并生成 750×384 校验图。\n"
+            f"- 路线 B（`bubble_linked` 导图生长）：先运行 `hb.py bubble-link-guide <主封面> --out-dir build` 导出 `<prefix>_bubble_link_canvas_480x384.png`，沿气泡右透窗方向绘制顶部 `y=0..96` / 底部 `y=312..384` 延展（严禁在顶边另画缩小版重复主角！），再用 `hb.py prep-pendant ... --type bubble --layout bubble_linked --cover <主封面>`。\n"
+            f"- 路线 C（顶部迷你/上下贯通）：独立 1:1 / 4:5 主体用 `prep-pendant --type bubble --layout bubble_through`（双破框）或 `bubble_top`（单顶饰）。\n"
+            f"如需单独生图，请使用【1:1 正方画幅】（或严格保持 5:4 联动底版坐标，禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成高反差气泡破框元素{style_tag}：\n"
             f"【画面内容】：{preset['bubble_extra']}（主体设定：{mascot_desc}；{theme_desc}风格；配色：{palette}）。\n"
-            f"【防残缺铁律】：顶部单饰排版后跨骑气泡顶边 `y=60`（下缘 `y=66..92`）；上下贯通主体则保持上下轮廓饱满延展，排版后顶部探出 `y<46` 且底部探出 `y>338`。主体四周留出 ≥15% 纯净空白边距，轮廓完整闭合、无细扁平直横条、无底座、无阴影脏边、无文字。"
+            f"【防残缺铁律】：顶部单饰排版后跨骑气泡顶边 `y=60`（下缘 `y=66..92`）；上下贯通/延续破框主体则在顶区 `y=4..95` 与底区 `y=312..380` 保持饱满延伸，外边距收在 `x=14..466` 防切边、无细扁平直横条、无灰边、无文字。"
         ),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
-            f"请保持参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感插画{style_tag}。\n"
-            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富，核心角色与独立装饰图案（祥云、灯笼、花枝等）全部收束在左右 ≥8%–10% 安全留白以内，上下两端各留 15% 延伸背景以防机型裁切，绝不把独立图案切在左右边缘。\n"
+            f"请保持参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感双幕插画{style_tag}。\n"
+            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。\n"
+            f"【双幕五段式无黑框全屏黄金构图（已校准 2026 折叠态 + 下拉展开态）】：\n"
+            f"1. **0%–19.7%（顶部 20% 下拉顶幕彩蛋区）**：绘制绚丽天空、飞檐、祥云、彩虹或飘散彩蛋——微信未下拉时此区自动隐藏在屏外，用户下拉全屏后完整丝滑揭示（实机顶部全屏展开，无黑框遮挡）；\n"
+            f"2. **19.7%–28.0%（未下拉顶部柔和留白带）**：保持轻盈通透的背景延伸（天空/云海/渐层），**推荐主角头顶从 26%–30%（y=325..375）开始**，避免未下拉时主角顶边贴死屏幕最上沿；\n"
+            f"3. **26%–72%（未下拉首屏核心主舞台）**：将主角**眼嘴五官落在 32%–48% 黄金视窗**，全身道具与互动姿态饱满铺展至 `~72%`（左右独立图案收在 ≥8%–10% 安全留白 `x=60..690` 以内），确保未下拉第一眼即饱满完整且不被底弧 `72%–78.7%` 处的 `⌄` 胶囊压脸；\n"
+            f"4. **78.7%–100%（下拉底幕展开与品牌名区）**：自然铺设花草/台阶/地景氛围底纹至画布底边，在 `88%–95%` 居中留出相对均匀暗润/柔美底纹衬托白色品牌简称，绝不把核心图案硬切在画布边缘。\n"
             f"【绝对禁止（微信官方封面故事红线）】：严禁出现任何诱导用户操作的元素——包括手机/电脑截屏、状态栏、聊天界面、录屏边框、鼠标指针/鼠标手、手指点击图标、播放按钮/三角形播放键、进度条、指引箭头、假按钮框、“点击/关注/长按/领取”引导文案；同时严禁出现二维码、小程序码、条形码、微信号/联系方式、商品实物直拍硬广、促销文案、水印或未授权第三方 Logo。"
         ),
         "5_即梦Seedance_可灵Kling_3秒无缝循环视频提示词 (首帧=尾帧=定稿封面图)": (
             f"固定机位，镜头主体位置稳定不偏移裁切（locked static camera framing）。"
             f"{preset['video_extra']}画面保持纯艺术动态，严禁出现播放按钮、进度条、鼠标光标、指引箭头、手机录屏边框或水印。"
+        ),
+        "6_默认全配本地动静与有声工作流指令": (
+            "未另行指定精简项时，默认一键交付全套高冲击动静有声合规套件：\n"
+            "1. 主封面+三面破框挂件：`uv run scripts/hb.py split-shaped --bg <底图> --fg <前景> --out-dir build --prefix work --save-master-fg`\n"
+            "2. 右侧黄金窗直裁延续气泡破框：`uv run scripts/hb.py bubble-breakout build/work_fg_master_1053x1746.png build/work_bubble_pendant.png --cover build/work_cover.jpg`\n"
+            "3. 同频动态封面(MP4) + 24fps动态挂件(ZIP)：`uv run scripts/hb.py sync-motion --cover build/work_cover.jpg --pendant build/work_cover_pendant.png --out-dir build --prefix work`\n"
+            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/work_story.jpg && uv run scripts/hb.py story-audio build/work_story_bgm.wav --duration 9 --lufs -14 && uv run scripts/hb.py mux-audio <故事动图视频> build/work_story_bgm.wav build/work_story_dynamic.mp4`\n"
+            "5. 1:1 纯白3合1商业总览 + 全流程真机视频 + Gate 2 体检 + 纯净打包：\n"
+            "   `uv run scripts/hb.py preview --source-dir build --out-dir preview --prefix work && uv run scripts/hb.py preview-flow --source-dir build --out preview/work_full_flow.mp4 --frame iphone && uv run scripts/hb.py validate build/ && uv run scripts/hb.py package build/ --out-dir dist --prefer dynamic`"
         ),
     }
     if "subject_extra" in preset:

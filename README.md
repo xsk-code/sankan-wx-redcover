@@ -1,103 +1,148 @@
+<div align="center">
+
 # 三看·微信红包封面助手 (`sankan-wx-redcover`)
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](requirements.txt)
-[![Version](https://img.shields.io/badge/Release-v2.0.0-orange.svg)](CHANGELOG.md)
-[![CI](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml/badge.svg)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
+**一句话或一张图，让 AI 帮你做出能破框、会动、带配乐、直接能提审的微信红包封面**
 
-> **给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面。**
->
-> 微信红包封面全流程制作助手：精准避开官方禁区，本地直出动效、实机演示与提审素材包。支持 WorkBuddy / Claude Code / Cursor / Antigravity。
+[![Release](https://img.shields.io/badge/Release-v2.1.0-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3b82f6?style=flat-square)](requirements.txt)
+[![License](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/xsk-code/sankan-wx-redcover/ci.yml?style=flat-square&label=CI)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
 
-![全流程手机实机模拟演示：气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事](docs/showcase/full_flow_preview.gif)
+<br/>
 
-> 上图演示全程由内置本地脚本自动渲染，无需 AE 或付费视频模型；完整有声高清版见 [full_flow_preview.mp4](docs/showcase/full_flow_preview.mp4)。
+[能做出什么](#能做出什么) · [核心效果](#核心效果) · [怎么用](#怎么用) · [详细文档](#详细文档)
 
----
-
-## 它帮你省掉哪 3 件事？
-
-- **不翻车，少被驳回**：内置 2026 微信官方像素坐标与禁区体检，自动对位、抠图破框、打包纯净上传目录，告别文字压脸、露方角和反复返工。
-- **不花钱，也能出动效**：不用学 AE，也不烧付费视频模型，纯本地脚本直出 24fps 动态挂件、3D 光效动态封面和零版权有声封面故事。
-- **没上传，先看真机效果**：一键生成「聊天气泡 → 弹出拆红包 → 下拉看故事」手机全流程演示视频，看着顺眼再去提审。
-
-![AI 裸图翻车 vs 官方禁区诊断 vs Skill 修复对比](docs/showcase/compare_fail_vs_skill.jpg)
-
-<details>
-<summary>查看更多实机样式与本地动效</summary>
-
-![四款高冲击风格实机总览](docs/showcase/hero_4styles.jpg)
-
-![纯本地脚本动态效果：金光天使真扇翅 vs 暗夜赛博满屏拉丝烟花](docs/showcase/live_motion_dual.gif)
-
-![官方 1:1 UI 四景实机模拟总览](docs/showcase/preview_4in1_loupe.jpg)
-
-</details>
+</div>
 
 ---
 
-## 怎么用？
+## 能做出什么
 
-### 方式一：直接交给 AI（推荐 · WorkBuddy / Claude Code / Cursor 等）
+从静动态主封面、三面破框挂件、聊天气泡挂件，到带配乐的封面故事与可直接上传平台的全套物料，全部一站生成并按真实微信效果预览好再打包交给你。
 
-在 **WorkBuddy / SkillHub** 中搜索安装后直接使用；也可以把本仓库链接和你的想法发给任意 AI Agent，它会自动按工作流开工：
+![羊年治愈系列实测作品展示：金橘好运羊、草莓郁金香羊、蓝调海边烟花羊、奶油手账贴纸羊](docs/showcase/hero_4styles.jpg)
+
+| 金橘好运羊 | 草莓郁金香羊 | 蓝调海边烟花羊 | 奶油手账贴纸羊 |
+| :--- | :--- | :--- | :--- |
+| **气泡右透联动**<br/>小羊稳居气泡右侧清晰露脸，头冠和手中金橘从上下边无缝探出 | **柔波花环破框**<br/>顶边花拱和两侧藤蔓完整包角，气泡上下配抱草莓小羊与花簇 | **夜景拉丝烟花**<br/>自带动态闪烁烟花挂件环绕卡片，与仙女棒微光同步循环 | **多巴胺手账风**<br/>立体小羊贴纸趴在封面上，封面故事不下拉也能看全萌态 |
+
+---
+
+## 核心效果
+
+### 1. 主图与聊天气泡真正联动，不压脸、不生硬
+
+告别发红包时气泡只剩纯色或文字盖住主角脸的尴尬：画面主角刚好落在气泡右侧清晰透出的位置，祝福语不挡脸，头饰和手里抱的装饰还能直接从气泡上下边缘自然伸出来。
+
+![金橘好运羊三合一实机效果展示：三面破框拆红包页、气泡上下无缝破框与封面故事](docs/showcase/preview_4in1_loupe.jpg)
+
+### 2. 不用学 AE，免费自动出动效与配乐
+
+不用折腾专业剪辑软件，也不用烧钱用视频大模型：发出去就会动的三面破框挂件、带氛围微光的动态封皮，以及自带治愈配乐的封面故事一次配齐，还能直接看一遍在手机上的完整点开流程。
+
+<div align="center">
+<table>
+  <tr>
+    <td align="center" width="42%">
+      <img src="docs/showcase/full_flow_preview.gif" alt="手机真机点开红包全流程效果演示" width="260" />
+    </td>
+    <td align="center" width="58%">
+      <img src="docs/showcase/live_motion_dual.gif" alt="草莓郁金香羊与蓝调海边烟花羊动态破框同步演示" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <b>手机点开全流程实况</b><br/>
+      气泡弹出 → 破框拆红包 → 转动「開」字 → 下拉看有声故事 · <a href="docs/showcase/full_flow_preview.mp4">高清有声版</a>
+    </td>
+    <td align="center">
+      <b>会动的破框花环与烟花</b><br/>
+      花瓣轻摆、烟花闪烁与主封面动态同频循环，流畅不卡顿
+    </td>
+  </tr>
+</table>
+</div>
+
+### 3. 告别常见翻车：不露方角、不被遮挡
+
+常见 AI 生图直接拿来做封面，很容易在花环边露出两个难看方角、气泡挂件变成生硬小方块、或者故事顶部的元素被挡住；这套工具在生成阶段就把这些问题避开，直接对标真实手机呈现。
+
+![常见翻车效果与助手成品效果对比](docs/showcase/compare_fail_vs_skill.jpg)
+
+### 4. 双幕封面故事：不下拉就好看，下拉更有惊喜
+
+好友点进红包详情还没下拉时，主角小羊已经完整站在画面正中，不会截头切脚；轻轻往下拉展开全屏，顶部枝头和底部花路随之完整铺开。
+
+<div align="center">
+  <img src="docs/showcase/story_fold_compare.jpg" alt="封面故事未下拉与下拉展开全屏效果对比" width="88%" />
+</div>
+
+---
+
+## 怎么用
+
+### 直接交给 AI 帮你做（推荐）
+
+在 **WorkBuddy / SkillHub** 搜索安装本助手，或直接把本仓库地址和你的想法发给 Claude Code / Cursor / Antigravity / Codex，它就会全自动帮你画图、配动效、做完预览打包交给你：
 
 ```text
 请先学习这个开源 Skill 仓库：https://github.com/xsk-code/sankan-wx-redcover
 
-帮我做一套「暴富柴犬扭蛋机」破框动态微信红包封面：
-顶部一只毛绒小柴犬扒边探头，主图做成红白糖果扭蛋机，让「開」字刚好落在旋钮上，
-用本地脚本加上免费动效并补齐聊天气泡挂件，
-做好手机全流程预览和体检后再打包交给我。
+帮我做一套「金橘好运羊」三面破框动态微信红包封面，祝福语用「大吉大利」：
+1. 主封面走温柔油画棒绘本风，左下放装满金橘的小竹篮，主角小羊戴着红金蝴蝶结、抱紧金橘站在画面右侧，确保聊天发出去时气泡右侧能清晰露出小羊笑脸，头上和手里的金橘还能从气泡上下破框伸出来；
+2. 配齐动态封面、会轻柔飘动的花环破框挂件，以及同款小羊带配乐的封面故事；
+3. 做好手机全流程预览图和视频让我看看，确认合规没问题再整理成上传包交给我。
 ```
 
-> **环境小提示**：做静态封面、破框异形挂件、24fps 动态挂件和 GIF 预览**不需要装 FFmpeg**；只有导出 MP4 动态封面或有声故事视频时才需要 `ffmpeg`。
-
-### 方式二：本地命令行 / 环境准备
-
 <details>
-<summary>展开查看本地依赖安装与 CLI 用法</summary>
+<summary>开发者 / 本地命令行用法（展开查看）</summary>
 
-| 依赖项 | 是否必需 | 覆盖范围 |
+> 只做静态封面、三面破框挂件、动态挂件序列帧 ZIP 与 GIF 预览**无需安装 FFmpeg**；导出 MP4 动态封面或有声故事视频时才需要 `ffmpeg`。
+
+| 依赖项 | 是否必需 | 说明 |
 | :--- | :---: | :--- |
-| **Python `>= 3.10`** | 必需 | 全流程运行环境 |
-| **`uv`**（或 `pip install -r requirements.txt`） | 推荐 | 自动解析并安装核心 Python 依赖（精确锁定 `pillow==11.3.0` + `numpy==2.2.6`，**配乐合成也是纯 NumPy 实现，无需装任何 DAW/音源库**） |
-| **`ffmpeg`（含 `ffprobe`）** | 音视频必需 | 动态封面 MP4（`quick-video`/`living-cover`/`transcode-video`）、故事配乐混流进 MP4 / 导出 `.m4a`（`story-audio`/`mux-audio`）、1080p 预览及 MP4 音视频体检（`validate`）；静态图、挂件 ZIP、GIF 预览与纯 `.wav` 音频合成无需 `ffmpeg` |
-| **中文字体** | Linux 必需 | macOS/Windows 自带；Linux 建议装 `fonts-noto-cjk` 用于生成中文安全区与预览看板 |
+| **Python `>= 3.10`** | 必需 | 全流程核心运行环境 |
+| **`uv`**（或 `pip install -r requirements.txt`） | 推荐 | 自动解析精确锁定的 `pillow==11.3.0` + `numpy==2.2.6`（纯 NumPy 音频合成，无需 DAW/音源库） |
+| **`ffmpeg` / `ffprobe`** | 音视频必需 | 用于 `quick-video` / `living-cover` / `transcode-video` / `story-audio` / `mux-audio` / MP4 `validate` |
+| **中文字体** | Linux 必需 | macOS / Windows 自带；Linux 建议安装 `fonts-noto-cjk` 用于标注引导线与预览 UI |
 
 ```bash
-# 由用户按系统自行准备依赖（以下均为用户侧手动安装参考，不要求 AI 提权安装）
-brew install uv ffmpeg                              # macOS（Homebrew）
-winget install astral-sh.uv Gyan.FFmpeg             # Windows（winget）
-# Linux（Ubuntu / Debian 等）：请用户自行通过系统包管理器或官方静态包准备 uv、ffmpeg 与 fonts-noto-cjk 字体
+# 按系统自行准备环境依赖（macOS / Windows）
+brew install uv ffmpeg
+winget install astral-sh.uv Gyan.FFmpeg
 
-git clone --branch v2.0.0 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
-# 查看全部子命令（uv 会自动解析脚本内联依赖）
+# 查看完整命令手册
 uv run scripts/hb.py --help
 
-# 一键导出任意套件的全流程手机实机演示视频
-uv run scripts/hb.py preview-flow --source-dir <工作目录>/build --out preview/full_flow.mp4 --frame iphone
+# 从对齐主前景直裁生成 1:1 双破框气泡挂件 + 实机对比图
+uv run scripts/hb.py bubble-breakout raw/fg_aligned.png build/bubble_pendant.png \
+  --cover build/cover.jpg --greeting "大吉大利" --short-name "金橘好运羊"
+
+# 一键导出全套 1:1 商业 3 合 1 展板、双模式气泡、折叠对比与全流程实机视频
+uv run scripts/hb.py preview --cover build/cover.jpg --cover-pendant build/cover_pendant.png \
+  --bubble-pendant build/bubble_pendant.png --story build/story_1.jpg \
+  --out preview/suite_board.png --flow-mp4-out preview/full_flow.mp4 --flow-frame iphone
 ```
 
 </details>
 
 ---
 
-## 详细文档与能力清单
+## 详细文档
 
-- [SKILL.md](SKILL.md)：给 AI 看的完整工作流与全部子命令手册
-- [references/review-rules.md](references/review-rules.md)：微信红包封面官方审核红线、防诱导规范、证明材料与平台设定全手册
-- [references/wechat-spec.md](references/wechat-spec.md)：2026 微信红包封面全形态像素规范与禁区坐标
-- [references/prompt-playbook.md](references/prompt-playbook.md)：防 UI 污染、防露方角的分层提示词范式
-- [references/submission-checklist.md](references/submission-checklist.md)：前置资质与平台设定核对、内容合规自查、真机复查与常见驳回避坑清单
+- [SKILL.md](SKILL.md) — 完整制作流程与工具命令说明
+- [references/wechat-spec.md](references/wechat-spec.md) — 微信红包封面各尺寸、禁区与像素规范
+- [references/prompt-playbook.md](references/prompt-playbook.md) — AI 绘画分层与防翻车提示词指南
+- [references/review-rules.md](references/review-rules.md) — 官方审核规范与材料要求
+- [references/submission-checklist.md](references/submission-checklist.md) — 提审前复查与避坑清单
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
----
+### 开源协议与免责声明
 
-## 开源协议与免责声明
-
-- 本仓库源代码、1:1 原创程序化预览 UI 渲染器、提示词模板与文档全部基于 [MIT License](LICENSE) 开源（不捆绑任何微信官方图像文件，详见 [NOTICE](NOTICE)）。
+- 本仓库源代码、程序化预览 UI 渲染器、提示词模板与文档基于 [MIT License](LICENSE) 开源（不捆绑任何微信官方图像素材，详见 [NOTICE](NOTICE)）。
 - 本项目为独立社区开源工具，**与腾讯公司及微信团队无任何官方关联或背书**，“微信”“微信红包封面”及相关商标归腾讯公司所有。
-- 本工具仅提供规格体检、本地动效渲染、离线 UI 预览与纯净素材打包等工程辅助；最终审核标准与结果以微信红包封面开放平台为准。
+- 本工具仅提供规格体检、本地动效渲染、离线预览与打包辅助；最终审核结果以微信红包封面开放平台为准。

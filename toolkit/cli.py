@@ -19,12 +19,14 @@ from .audio_ops import (
 from .image_ops import (
     PROMPT_STYLE_CHOICES,
     assemble_modular_pendant,
+    build_bubble_link_guide,
     build_gpt_layered_prompts,
     diagnose_pendant_violations,
     export_bubble_pendant,
     export_cover_pendant,
     export_static_cover,
     export_story_image,
+    extract_bubble_breakout_pendant,
     generate_alignment_guides,
     prepare_pendant_from_raw,
     split_layered_shaped_master,
@@ -124,16 +126,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_prep.add_argument(
         "--layout",
-        choices=["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top", "bubble_through", "bubble_wrap"],
+        choices=["auto", "keep", "top_center", "three_sided", "wings_wrap", "bubble_top", "bubble_through", "bubble_wrap", "bubble_linked"],
         default="auto",
-        help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰) | bubble_through(气泡上下贯通破框) | bubble_wrap(气泡上下双元件成对破框)",
+        help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰) | bubble_through(气泡上下贯通破框) | bubble_wrap(气泡上下双元件成对破框) | bubble_linked(保坐标一体穿框联动，对齐bubble-link-guide底版)",
     )
-    p_prep.add_argument("--bottom", default=None, help="仅 bubble_wrap 模式下可选：独立的底部破框元件图路径")
+    p_prep.add_argument("--bottom", default=None, help="仅 bubble_wrap / bubble_linked 模式下可选：独立的底部破框元件图路径")
+    p_prep.add_argument("--cover", default=None, help="仅 bubble_linked 模式下可选：联动锚定的 957x1278 主封面路径")
     p_prep.add_argument(
         "--bubble-seam-feather",
         type=int,
         default=-1,
-        help="仅 bubble_through 模式：气泡内缘禁区接缝羽化像素，-1=自动 12px/6px",
+        help="仅 bubble_through / bubble_linked 模式：气泡内缘禁区接缝羽化像素，-1=自动 12px/6px",
     )
     p_prep.add_argument("--scale", type=float, default=1.0, help="缩放系数（默认 1.0）")
     p_prep.add_argument("--dx", type=int, default=0, help="水平微调像素（默认 0）")
@@ -178,6 +181,55 @@ def main(argv: list[str] | None = None) -> int:
     p_asm.add_argument("--side-overlap", type=float, default=0.14, help="侧边相邻独立元件纵向搭接比例（0.0~0.45，默认 0.14）")
     p_asm.add_argument("--no-taper", action="store_true", help="关闭侧边最末 2 枚元件的渐细收尾缩放")
     p_asm.add_argument("--outer-margin", type=int, default=8, help="外围画布安全留白像素（默认 8，留足 86px 侧边合规通道）")
+
+    # 4d. bubble-link-guide
+    p_blg = sub.add_parser(
+        "bubble-link-guide",
+        help="从主封面反推生成 1:1 对齐的 480x384 气泡联动对齐底版与 750x384 实机参考图（用于一体穿框联动挂件）",
+    )
+    p_blg.add_argument("cover", help="主封面路径 (957x1278)")
+    p_blg.add_argument("--out-dir", required=True, help="输出参考图目录")
+    p_blg.add_argument("--prefix", default="bubble", help="输出文件名前缀（默认 bubble）")
+    p_blg.add_argument(
+        "--bubble-crop-y-ratio",
+        type=float,
+        default=0.503,
+        help="主封面纵向裁切比例 0.0~1.0（默认 0.503，对应真机 y≈36.8%%~63.7%%）",
+    )
+    p_blg.add_argument("--greeting", default="恭喜发财，大吉大利", help="参考气泡预览祝福语")
+    p_blg.add_argument("--short-name", default="", help="可选：参考气泡右下角封面简称 (≤8字)")
+
+    # 4e. bubble-breakout
+    p_bb = sub.add_parser(
+        "bubble-breakout",
+        help="【直裁延续破框首选】将 957x1278 或 1053x1746 主前景按 2x 实机气泡坐标直接投影提取顶/底破框元素 (480x384)",
+    )
+    p_bb.add_argument("fg", help="对齐的主前景层路径 (957x1278 或 1053x1746)")
+    p_bb.add_argument("output", help="输出 480x384 合规透明 PNG 路径")
+    p_bb.add_argument(
+        "--bg-mode",
+        choices=["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"],
+        default="auto",
+        help="背景抠除模式（默认 auto）",
+    )
+    p_bb.add_argument("--bubble-crop-y-ratio", type=float, default=0.503, help="与预览对齐的纵向裁切比例（默认 0.503）")
+    p_bb.add_argument("--seam-feather-top", type=int, default=12, help="气泡顶内缘 y=60 往下余弦渐隐像素（默认 12）")
+    p_bb.add_argument("--seam-feather-bottom", type=int, default=12, help="气泡底内缘 y=324 往上余弦渐隐像素（默认 12）")
+    p_bb.add_argument("--squeeze-power", type=float, default=1.8, help="边缘轻度非线性收束指数 1.0~2.0（默认 1.8）")
+    p_bb.add_argument("--top-overlay", default=None, help="可选：顶部叠加装饰路径（如迷你顶标/横幅）")
+    p_bb.add_argument("--top-scale", type=float, default=1.0, help="top-overlay 缩放系数")
+    p_bb.add_argument("--top-dx", type=int, default=0, help="top-overlay 水平偏移 px")
+    p_bb.add_argument("--top-dy", type=int, default=0, help="top-overlay 垂直偏移 px")
+    p_bb.add_argument("--top-max-h", type=int, default=74, help="top-overlay 最大高度 px（默认 74）")
+    p_bb.add_argument("--top-anchor-y", type=int, default=4, help="top-overlay 顶边起始 y（默认 4）")
+    p_bb.add_argument("--bottom-overlay", default=None, help="可选：底部叠加装饰路径（如独立底台/金珠/飞钞）")
+    p_bb.add_argument("--bottom-scale", type=float, default=1.0, help="bottom-overlay 缩放系数")
+    p_bb.add_argument("--bottom-dx", type=int, default=0, help="bottom-overlay 水平偏移 px")
+    p_bb.add_argument("--bottom-dy", type=int, default=0, help="bottom-overlay 垂直偏移 px")
+    p_bb.add_argument("--bottom-max-h", type=int, default=66, help="bottom-overlay 最大高度 px（默认 66）")
+    p_bb.add_argument("--cover", default=None, help="可选：同步生成 750x384 合成实机对比预览图的主封面路径")
+    p_bb.add_argument("--greeting", default="恭喜发财，大吉大利", help="校验图气泡祝福语")
+    p_bb.add_argument("--short-name", default=None, help="校验图气泡右下简称 (≤8字)")
 
     # 5. diagnose-pendant
     p_diag = sub.add_parser("diagnose-pendant", help="扫描异形挂件官方不可编辑禁区越界像素并输出品红标红诊断图")
@@ -235,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     p_split.add_argument("--side-width", type=int, default=84, help="侧边单元素宽度 px（默认 84，最大 84）")
     p_split.add_argument("--bubble-src", default=None, help="可选：独立 1:1 气泡徽章原图路径")
     p_split.add_argument("--bubble-out", default=None, help="可选：同步导出 480x384 气泡挂件 PNG 路径")
+    p_split.add_argument("--save-master-fg", action="store_true", help="同步导出对齐的 1053x1746 前景母版供 bubble-breakout 直裁衔接")
     p_split.add_argument(
         "--bubble-layout",
         choices=["bubble_top", "bubble_through", "bubble_wrap"],
@@ -415,8 +468,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument(
         "--bubble-crop-y-ratio",
         type=float,
-        default=0.48,
-        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.48，对应真机 y≈32%%~64%%）",
+        default=0.503,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.503，对应真机 y≈36.8%%~63.7%%）",
     )
     p_prev.add_argument("--out", required=True, help="输出总览预览图路径")
     p_prev.add_argument("--gif-out", help="可选：动态拆红包预览 GIF 输出路径")
@@ -463,8 +516,8 @@ def main(argv: list[str] | None = None) -> int:
     p_flow.add_argument(
         "--bubble-crop-y-ratio",
         type=float,
-        default=0.48,
-        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.48，对应真机 y≈32%%~64%%）",
+        default=0.503,
+        help="聊天气泡底图取自封面图的纵向裁切位置比例 0.0~1.0（默认 0.503，对应真机 y≈36.8%%~63.7%%）",
     )
     p_flow.add_argument(
         "--preset",
@@ -571,9 +624,48 @@ def main(argv: list[str] | None = None) -> int:
             outer_margin=args.outer_margin,
             bottom_src_path=args.bottom,
             bubble_seam_feather=args.bubble_seam_feather,
+            cover_path=args.cover,
         )
         _print_json(res)
         if res.get("passed") is False or res.get("geometry_error"):
+            return 1
+    elif args.cmd == "bubble-link-guide":
+        _print_json(
+            build_bubble_link_guide(
+                args.cover,
+                args.out_dir,
+                prefix=args.prefix,
+                bubble_crop_y_ratio=args.bubble_crop_y_ratio,
+                greeting=args.greeting,
+                short_name=args.short_name,
+            )
+        )
+    elif args.cmd == "bubble-breakout":
+        res = extract_bubble_breakout_pendant(
+            args.fg,
+            args.output,
+            bg_mode=args.bg_mode,
+            bubble_crop_y_ratio=args.bubble_crop_y_ratio,
+            seam_feather_top=args.seam_feather_top,
+            seam_feather_bottom=args.seam_feather_bottom,
+            squeeze_power=args.squeeze_power,
+            top_overlay=args.top_overlay,
+            top_scale=args.top_scale,
+            top_dx=args.top_dx,
+            top_dy=args.top_dy,
+            top_max_h=args.top_max_h,
+            top_anchor_y=args.top_anchor_y,
+            bottom_overlay=args.bottom_overlay,
+            bottom_scale=args.bottom_scale,
+            bottom_dx=args.bottom_dx,
+            bottom_dy=args.bottom_dy,
+            bottom_max_h=args.bottom_max_h,
+            cover_path=args.cover,
+            greeting=args.greeting,
+            short_name=args.short_name,
+        )
+        _print_json(res)
+        if res.get("passed") is False:
             return 1
     elif args.cmd == "assemble-pendant":
         res = assemble_modular_pendant(
@@ -633,6 +725,7 @@ def main(argv: list[str] | None = None) -> int:
             bubble_out=args.bubble_out,
             bubble_layout=args.bubble_layout,
             bubble_bottom_src=args.bubble_bottom,
+            save_master_fg=args.save_master_fg,
         )
         _print_json(res)
         return 0 if res.get("passed", True) else 1
