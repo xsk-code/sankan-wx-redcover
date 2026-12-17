@@ -969,38 +969,62 @@ def cutout_solid_background(
 def check_pendant_corner_coverage(img: Image.Image) -> dict:
     """
     Detect the classic 'bare rectangular corner' defect on 1053x1746 WeChat cover pendants:
-    WeChat cards always have solid top corners at (48, 114) and (1005, 114). If a wide top arch
-    or 3-sided frame spans across the top/sides yet leaves those two corners bare, emit a clear warning.
+    WeChat cards always have solid top corners at (48, 114) and (1005, 114).
+    - Hard error (`bare_corner_error`): fires when a pendant has side frames (`has_sides`)
+      or reaches across the card's top corners (`reaches_card_corners`) yet leaves either
+      top corner bare (<18% coverage).
+    - Non-blocking warning (`bare_corner_warning`): fires for centered wide toppers without
+      sides that do not reach the card corners.
     """
     rgba = img.convert("RGBA")
     if rgba.size != COVER_PENDANT_SIZE:
-        return {"is_wide_or_frame": False, "left_corner_pct": 0.0, "right_corner_pct": 0.0, "bare_corner_warning": None}
+        return {
+            "is_wide_or_frame": False,
+            "requires_corner_wrap": False,
+            "left_corner_pct": 0.0,
+            "right_corner_pct": 0.0,
+            "bare_corner_warning": None,
+            "bare_corner_error": None,
+        }
 
     alpha = np.asarray(rgba, dtype=np.uint8)[:, :, 3]
     top_band = alpha[:340, :] > 45
     cols_hit = np.where(top_band.any(axis=0))[0]
-    span_w = int(cols_hit[-1] - cols_hit[0]) if len(cols_hit) > 1 else 0
+    x_min = int(cols_hit[0]) if len(cols_hit) > 1 else 0
+    x_max = int(cols_hit[-1]) if len(cols_hit) > 1 else 0
+    span_w = (x_max - x_min) if len(cols_hit) > 1 else 0
     has_sides = (int(np.count_nonzero(alpha[350:1200, :82] > 45)) > 300) and (
         int(np.count_nonzero(alpha[350:1200, 971:] > 45)) > 300
     )
-    is_wide_or_frame = has_sides or (span_w > 530)
-
     card = REDPACKET_CARD_IN_PENDANT_RECT
+    reaches_card_corners = (len(cols_hit) > 1) and (x_min <= card.x + 12) and (x_max >= card.right - 12)
+    is_wide_or_frame = has_sides or (span_w > 530)
+    requires_corner_wrap = has_sides or reaches_card_corners
+
     l_cov = round(float(np.mean(alpha[card.y:card.y + 50, card.x:card.x + 64] > 45)) * 100.0, 1)
     r_cov = round(float(np.mean(alpha[card.y:card.y + 50, card.right - 64:card.right] > 45)) * 100.0, 1)
 
     warn = None
-    if is_wide_or_frame and (l_cov < 18.0 or r_cov < 18.0):
-        warn = (
+    err = None
+    if requires_corner_wrap and (l_cov < 18.0 or r_cov < 18.0):
+        err = (
             f"检测到宽幅/三面挂件在红包左右顶角覆盖稀疏（左角 {l_cov}% / 右角 {r_cov}%），"
-            "实机拆红包页可能在弧线外侧露出两个尴尬空白方角！建议改用 `prep-pendant --layout wings_wrap` 全包两顶角，"
-            "或烟花类改用 `animate-pendant none ... --motion firework_burst`。"
+            "实机拆红包页可能在弧线外侧露出两个尴尬空白方角！请改用 `assemble-pendant --corner ...` 或 "
+            "`prep-pendant --layout wings_wrap` 全包两顶角，烟花类请用 `animate-pendant none ... --motion firework_burst`。"
+        )
+        warn = err
+    elif is_wide_or_frame and (l_cov < 18.0 or r_cov < 18.0):
+        warn = (
+            f"提醒：居中宽顶饰（跨度 {span_w}px）未延伸包覆红包左右顶角（左角 {l_cov}% / 右角 {r_cov}%）；"
+            "若仅做居中顶部横幅可忽略，若希望三面全包框请改用 `assemble-pendant` 或 `wings_wrap` 包覆两顶角。"
         )
     return {
         "is_wide_or_frame": is_wide_or_frame,
+        "requires_corner_wrap": requires_corner_wrap,
         "left_corner_pct": l_cov,
         "right_corner_pct": r_cov,
         "bare_corner_warning": warn,
+        "bare_corner_error": err,
     }
 
 
@@ -2520,6 +2544,88 @@ def extract_bubble_breakout_pendant(
     return info
 
 
+def _apply_wings_wrap_corner_caps(
+    canvas: Image.Image,
+    cropped: Image.Image,
+    mx: int,
+    mt: int,
+    mb: int,
+    dx: int,
+    dy: int,
+) -> None:
+    """Wrap both top card corners (48,114) & (1005,114) cleanly with feathered shoulder caps."""
+    cw_s, ch_s = cropped.size
+    l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.40), int(ch_s * 0.40)))
+    sh_bbox = l_shoulder.getbbox()
+    if sh_bbox:
+        l_shoulder = l_shoulder.crop(sh_bbox)
+    sh_alpha = np.asarray(l_shoulder.convert("RGBA"), dtype=np.uint8)[:, :, 3] if sh_bbox else np.zeros((1, 1), dtype=np.uint8)
+    top_left_fill = float(np.mean(sh_alpha[: max(1, sh_alpha.shape[0] // 2), : max(1, sh_alpha.shape[1] // 2)] > 45))
+
+    if (not sh_bbox) or (top_left_fill < 0.35):
+        full_a = np.asarray(cropped.convert("RGBA"), dtype=np.uint8)[:, :, 3]
+        sub_h = max(1, int(ch_s * 0.65))
+        sub_w = max(1, int(cw_s * 0.50))
+        ys_d, xs_d = np.where(full_a[:sub_h, :sub_w] > 120)
+        if len(xs_d) == 0:
+            if not sh_bbox:
+                return
+        else:
+            cx_d = int(np.percentile(xs_d, 35))
+            cy_d = int(np.percentile(ys_d, 35))
+            rx_d = max(24, cw_s // 6)
+            ry_d = max(24, ch_s // 5)
+            x0_d = max(0, cx_d - rx_d)
+            y0_d = max(0, cy_d - ry_d)
+            x1_d = min(cw_s, x0_d + 2 * rx_d)
+            y1_d = min(ch_s, y0_d + 2 * ry_d)
+            l_shoulder = cropped.crop((x0_d, y0_d, x1_d, y1_d))
+            b2 = l_shoulder.getbbox()
+            if not b2:
+                return
+            l_shoulder = l_shoulder.crop(b2)
+
+    sh_arr = np.array(l_shoulder.convert("RGBA"), dtype=np.float32)
+    sh_h, sh_w = sh_arr.shape[:2]
+    fw_cap = max(4, int(round(sh_w * 0.24)))
+    fh_cap = max(4, int(round(sh_h * 0.24)))
+    if fw_cap < sh_w:
+        sh_arr[:, -fw_cap:, 3] *= np.linspace(1.0, 0.0, fw_cap, dtype=np.float32)[None, :]
+    if fh_cap < sh_h:
+        sh_arr[-fh_cap:, :, 3] *= np.linspace(1.0, 0.0, fh_cap, dtype=np.float32)[:, None]
+    # Soften outer edges slightly so synthetic caps never exhibit hard guillotine borders
+    edge_soft = min(6, sh_w // 6, sh_h // 6)
+    if edge_soft >= 2:
+        sh_arr[:, :edge_soft, 3] *= np.linspace(0.0, 1.0, edge_soft, dtype=np.float32)[None, :]
+        sh_arr[:edge_soft, :, 3] *= np.linspace(0.0, 1.0, edge_soft, dtype=np.float32)[:, None]
+
+    l_shoulder_soft = Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8))
+    l_cap = l_shoulder_soft.resize((220, 220), Image.Resampling.LANCZOS).rotate(
+        12, resample=Image.Resampling.BICUBIC, expand=True
+    )
+    if l_cap.height > 265:
+        scale_h = 265.0 / float(l_cap.height)
+        l_cap = l_cap.resize(
+            (max(4, int(round(l_cap.width * scale_h))), 265),
+            Image.Resampling.LANCZOS,
+        )
+    r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+
+    cap_a = np.asarray(l_cap, dtype=np.uint8)[:, :, 3]
+    cys, cxs = np.where(cap_a > 45)
+    ocx = int(cxs.mean()) if len(cxs) else l_cap.width // 2
+    ocy = int(cys.mean()) if len(cys) else l_cap.height // 2
+
+    target_lx = REDPACKET_CARD_IN_PENDANT_RECT.x + 30 - ocx + dx
+    lx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - l_cap.width, target_lx))
+    rx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - r_cap.width, COVER_PENDANT_SIZE[0] - lx - r_cap.width))
+    max_safe_y = max(mt, min(COVER_PENDANT_SIZE[1] - mb - l_cap.height, COVER_PENDANT_FORBIDDEN_RECT.y - l_cap.height))
+    target_cy = REDPACKET_CARD_IN_PENDANT_RECT.y + 24 - ocy + dy
+    cap_y = max(mt, min(max_safe_y, target_cy))
+    _safe_alpha_composite(canvas, l_cap, lx, cap_y)
+    _safe_alpha_composite(canvas, r_cap, rx, cap_y)
+
+
 def prepare_pendant_from_raw(
     src_path: Path | str,
     out_path: Path | str,
@@ -2793,25 +2899,7 @@ def prepare_pendant_from_raw(
                 if eff_layout == "wings_wrap":
                     cc = check_pendant_corner_coverage(canvas)
                     if cc["left_corner_pct"] < 45.0 or cc["right_corner_pct"] < 45.0:
-                        cw_s, ch_s = cropped.size
-                        l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.36), int(ch_s * 0.30)))
-                        if l_shoulder.getbbox():
-                            sh_arr = np.array(l_shoulder.convert("RGBA"), dtype=np.float32)
-                            sh_h, sh_w = sh_arr.shape[:2]
-                            fw_cap = max(4, int(round(sh_w * 0.24)))
-                            fh_cap = max(4, int(round(sh_h * 0.24)))
-                            sh_arr[:, -fw_cap:, 3] *= np.linspace(1.0, 0.0, fw_cap, dtype=np.float32)[None, :]
-                            sh_arr[-fh_cap:, :, 3] *= np.linspace(1.0, 0.0, fh_cap, dtype=np.float32)[:, None]
-                            l_shoulder_soft = Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8))
-                            l_cap = l_shoulder_soft.resize((260, 280), Image.Resampling.LANCZOS).rotate(
-                                12, resample=Image.Resampling.BICUBIC, expand=True
-                            )
-                            r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                            lx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - l_cap.width, mx + 4 + dx))
-                            rx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - r_cap.width, COVER_PENDANT_SIZE[0] - mx - 4 - r_cap.width + dx))
-                            cap_y = max(mt, min(COVER_PENDANT_SIZE[1] - mb - l_cap.height, mt + 6 + dy))
-                            _safe_alpha_composite(canvas, l_cap, lx, cap_y)
-                            _safe_alpha_composite(canvas, r_cap, rx, cap_y)
+                        _apply_wings_wrap_corner_caps(canvas, cropped, mx, mt, mb, dx, dy)
             else:
                 max_w = COVER_PENDANT_SIZE[0] - 2 * mx
                 max_h = COVER_PENDANT_SIZE[1] - mt - mb
@@ -2829,25 +2917,7 @@ def prepare_pendant_from_raw(
 
                 # Wrap both top card corners without overflowing the canvas.
                 if eff_layout == "wings_wrap":
-                    cw_s, ch_s = cropped.size
-                    l_shoulder = cropped.crop((int(cw_s * 0.02), int(ch_s * 0.01), int(cw_s * 0.36), int(ch_s * 0.30)))
-                    if l_shoulder.getbbox():
-                        sh_arr = np.array(l_shoulder.convert("RGBA"), dtype=np.float32)
-                        sh_h, sh_w = sh_arr.shape[:2]
-                        fw_cap = max(4, int(round(sh_w * 0.24)))
-                        fh_cap = max(4, int(round(sh_h * 0.24)))
-                        sh_arr[:, -fw_cap:, 3] *= np.linspace(1.0, 0.0, fw_cap, dtype=np.float32)[None, :]
-                        sh_arr[-fh_cap:, :, 3] *= np.linspace(1.0, 0.0, fh_cap, dtype=np.float32)[:, None]
-                        l_shoulder_soft = Image.fromarray(np.clip(sh_arr, 0, 255).astype(np.uint8))
-                        l_cap = l_shoulder_soft.resize((260, 280), Image.Resampling.LANCZOS).rotate(
-                            12, resample=Image.Resampling.BICUBIC, expand=True
-                        )
-                        r_cap = l_cap.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-                        lx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - l_cap.width, mx + 4 + dx))
-                        rx = max(mx, min(COVER_PENDANT_SIZE[0] - mx - r_cap.width, COVER_PENDANT_SIZE[0] - mx - 4 - r_cap.width + dx))
-                        cap_y = max(mt, min(COVER_PENDANT_SIZE[1] - mb - l_cap.height, mt + 6 + dy))
-                        _safe_alpha_composite(canvas, l_cap, lx, cap_y)
-                        _safe_alpha_composite(canvas, r_cap, rx, cap_y)
+                    _apply_wings_wrap_corner_caps(canvas, cropped, mx, mt, mb, dx, dy)
 
     # Smooth directional vertical & side feather only when the frame wasn't already non-destructively fitted
     auto_f_top = 0 if hollow_frame_fitted else (44 if eff_layout in ("three_sided", "wings_wrap") else 0)
@@ -3852,6 +3922,10 @@ PROMPT_STYLE_CHOICES = (
     "angel_wings",
     "dreamy_3d",
     "studio_3d",
+    "guofeng",
+    "minimal_elegant",
+    "cyber_edm",
+    "cute_healing",
 )
 
 PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
@@ -3870,6 +3944,70 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "video_extra": (
             "固定机位，画面充满生机与节日爆发力：主角开心眨眼、欢快挥手招财，背景中漫天 3D 立体金箔与暖金光斑由远及近扑面飞扬闪烁，"
             "一道柔和的流金光波划过主体，首尾动作衔接自然形成无缝循环。"
+        ),
+    },
+    "guofeng": {
+        "label": "东方国风 / 宋韵工笔烫金",
+        "default_colors": "传统朱砂红、古法鎏金、远山黛青与温润宣纸米白",
+        "cover_extra": (
+            "1. 【东方美学工笔/新中式构图】：采用细腻工笔线描、绢帛或宣纸肌理搭配古法局部烫金工艺，色泽雅致温润；\n"
+            "2. 画面顶部 37% 保持沉静统一的朱砂或远山黛青留白与极微暗纹（不堆砌繁复花纹），确保顶部微信白色文字高反差清晰；\n"
+            "3. 核心主体与祥云/花枝/瑞兽安排在纵向 38%~82% 黄金区，线条与衣袂飘带保留呼吸感，下端自然延伸至底边避开 98.4%「開」字圆心；"
+        ),
+        "pendant_extra": (
+            "与主图同源工笔烫金风格的东方祥云顶冠、对称折枝花鸟或云纹 L 形转角与独立侧边卷草小单元（可用 assemble-pendant 1:1 无畸变拼装，或 split-shaped 与主图连体跨界接力）"
+        ),
+        "bubble_extra": "一枝清雅烫金折梅/祥云纹或东方瑞兽迷你角饰，线条干净温润，在深浅聊天气泡均极具东方高级感",
+        "video_extra": (
+            "固定机位，古法流金细粉沿工笔衣袂与花枝缓缓升腾飘浮，暖润宣纸微光流转闪烁，主角神态端庄微动，首尾丝滑无缝循环。"
+        ),
+    },
+    "minimal_elegant": {
+        "label": "极简素雅 / 克制高定留白",
+        "default_colors": "正朱砂红、微暖宣纸白、深墨黛或哑光香槟金",
+        "cover_extra": (
+            "1. 【少即是多的克制高定留白】：整幅画面至少保留 45% 以上纯净负空间与细腻特种纸/丝绸肌理，绝不塞满繁杂装饰；\n"
+            "2. 顶部 37% 完全纯净平整，让微信白色昵称与祝福语宛如高定烫银印刷般高级清晰；\n"
+            "3. 唯一点睛主体或极简线条/书法意象稳落于黄金视窗区，色彩低饱和或纯正单色统御全局，底部留白平稳承托「開」按钮；"
+        ),
+        "pendant_extra": (
+            "极度克制的哑光金属微雕角饰、极简流线祥云眉饰或轻盈细枝挂件（若追求极致纯净，也可在蓝图中直接关闭挂件以保留素雅轮廓）"
+        ),
+        "bubble_extra": "一枚极简克制的细金线徽章或小巧压印纹样（轮廓利落、负空间充足），静谧高级且不显杂乱",
+        "video_extra": (
+            "固定机位，一道柔和克制的哑光香槟金呼吸光晕缓缓拂过纸墨肌理，极少许细微金尘如呼吸般明灭，整体沉静稳重、首尾无缝循环。"
+        ),
+    },
+    "cyber_edm": {
+        "label": "潮流电音 / 赛博霓虹狂欢",
+        "default_colors": "深午夜电光紫蓝、高饱和赛博青、电音品红与炽热霓虹金",
+        "cover_extra": (
+            "1. 【赛博电音派对高能舞台】：以深邃午夜电光紫蓝/暗黑舞台打底，主体自带高反差冷暖双色霓虹轮廓光（青蓝+洋红）与激光光束氛围；\n"
+            "2. 画面顶部 37% 保持深邃干净的暗夜紫蓝天空（仅边角微弱光斑散景），让微信白色文字高反差跳脱而出；\n"
+            "3. 核心主体聚焦于纵向 38%~82%，可结合声波光环、霓虹耳机/光效道具，底边延伸科技网格或舞台光线波纹直达画布底沿；"
+        ),
+        "pendant_extra": (
+            "高对比霓虹光环顶冠、对称赛博激光羽翼或程序化三面霓虹烟花（纯黑底方便 `--bg-mode black` 无灰边抠出发光渐变），两顶角饱满包覆零露方角"
+        ),
+        "bubble_extra": "高饱和电光霓虹小图标/发光脉冲徽章（纯黑底抠图保留流光边缘），在微信深浅模式聊天气泡同样炸裂醒目",
+        "video_extra": (
+            "固定机位，高能赛博霓虹轮廓光随节拍脉冲流转，激光束与霓虹光粒由深处朝前景高速律动穿行，主体动感稳固不糊脸，首尾无缝循环。"
+        ),
+    },
+    "cute_healing": {
+        "label": "萌趣治愈 / 手绘暖心绘本",
+        "default_colors": "蜜桃奶油白、暖阳杏黄、珊瑚柔红与柔和奶咖点缀",
+        "cover_extra": (
+            "1. 【温暖手绘绘本治愈感】：柔和粉蜡/水彩颗粒质感或圆润 Q 萌画风，角色比例圆润可爱、眼神温柔有感染力；\n"
+            "2. 顶部 37% 为柔和干净的奶油暖阳/浅珊瑚渐层背景，无杂乱笔触遮挡顶部白色昵称与祝福语；\n"
+            "3. 核心互动小场景置于纵向 38%~82% 黄金露出区（可向右透出窗偏移留出好表情），底部地面/毯子纹理顺滑延伸直达底沿；"
+        ),
+        "pendant_extra": (
+            "软萌可爱的顶部跨坐小爪/小花环/毛绒云朵挂件（轮廓圆润闭合、四周留白充足，压住顶边 y=114 不留黑缝）"
+        ),
+        "bubble_extra": "探出半个圆滚滚萌宠小脑袋配两只软萌小爪子或一颗小草莓/星星，造型简洁饱满，在聊天小气泡上治愈感满满",
+        "video_extra": (
+            "固定机位，温暖细碎的小星光与柔美奶油光斑轻轻漂浮，主体轻柔呼吸眨眼，氛围温馨治愈、首尾丝滑无缝循环。"
         ),
     },
     "packaging": {
@@ -4006,12 +4144,73 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
     },
 }
 
+_AESTHETIC_PROMPT_HINTS: dict[str, str] = {
+    "guofeng": "东方国风韵味、宋韵雅致构图与传统瑞意纹样（祥云/花枝/灯笼点缀），顶区沉静稳重衬托白字",
+    "minimal_elegant": "极简素雅高定气质，大面积克制留白与高级纸墨肌理，构图干净克制不堆砌",
+    "cyber_edm": "潮流电音派对与赛博霓虹狂欢氛围，强烈冷暖霓虹轮廓光、能量光环与高反差舞台纵深",
+    "cute_healing": "软萌治愈系温暖氛围，圆润可爱的角色神态、柔和暖光与治愈细节",
+    "luxury_dark_gold": "暗黑鎏金史诗级高对比光影，深邃暗调打底衬托锐利金属雕塑高光与神圣体积光",
+    "playful_creative": "趣味脑洞创意互动玩法（虚拟包装/展示窗/借位机关构思），色彩明快有网感与高停滑率",
+    "reference_lock": "严格锁定参考图原有的视觉风格、色彩体系、笔触材质与主角五官服饰特征",
+}
+
+_CRAFT_PROMPT_HINTS: dict[str, str] = {
+    "illustration_2d": "高精度 2D 艺术插画/手绘笔触，线条清晰流畅、色彩通透有层次",
+    "render_3d": "Octane / C4D 离线光线追踪级 3D 立体渲染，45° 柔光箱三点布光、清晰轮廓光与真实材质反射（非廉价低模）",
+    "physical_craft": "逼真实体手工微缩工艺质感（立体剪纸叠层/织锦刺绣/软陶羊毛毡/特种纸压纹），有真实物理阴影厚度",
+    "pixel_typography": "精良 16-bit 像素点阵或现代主义平面构成，边界锐利不糊边、几何秩序感强",
+    "photography": "电影感专业棚拍艺术摄影风格，柔美大光圈景深虚化、真实自然肤质/毛发纹理与通透光影",
+    "reference_lock": "忠实延续参考图本身的画面工艺与渲染媒介质感",
+}
+
+_COMPOSITION_PROMPT_HINTS: dict[str, str] = {
+    "golden_window": "单一统一透视大全身/半身构图，主角面部与核心动作安排进气泡右侧黄金窗 x=56%–95%, y=37%–64%，底部延伸直达底沿",
+    "open_button_interact": "底部纵向 86%–100%（圆心 y=98.4%）预留浅金环槽/封口贴/旋钮造型以借位承载微信原生「開」字按钮（切勿自绘「開」字）",
+    "minimal_zen": "强化负空间与极简视觉呼吸感，顶部 37% 完全纯净，主体克制居中偏下呈现",
+    "calligraphy_hero": "主图有机融入保风格手写/烫金艺术字祝愿（避开顶部 y=250..465 与底部弧线），保留字形笔画清晰与内孔干净",
+}
+
+_PENDANT_LAYOUT_HINTS: dict[str, str] = {
+    "top_relay": "采用顶部跨界连体（`split-shaped --layout top_relay`）：底图只画纯净氛围背景不重复画主角，前景在纯净黑/白底完整生成后于 y=114 跨界接力",
+    "three_sided_modular": "采用三面模块化 1:1 拼装（`assemble-pendant`）：请分别生成 1:1 顶冠、左上实心 L 形包角与 3:4 侧边小单元（切勿强行画整张压扁三面框）",
+    "full_wrap_relay": "采用顶+左右三面跨界连体包裹（`split-shaped --layout full_wrap`）：左右飘带/云翼跨 x=48/1005 接力主图且收束在红盖 y=1202 上方，红盖下段用 `--side` 收在 86px 通道",
+    "top_center": "采用顶部跨坐扒边独立挂件（`prep-pendant --layout top_center`）：主体紧凑跨坐 y=114 顶边中段，向上探出 40–90px",
+    "wings_wrap": "采用对称双翼包角（`prep-pendant --layout wings_wrap`）：双翼厚实羽肩必须完全包覆卡片左上 (48,114) 与右上 (1005,114) 两硬方角",
+    "firework_burst": "采用暗夜纯程序化真烟花（`animate-pendant none --motion firework_burst`）：禁止 AI 生成静态弧形顶部烟花，交由脚本程序化双出",
+    "none": "本次设计选择纯净普通封面（不做封面挂件），可跳过封面挂件生图步骤",
+}
+
+_BUBBLE_LAYOUT_HINTS: dict[str, str] = {
+    "breakout_dual": "优先采用同源直裁延续双破框（`hb.py bubble-breakout`），从对齐主前景按 2x 坐标投影并可选叠加全有机 `--bottom-overlay`",
+    "link_guide": "采用导图生长联动（`hb.py bubble-link-guide` + `--layout bubble_linked`），严禁顶部再画重复缩小的第二主角",
+    "top_badge": "采用 1:1 独立顶部迷你徽章（`prep-pendant --layout bubble_top`），紧贴跨骑 y=60 顶边",
+    "through": "采用 1:1/4:5 立式单图上下贯通破框（`prep-pendant --layout bubble_through`），自动清零 y=96..312",
+    "wrap_pair": "采用上下双元件成对破框（`prep-pendant --layout bubble_wrap --bottom ...`）",
+    "none": "本次设计不做气泡挂件，可跳过气泡挂件生图步骤",
+}
+
+_STORY_MODE_HINTS: dict[str, str] = {
+    "dual_scene_video": "以已定型的 A1 主视觉图为参考图，串行生成 3:5 双幕五段式故事图并转视频（支持有声卡点）",
+    "dual_scene_image": "以已定型的 A1 主视觉图为参考图，串行生成 3:5 双幕五段式高清静态故事图（≤300KB）",
+    "brand_story_video": "围绕品牌/IP 策划 3:5 竖屏叙事微片（≤15s、≤10MB，严格禁用任何诱导操作界面与假按钮）",
+    "gallery_images": "最多准备 5 张 750×1250 统一画风叙事图构成画廊，每张均严格避开诱导按钮与二维码",
+    "none": "本次设计不做封面故事，可跳过封面故事生图步骤",
+}
+
 
 def build_gpt_layered_prompts(
     mascot_desc: str,
     theme_desc: str = "新春招财喜庆国潮",
     color_palette: Optional[str] = None,
-    style: Literal["standard", "packaging", "obsidian_gold", "peek_interact", "night_firework", "angel_wings", "dreamy_3d", "studio_3d"] = "standard",
+    style: str = "standard",
+    *,
+    aesthetic: Optional[str] = None,
+    craft: Optional[str] = None,
+    composition: Optional[str] = None,
+    pendant_layout: Optional[str] = None,
+    bubble_layout: Optional[str] = None,
+    story_mode: Optional[str] = None,
+    has_reference: bool = False,
 ) -> dict[str, str]:
     """Generate anti-UI-pollution, anti-corner-gap, safe-zone-compliant prompts for full-suite cover creation."""
     preset = PROMPT_STYLE_PRESETS.get(style)
@@ -4021,10 +4220,45 @@ def build_gpt_layered_prompts(
     palette = color_palette or preset["default_colors"]
     style_tag = f"（风格范式：{preset['label']}）" if style != "standard" else ""
 
+    axis_notes: list[str] = []
+    if aesthetic:
+        hint = _AESTHETIC_PROMPT_HINTS.get(aesthetic)
+        if hint:
+            axis_notes.append(f"- 审美气质（{aesthetic}）：{hint}")
+    if craft:
+        hint = _CRAFT_PROMPT_HINTS.get(craft)
+        if hint:
+            axis_notes.append(f"- 画面工艺（{craft}）：{hint}")
+    if composition:
+        hint = _COMPOSITION_PROMPT_HINTS.get(composition)
+        if hint:
+            axis_notes.append(f"- 主图构图（{composition}）：{hint}")
+    if has_reference:
+        axis_notes.append(
+            "- 【参考图锁风与 A1 定妆锚点】：必须将用户提供的参考图直接作为视觉参考传入生图工具，先出 1 张主视觉定妆图 A1 让用户确认满意，再串行生成其余关联图层！"
+        )
+
+    axis_block = ("\n【3.0 双轴正交与构图指令】：\n" + "\n".join(axis_notes)) if axis_notes else ""
+    pendant_mode_note = (
+        f"\n【指定封面挂件方案（{pendant_layout}）】：{_PENDANT_LAYOUT_HINTS[pendant_layout]}"
+        if pendant_layout and pendant_layout in _PENDANT_LAYOUT_HINTS
+        else ""
+    )
+    bubble_mode_note = (
+        f"\n【指定气泡挂件方案（{bubble_layout}）】：{_BUBBLE_LAYOUT_HINTS[bubble_layout]}"
+        if bubble_layout and bubble_layout in _BUBBLE_LAYOUT_HINTS
+        else ""
+    )
+    story_mode_note = (
+        f"\n【指定封面故事形态（{story_mode}）】：{_STORY_MODE_HINTS[story_mode]}"
+        if story_mode and story_mode in _STORY_MODE_HINTS
+        else ""
+    )
+
     prompts = {
         "1_普通/视频底图_AI提示词 (支持附参考图)": (
             f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 竖版全画幅节庆插画原画{style_tag}（非手机界面、非卡片mockup）。\n"
-            f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。\n"
+            f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。{axis_block}\n"
             f"【严格构图与留白约束（已校准 2026 官方像素坐标）】：\n"
             f"{preset['cover_extra']}\n"
             f"4. 【聊天气泡右侧黄金透出窗法则（2026 双端一图通吃）】：微信实机气泡底色仅在最右侧 `x=60%~97%, y=36.8%~63.7%` 仅剩 23%~55% 极薄橙罩且无祝福语文字遮挡（中央 `x=35%~60%` 仍有 65%~93% 橙罩+白字！）。强烈建议将主角面部/花冠/核心道具（或右偏面朝左向左侧伸手/抛物的主角重心）布局在 `x=56%~95%, y=37%~64%`——头冠贴近 `y=37%`、底座/道具贴近 `y=64%`，上下 `y=30.6%~36.8%` 与 `63.7%~69.9%` 作为气泡挂件直接延续破框的接力带。\n"
@@ -4033,9 +4267,9 @@ def build_gpt_layered_prompts(
         ),
         "2_异形封面挂件组件_AI提示词 (透明底PNG，用于合成破框效果)": (
             f"请严格参考主画面风格，生成【纯透明/纯黑单色孤立背景】的破框装饰组件{style_tag}。\n"
-            f"【画面内容】：{preset['pendant_extra']}（主体设定：{mascot_desc}；风格：{theme_desc}；配色：{palette}）。\n"
+            f"【画面内容】：{preset['pendant_extra']}（主体设定：{mascot_desc}；风格：{theme_desc}；配色：{palette}）。{pendant_mode_note}\n"
             f"【先定裁切线再生图 · 防穿帮与零畸变铁律】：\n"
-            f"1. 【三面/云纹/花边框首选「模块化 1:1 零畸变元件组」】：微信官方侧边合法通道单侧最大仅 96px（扣除外边距约 86px / 占画宽 8.2%），直接生成整张 2:3 宽边三面框必被压扁或切半！请按裁切线直接独立生成 4 枚正常比例、轮廓 100% 闭合的元件，再用 `hb.py assemble-pendant --top ... --corner ... --side ... --bubble-out ... --bg-mode edge`（实心插画用 edge，发光特效用 black）1:1 等比拼装：\n"
+            f"1. 【三面/云纹/花边框首选「模块化 1:1 零畸变元件组」】：微信官方侧边合法通道单侧最大仅 96px（扣除外边距约 86px / 占画宽 8.2%），直接生成整张 2:3 宽边三面框必被压扁或切半！请按裁切线直接独立生成 4 枚正常比例、轮廓 100% 闭合的元件，再用 `hb.py assemble-pendant --top ... --corner ... --side ... --bubble-out ... --bg-mode auto`（实心插画用 edge，发光特效用 black）1:1 等比拼装：\n"
             f"   - (a) 立体顶冠（1:1 或 4:3，四周留白 ≥15%）：画有纵深的蛋糕顶冠、立体蝴蝶结或立体祥云拱冠，主体饱满，中段下缘平稳闭合；避免细扁平直横条和下缘悬空的陡峭倒 V 尖拱。\n"
             f"   - (b) 左上包角元件（1:1 正方，四周留白 ≥12%）：呈实心紧密 L 形包住左上角（云叶间严禁夹出封闭黑洞），向右/向下自然收细衔接；\n"
             f"   - (c) 侧边独立小单元（3:4 竖图 1~2 款，四周留白 ≥18%）：单枚比例自然正常、上下左右轮廓 100% 闭合的小云纹/花纹单元（绝非切平的半朵云或预压瘦长条）。\n"
@@ -4044,7 +4278,7 @@ def build_gpt_layered_prompts(
             f"4. 背景 100% 纯净无脏边，禁止包含任何文字、矩形外框或手机按钮。"
         ),
         "3_异形气泡挂件小图标_AI提示词 (透明底PNG，480x384聊天框小挂饰)": (
-            f"【推荐做法（按无缝一体效果排序）】：\n"
+            f"【推荐做法（按无缝一体效果排序）】：{bubble_mode_note}\n"
             f"- 路线 A（【推荐首选 · 直裁延续破框 `bubble-breakout`】）：当主封面前景已按右侧黄金窗（`x=60%~97%, y=37%~64%`）构图、且顶部有帽冠/道具探近 `y=30.6%~36.8%` 或底部有底座/道具延伸至 `y=63.7%~69.9%` 时，直接把对齐的主前景（`957×1278` 或 `split-shaped --save-master-fg` 导出的 `1053×1746` 前景母版）交给：\n"
             f"  `uv run scripts/hb.py bubble-breakout <主前景> build/my_bubble_pendant.png --cover <主封面> --top-overlay <可选迷你顶标/气泡装饰> --bottom-overlay <可选底部散钱/饰件>`\n"
             f"  脚本会在 2× 像素空间精准对齐微信实机气泡位置，锁死 `y=60`/`y=324` 接缝余弦渐隐，只提取顶/底延续元素破框并生成 750×384 校验图。\n"
@@ -4055,8 +4289,8 @@ def build_gpt_layered_prompts(
             f"【防残缺铁律】：顶部单饰排版后跨骑气泡顶边 `y=60`（下缘 `y=66..92`）；上下贯通/延续破框主体则在顶区 `y=4..95` 与底区 `y=312..380` 保持饱满延伸，外边距收在 `x=14..466` 防切边、无细扁平直横条、无灰边、无文字。"
         ),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
-            f"请保持参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感双幕插画{style_tag}。\n"
-            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。\n"
+            f"请保持已锁定 A1 主视觉参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感双幕插画{style_tag}。\n"
+            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。{story_mode_note}\n"
             f"【双幕五段式无黑框全屏黄金构图（已校准 2026 折叠态 + 下拉展开态）】：\n"
             f"1. **0%–19.7%（顶部 20% 下拉顶幕彩蛋区）**：绘制绚丽天空、飞檐、祥云、彩虹或飘散彩蛋——微信未下拉时此区自动隐藏在屏外，用户下拉全屏后完整丝滑揭示（实机顶部全屏展开，无黑框遮挡）；\n"
             f"2. **19.7%–28.0%（未下拉顶部柔和留白带）**：保持轻盈通透的背景延伸（天空/云海/渐层），**推荐主角头顶从 26%–30%（y=325..375）开始**，避免未下拉时主角顶边贴死屏幕最上沿；\n"
@@ -4069,20 +4303,25 @@ def build_gpt_layered_prompts(
             f"{preset['video_extra']}画面保持纯艺术动态，严禁出现播放按钮、进度条、鼠标光标、指引箭头、手机录屏边框或水印。"
         ),
         "6_默认全配本地动静与有声工作流指令": (
-            "未另行指定精简项时，默认一键交付全套高冲击动静有声合规套件：\n"
-            "1. 主封面+三面破框挂件：`uv run scripts/hb.py split-shaped --bg <底图> --fg <前景> --out-dir build --prefix work --save-master-fg`\n"
-            "2. 右侧黄金窗直裁延续气泡破框：`uv run scripts/hb.py bubble-breakout build/work_fg_master_1053x1746.png build/work_bubble_pendant.png --cover build/work_cover.jpg`\n"
-            "3. 同频动态封面(MP4) + 24fps动态挂件(ZIP)：`uv run scripts/hb.py sync-motion --cover build/work_cover.jpg --pendant build/work_cover_pendant.png --out-dir build --prefix work`\n"
-            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/work_story.jpg && uv run scripts/hb.py story-audio build/work_story_bgm.wav --duration 9 --lufs -14 && uv run scripts/hb.py mux-audio <故事动图视频> build/work_story_bgm.wav build/work_story_dynamic.mp4`\n"
-            "5. 1:1 纯白3合1商业总览 + 全流程真机视频 + Gate 2 体检 + 纯净打包：\n"
-            "   `uv run scripts/hb.py preview --source-dir build --out-dir preview --prefix work && uv run scripts/hb.py preview-flow --source-dir build --out preview/work_full_flow.mp4 --frame iphone && uv run scripts/hb.py validate build/ && uv run scripts/hb.py package build/ --out-dir dist --prefer dynamic`"
+            "未另行指定精简项时，默认一键交付全套高冲击动静有声合规套件（或按 `hb.py blueprint` 生成的专属流水线执行）：\n"
+            "1. 主封面+三面破框挂件：`uv run scripts/hb.py split-shaped --bg <底图> --fg <前景> --out-dir build --prefix my --save-master-fg`\n"
+            "2. 右侧黄金窗直裁延续气泡破框：`uv run scripts/hb.py bubble-breakout build/my_fg_master_1053x1746.png build/my_bubble_pendant.png --cover build/my_cover.jpg`\n"
+            "3. 同频动态封面(MP4) + 24fps动态挂件(ZIP)：`uv run scripts/hb.py sync-motion --cover build/my_cover.jpg --pendant build/my_cover_pendant.png --cover-video-out build/my_cover_video.mp4 --pendant-zip-out build/my_pendant_seq.zip --cover-preset gold_sweep --pendant-motion ribbon_wave --duration 2.0`\n"
+            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/my_story.jpg && uv run scripts/hb.py quick-video build/my_story.jpg build/my_story_video.mp4 --preset gold_sweep --duration 3.0 --no-protect-top-text && uv run scripts/hb.py story-audio build/my_story_video.mp4 build/my_story_video.mp4 --style guofeng_lucky --auto-cues`\n"
+            "5. 1:1 实机看板 + 全流程真机视频 + Gate 2 体检 + 纯净打包：\n"
+            "   `uv run scripts/hb.py preview --cover build/my_cover.jpg --cover-pendant build/my_cover_pendant.png --bubble-pendant build/my_bubble_pendant.png --story build/my_story.jpg --out preview/suite_board.png && uv run scripts/hb.py preview-flow --source-dir build --out preview/full_flow_phone.mp4 && uv run scripts/hb.py validate build/ --short-name <简称> && uv run scripts/hb.py package --source-dir build/ --out-dir dist/ --account <简称> --prefer dynamic`"
         ),
     }
-    if "subject_extra" in preset:
+
+    subject_guide = preset.get("subject_extra")
+    if not subject_guide and craft == "render_3d":
+        subject_guide = PROMPT_STYLE_PRESETS["studio_3d"]["subject_extra"]
+
+    if subject_guide:
         prompts["1b_独立3D主体_纯色幕棚拍提示词 (配合 living-cover 3D光效与整机动效)"] = (
             f"请保持与底幕一致的视觉风格与配色（{palette}），绘制独立 3D 主体：{mascot_desc}（主题：{theme_desc}）。\n"
-            f"{preset['subject_extra']}\n"
+            f"{subject_guide}\n"
             f"【生成后一步合成为带 3D 轮廓光/扫光/景深视差的动态封面】：\n"
-            f"`uv run scripts/hb.py living-cover --bg <1_纯底幕图> --subject <1b_纯色幕3D主体> --out build/cover_video.mp4 --static-out build/cover.jpg --motion wiggle_bounce --lighting warm_gold`"
+            f"`uv run scripts/hb.py living-cover --bg <1_纯底幕图> --subject <1b_纯色幕3D主体> --out build/my_cover_video.mp4 --static-out build/my_cover.jpg --motion wiggle_bounce --lighting studio_rim`"
         )
     return prompts

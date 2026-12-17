@@ -73,40 +73,222 @@ MANAGED_DIST_PREFIXES = (
     "06_证明材料",
 )
 
-_INDUCEMENT_OR_DIVERSION_KEYWORDS = (
-    "点击下方",
-    "点击查看",
-    "点击领取",
-    "点击关注",
-    "点这里",
-    "戳这里",
-    "戳下方",
-    "长按",
-    "扫码",
-    "二维码",
-    "小程序码",
-    "条形码",
-    "微信号",
-    "加微信",
-    "加群",
-    "关注领",
-    "分享解锁",
-    "转发领",
-    "http://",
-    "https://",
-    "www.",
-)
+COMPLIANCE_HARD_BLOCK_RULES: dict[str, tuple[str, ...]] = {
+    "诱导操作与站外引流": (
+        "点击下方",
+        "点击查看",
+        "点击领取",
+        "点击关注",
+        "点这里",
+        "戳这里",
+        "戳下方",
+        "长按",
+        "扫码",
+        "二维码",
+        "小程序码",
+        "条形码",
+        "微信号",
+        "加微信",
+        "加群",
+        "关注领",
+        "关注公众号",
+        "分享解锁",
+        "转发领",
+        "私信领",
+        "进群领",
+        "拉新",
+        "返佣",
+        "http://",
+        "https://",
+        "www.",
+    ),
+    "广告法绝对化与硬广促销": (
+        "全网第一",
+        "销量第一",
+        "行业第一",
+        "第一品牌",
+        "世界第一",
+        "全国第一",
+        "绝对第一",
+        "全网最低",
+        "最低价",
+        "最便宜",
+        "最好用",
+        "国家级",
+        "最高级",
+        "最佳",
+        "顶级",
+        "极品",
+        "史无前例",
+        "独一无二",
+        "永久有效",
+        "100%有效",
+        "包过",
+        "促销",
+        "促销价",
+        "秒杀",
+        "特价",
+        "限时抢购",
+        "限时折扣",
+        "满减",
+        "包邮",
+        "立即下单",
+        "下单立减",
+        "优惠券",
+        "代金券",
+        "买一送一",
+        "返现",
+        "清仓甩卖",
+        "折上折",
+        "仅需",
+    ),
+    "金融借贷与虚拟货币": (
+        "理财",
+        "借贷",
+        "网贷",
+        "贷款",
+        "小额贷",
+        "套现",
+        "信用卡代还",
+        "高收益",
+        "稳赚不赔",
+        "保本保息",
+        "股票荐股",
+        "内幕消息",
+        "虚拟货币",
+        "加密货币",
+        "比特币",
+        "usdt",
+        "炒币",
+        "合约交易",
+    ),
+    "医疗医美与特效宣称": (
+        "医美",
+        "整形",
+        "微整",
+        "玻尿酸",
+        "瘦脸针",
+        "热玛吉",
+        "水光针",
+        "抽脂",
+        "丰胸",
+        "特效药",
+        "包治百病",
+        "祖传秘方",
+        "减肥药",
+    ),
+    "烟草与酒类营销": (
+        "香烟",
+        "卷烟",
+        "电子烟",
+        "烟弹",
+        "雪茄",
+        "抽烟",
+        "茅台代购",
+        "名酒特卖",
+        "白酒促销",
+        "洋酒促销",
+        "烟酒专卖",
+    ),
+    "货币图样与涉赌博彩": (
+        "人民币图样",
+        "仿印人民币",
+        "真钞",
+        "赌博",
+        "博彩",
+        "筹码",
+        "赌桌",
+        "老虎机",
+        "六合彩",
+        "赌球",
+        "德州扑克",
+        "诈金花",
+        "牛牛赌",
+        "骰子赌",
+        "百家乐",
+        "押注",
+        "下注",
+    ),
+    "封建迷信与非法宗教营销": (
+        "算命",
+        "占卜",
+        "看相",
+        "测八字",
+        "法事",
+        "开光",
+        "符咒",
+        "转运符",
+        "招财符",
+        "太岁符",
+        "化太岁",
+        "烧香祈福收费",
+        "寺庙募捐",
+        "邪教",
+    ),
+}
+
+COMPLIANCE_REVIEW_WARNING_RULES: dict[str, tuple[str, ...]] = {
+    "广告法临界词": ("第一",),
+    "烟酒/牌具/货币/宗教临界词": (
+        "白酒",
+        "红酒",
+        "啤酒",
+        "烈酒",
+        "骰子",
+        "扑克",
+        "麻将",
+        "钞票",
+        "纸币",
+        "佛像",
+        "菩萨",
+        "观音",
+        "道士",
+        "神像",
+        "寺庙",
+        "教堂",
+    ),
+}
+
+
+def check_compliance_text(text: str, field_label: str) -> tuple[list[str], list[str]]:
+    """
+    Check text fields against tiered compliance keyword lists.
+    Returns (hard_block_errors, manual_review_warnings).
+    """
+    low = text.strip().lower()
+    if not low:
+        return [], []
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    matched_hard_kws: list[str] = []
+
+    for category, keywords in COMPLIANCE_HARD_BLOCK_RULES.items():
+        hits = [kw for kw in keywords if kw in low]
+        if hits:
+            matched_hard_kws.extend(hits)
+            errors.append(
+                f"{field_label}命中平台红线词【{category}】（{', '.join(hits)}），已触发硬拦截，请修改为客观简洁的节日/品牌描述。"
+            )
+
+    for category, keywords in COMPLIANCE_REVIEW_WARNING_RULES.items():
+        hits = [
+            kw
+            for kw in keywords
+            if kw in low and not any(kw in hard_kw for hard_kw in matched_hard_kws)
+        ]
+        if hits:
+            warnings.append(
+                f"{field_label}包含临界复核词【{category}】（{', '.join(hits)}）：请人工确认语境不涉绝对化夸大、广告违禁、赌博或宗教商业诱导。"
+            )
+
+    return errors, warnings
 
 
 def _check_compliance_text_warnings(text: str, field_label: str) -> list[str]:
-    """Check text fields for high-confidence inducement or external diversion keywords."""
-    low = text.strip().lower()
-    hits = [kw for kw in _INDUCEMENT_OR_DIVERSION_KEYWORDS if kw in low]
-    if not hits:
-        return []
-    return [
-        f"{field_label}包含疑似诱导操作或引流风险词（{', '.join(hits)}），极易触犯微信审核红线并被驳回，建议改为客观简洁描述。"
-    ]
+    """Compatibility helper returning combined compliance errors and warnings."""
+    errors, warnings = check_compliance_text(text, field_label)
+    return errors + warnings
 
 
 def _count_forbidden_violations(img: Image.Image, rect: Rect) -> int:
@@ -130,7 +312,11 @@ def _check_srgb(im: Image.Image) -> tuple[bool, str]:
 
 
 def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
-    """Validate a single upload file against 100% of official WeChat platform constraints."""
+    """
+    Validate a single upload file for deterministic physical specs, transparent forbidden rects,
+    audio/video stream parameters, and proof headers. Visual content (in-image QR codes, OCR text,
+    fake buttons, cursors) still requires manual final review.
+    """
     p = Path(file_path)
     errors: list[str] = []
     warnings: list[str] = []
@@ -204,7 +390,9 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     if asset_type == "cover_pendant":
                         cc = check_pendant_corner_coverage(im)
                         meta["corner_coverage_pct"] = [cc["left_corner_pct"], cc["right_corner_pct"]]
-                        if cc["bare_corner_warning"]:
+                        if cc.get("bare_corner_error"):
+                            errors.append(cc["bare_corner_error"])
+                        elif cc.get("bare_corner_warning"):
                             warnings.append(cc["bare_corner_warning"])
                         seat_chk = check_pendant_top_seating(im)
                         meta["top_seating_check"] = seat_chk
@@ -243,6 +431,7 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                 total_bad_frames = 0
                 clipped_frames: list[str] = []
                 breakout_samples: dict[str, dict] = {}
+                corner_samples: dict[str, dict] = {}
                 sample_indices: set[int] = set()
                 if zip_safe and names:
                     n_cnt = len(names)
@@ -260,6 +449,7 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                                     total_bad_frames += 1
                                 if idx in sample_indices:
                                     breakout_samples[n] = check_pendant_breakout_effect(fim)
+                                    corner_samples[n] = check_pendant_corner_coverage(fim)
                                     if not violates_forbidden:
                                         f_clip = check_pendant_clipping_defect(fim, pendant_type="cover")
                                         if not f_clip["passed"]:
@@ -272,6 +462,26 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                         f"动态挂件抽检帧 {clipped_frames[:4]} 检测到外框边缘裁切截断（紧贴画布外边），"
                         "请先修复静帧挂件外边距后重跑 `animate-pendant`！"
                     )
+                if corner_samples:
+                    bare_corner_err_frames = [
+                        name for name, cchk in corner_samples.items() if cchk.get("bare_corner_error")
+                    ]
+                    bare_corner_warn_frames = [
+                        name for name, cchk in corner_samples.items() if cchk.get("bare_corner_warning")
+                    ]
+                    meta["corner_check"] = {
+                        "sampled": len(corner_samples),
+                        "bare_corner_frames": bare_corner_err_frames or bare_corner_warn_frames,
+                    }
+                    if len(bare_corner_err_frames) == len(corner_samples):
+                        errors.append(corner_samples[bare_corner_err_frames[0]]["bare_corner_error"])
+                    elif bare_corner_err_frames:
+                        warnings.append(
+                            f"动态挂件抽检中有 {len(bare_corner_err_frames)}/{len(corner_samples)} 帧出现宽幅/三面顶角覆盖稀疏，"
+                            "请确认动画帧不会在两顶角露出空白方角。"
+                        )
+                    elif len(bare_corner_warn_frames) == len(corner_samples):
+                        warnings.append(corner_samples[bare_corner_warn_frames[0]]["bare_corner_warning"])
                 if breakout_samples:
                     failed_samples = [name for name, check in breakout_samples.items() if not check["passed"]]
                     weak_samples = [name for name, check in breakout_samples.items() if check["warning"]]
@@ -315,91 +525,114 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                 text=True,
             )
             if proc.returncode == 0:
-                info = json.loads(proc.stdout)
-                streams = info.get("streams", [])
-                v_streams = [s for s in streams if s.get("codec_type") == "video"]
-                a_streams = [s for s in streams if s.get("codec_type") == "audio"]
-                fmt = info.get("format", {})
-                if not v_streams:
-                    errors.append("MP4 中未检测到视频流")
+                try:
+                    info = json.loads(proc.stdout)
+                except json.JSONDecodeError:
+                    info = None
+                if info is None:
+                    errors.append("ffprobe 输出异常，无法解析该 MP4 文件（文件可能已损坏或非有效 MP4 封装）。")
                 else:
-                    st = v_streams[0]
-                    codec = st.get("codec_name", "")
-                    pix_fmt = st.get("pix_fmt", "")
-                    w, h = int(st.get("width", 0)), int(st.get("height", 0))
-                    dur = float(fmt.get("duration") or 0.0)
-                    br_bps = int(fmt.get("bit_rate") or st.get("bit_rate") or 0)
-                    br_kbps = round(br_bps / 1000.0, 1)
-                    fps_str = st.get("r_frame_rate", "0/1")
-                    num, den = (fps_str.split("/") + ["1"])[:2]
-                    fps = round(float(num) / max(1.0, float(den)), 2)
-
-                    meta.update(
-                        {
-                            "codec": codec,
-                            "pix_fmt": pix_fmt,
-                            "dimensions": f"{w}x{h}",
-                            "duration_sec": round(dur, 2),
-                            "bitrate_kbps": br_kbps,
-                            "fps": fps,
-                            "has_audio": len(a_streams) > 0,
-                        }
-                    )
-                    if codec != "h264":
-                        errors.append(f"视频编码必须为 H.264 (h264)，当前: {codec}")
-                    if pix_fmt != "yuv420p":
-                        errors.append(f"YUV 像素格式必须为 yuv420p，当前: {pix_fmt}")
-                    if br_kbps > spec["max_bitrate_kbps"]:
-                        errors.append(f"视频总码率 ({br_kbps} kbps) 超过官方上限 ({spec['max_bitrate_kbps']} kbps)")
-                    if asset_type == "cover_video":
-                        if not (0.95 <= dur <= 3.08):
-                            errors.append(f"动态封面时长应在 1~3 秒之间，当前: {dur:.2f}s")
-                        if fps > 30.1:
-                            errors.append(f"动态封面帧率需 ≤30fps，当前: {fps}fps")
-                        if w >= 2160 or h >= 3840:
-                            errors.append(f"动态封面分辨率需低于 4K (2160x3840)，当前: {w}x{h}")
+                    streams = info.get("streams", [])
+                    v_streams = [s for s in streams if s.get("codec_type") == "video"]
+                    a_streams = [s for s in streams if s.get("codec_type") == "audio"]
+                    fmt = info.get("format", {})
+                    if not v_streams:
+                        errors.append("MP4 中未检测到视频流")
                     else:
-                        if dur > 15.1:
-                            errors.append(f"封面故事视频时长需 ≤15 秒，当前: {dur:.2f}s")
-                        if w < 720:
-                            errors.append(f"封面故事视频宽度需 ≥720px，当前: {w}px")
+                        st = v_streams[0]
+                        codec = st.get("codec_name", "")
+                        pix_fmt = st.get("pix_fmt", "")
+                        w, h = int(st.get("width", 0)), int(st.get("height", 0))
+                        dur = float(fmt.get("duration") or 0.0)
+                        br_bps = int(fmt.get("bit_rate") or st.get("bit_rate") or 0)
+                        br_kbps = round(br_bps / 1000.0, 1)
+                        fps_str = st.get("r_frame_rate", "0/1")
+                        num, den = (fps_str.split("/") + ["1"])[:2]
+                        fps = round(float(num) / max(1.0, float(den)), 2)
 
-                    if a_streams:
-                        ast = a_streams[0]
-                        a_codec = ast.get("codec_name", "")
-                        a_sr = int(ast.get("sample_rate") or 0)
-                        a_ch = int(ast.get("channels") or 0)
-                        a_br = round(int(ast.get("bit_rate") or 0) / 1000.0, 1)
                         meta.update(
                             {
-                                "audio_codec": a_codec,
-                                "audio_sample_rate": a_sr,
-                                "audio_channels": a_ch,
-                                "audio_bitrate_kbps": a_br,
+                                "codec": codec,
+                                "pix_fmt": pix_fmt,
+                                "dimensions": f"{w}x{h}",
+                                "duration_sec": round(dur, 2),
+                                "bitrate_kbps": br_kbps,
+                                "fps": fps,
+                                "has_audio": len(a_streams) > 0,
                             }
                         )
-                        if asset_type == "cover_video":
-                            warnings.append(
-                                "动态主封面在微信拆红包页强制静音，检测到音轨会白占码率；建议用 transcode-video --mode cover --mute 去音轨。"
-                            )
-                        else:
-                            if a_codec != "aac":
-                                errors.append(f"封面故事音轨编码必须为 AAC (aac)，当前: {a_codec}")
-                            if a_sr and a_sr != 44100:
-                                warnings.append(
-                                    f"封面故事音轨采样率为 {a_sr} Hz；微信后台转码对 44100 Hz (44.1 kHz) AAC-LC 兼容最稳，建议用 hb.py mux-audio 重新封装。"
+                        if w > 0 and h > 0:
+                            aspect = w / h
+                            meta["aspect_ratio"] = round(aspect, 4)
+                            if asset_type == "cover_video" and abs(aspect - 0.75) > 0.03:
+                                errors.append(
+                                    f"动态主封面宽高比必须为 3:4（标准 957x1278 / 推荐 1080x1440），当前: {w}x{h}（宽高比 {aspect:.3f}）"
                                 )
-                            meta["audio_delivery_tip"] = (
-                                "微信实机播放需关闭手机静音键并下拉全屏点小喇叭；若后台本地直传预览无声，最稳方案是先发视频号再在后台选择「从视频号添加」。"
+                        if codec != "h264":
+                            errors.append(f"视频编码必须为 H.264 (h264)，当前: {codec}")
+                        if pix_fmt != "yuv420p":
+                            errors.append(f"YUV 像素格式必须为 yuv420p，当前: {pix_fmt}")
+                        if br_kbps > spec["max_bitrate_kbps"]:
+                            errors.append(f"视频总码率 ({br_kbps} kbps) 超过官方上限 ({spec['max_bitrate_kbps']} kbps)")
+                        if asset_type == "cover_video":
+                            if not (0.95 <= dur <= 3.08):
+                                errors.append(f"动态封面时长应在 1~3 秒之间，当前: {dur:.2f}s")
+                            if fps > 30.1:
+                                errors.append(f"动态封面帧率需 ≤30fps，当前: {fps}fps")
+                            if w >= 2160 or h >= 3840:
+                                errors.append(f"动态封面分辨率需低于 4K (2160x3840)，当前: {w}x{h}")
+                        else:
+                            if dur > 15.1:
+                                errors.append(f"封面故事视频时长需 ≤15 秒，当前: {dur:.2f}s")
+                            if w < 720:
+                                errors.append(f"封面故事视频宽度需 ≥720px，当前: {w}px")
+
+                        if a_streams:
+                            ast = a_streams[0]
+                            a_codec = ast.get("codec_name", "")
+                            a_sr = int(ast.get("sample_rate") or 0)
+                            a_ch = int(ast.get("channels") or 0)
+                            a_br = round(int(ast.get("bit_rate") or 0) / 1000.0, 1)
+                            meta.update(
+                                {
+                                    "audio_codec": a_codec,
+                                    "audio_sample_rate": a_sr,
+                                    "audio_channels": a_ch,
+                                    "audio_bitrate_kbps": a_br,
+                                }
                             )
+                            if asset_type == "cover_video":
+                                warnings.append(
+                                    "动态主封面在微信拆红包页强制静音，检测到音轨会白占码率；建议用 transcode-video --mode cover --mute 去音轨。"
+                                )
+                            else:
+                                if a_codec != "aac":
+                                    errors.append(f"封面故事音轨编码必须为 AAC (aac)，当前: {a_codec}")
+                                if a_sr and a_sr != 44100:
+                                    errors.append(
+                                        f"封面故事音轨采样率必须为 44100 Hz (44.1 kHz)，当前为 {a_sr} Hz；请使用 hb.py mux-audio 或 story-audio 重新封装。"
+                                    )
+                                meta["audio_delivery_tip"] = (
+                                    "微信实机播放需关闭手机静音键并下拉全屏点小喇叭；若后台本地直传预览无声，最稳方案是先发视频号再在后台选择「从视频号添加」。"
+                                )
+            else:
+                errors.append("ffprobe 无法解析该 MP4 文件（文件可能已损坏或非有效 MP4 封装）。")
         else:
-            warnings.append("未找到 ffprobe，跳过视频编码与码率深度检查。")
+            errors.append(
+                "未检测到 ffprobe，无法校验 MP4 编码（H.264/yuv420p）、时长、码率、宽高比与音轨规格，已阻断放行；请先安装 ffmpeg（含 ffprobe）后重试。"
+            )
 
     elif asset_type == "story_image":
+        if p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            errors.append(f"封面故事图片格式必须为 PNG/JPG/JPEG，当前: {p.suffix}")
         if fsize > STORY_IMAGE_MAX_BYTES:
             errors.append(f"封面故事图片大小 ({meta['size_kb']} KB) 超过 300 KB 上限")
         with Image.open(p) as im:
             meta["dimensions"] = f"{im.width}x{im.height}"
+            ok_srgb, srgb_desc = _check_srgb(im)
+            meta["color_space"] = srgb_desc
+            if not ok_srgb:
+                errors.append(f"色彩空间异常：{srgb_desc}，请重新导出为 sRGB")
             if im.size != STORY_IMAGE_SIZE:
                 errors.append(f"封面故事图片尺寸应为 750x1250，当前: {im.width}x{im.height}")
             else:
@@ -411,10 +644,16 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     warnings.append(edge_chk["warning"])
 
     elif asset_type == "logo":
+        if p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
+            errors.append(f"品牌 Logo 格式必须为 PNG/JPG/JPEG，当前: {p.suffix}")
         if fsize > LOGO_MAX_BYTES:
             errors.append(f"品牌 Logo 超过 100 KB 上限 ({meta['size_kb']} KB)")
         with Image.open(p) as im:
             meta["dimensions"] = f"{im.width}x{im.height}"
+            ok_srgb, srgb_desc = _check_srgb(im)
+            meta["color_space"] = srgb_desc
+            if not ok_srgb:
+                errors.append(f"色彩空间异常：{srgb_desc}，请重新导出为 sRGB")
             if im.width > LOGO_MAX_SIZE[0] or im.height > LOGO_MAX_SIZE[1]:
                 errors.append(f"品牌 Logo 尺寸需 ≤200x200，当前: {im.width}x{im.height}")
 
@@ -433,6 +672,10 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                     errors.append(f"无效的 PSD 源文件头（期望 8BPS，实际: {sig!r}）")
                 else:
                     meta["format"] = "PSD (8BPS)"
+                    warnings.append(
+                        "提示：微信红包封面开放平台部分网页上传入口仅支持 JPG/PNG/PDF（不直接接收 .psd 原文件），"
+                        "建议同步准备带完整图层面板与线稿的工程截图（JPG/PNG）或合并为 PDF 证明材料包。"
+                    )
             elif suf == ".pdf":
                 with p.open("rb") as fp:
                     sig = fp.read(5)
@@ -566,13 +809,16 @@ def validate_directory(
         )
 
     if short_name is not None:
-        blen = len(short_name.strip())
-        ok = 1 <= blen <= BRAND_NAME_MAX_CHARS
+        short_txt = short_name.strip()
+        blen = len(short_txt)
+        len_ok = 1 <= blen <= BRAND_NAME_MAX_CHARS
+        txt_errs, txt_warns = check_compliance_text(short_txt, "封面简称")
+        errs = ([] if len_ok else [f"封面简称「{short_name}」共 {blen} 字，超过 {BRAND_NAME_MAX_CHARS} 字上限"]) + txt_errs
         results.append(
             {
-                "passed": ok,
-                "errors": [] if ok else [f"封面简称「{short_name}」共 {blen} 字，超过 {BRAND_NAME_MAX_CHARS} 字上限"],
-                "warnings": _check_compliance_text_warnings(short_name, "封面简称"),
+                "passed": len(errs) == 0,
+                "errors": errs,
+                "warnings": txt_warns,
                 "meta": {"file": f"简称：{short_name}", "asset_type": "brand_short_name", "length": blen},
             }
         )
@@ -580,12 +826,14 @@ def validate_directory(
     if story_desc is not None:
         dtext = story_desc.strip()
         dlen = len(dtext)
-        ok = dlen <= STORY_DESC_MAX_CHARS
+        len_ok = dlen <= STORY_DESC_MAX_CHARS
+        txt_errs, txt_warns = check_compliance_text(dtext, "封面故事描述") if dtext else ([], [])
+        errs = ([] if len_ok else [f"封面故事描述共 {dlen} 字，超过 {STORY_DESC_MAX_CHARS} 字上限"]) + txt_errs
         results.append(
             {
-                "passed": ok,
-                "errors": [] if ok else [f"封面故事描述共 {dlen} 字，超过 {STORY_DESC_MAX_CHARS} 字上限"],
-                "warnings": _check_compliance_text_warnings(dtext, "封面故事描述") if dtext else [],
+                "passed": len(errs) == 0,
+                "errors": errs,
+                "warnings": txt_warns,
                 "meta": {"file": f"故事描述：{dtext or '（空）'}", "asset_type": "story_description", "length": dlen},
             }
         )
@@ -636,7 +884,16 @@ def render_validation_markdown(report: dict) -> str:
         summary = " · ".join(parts) or "—"
         msgs = "; ".join(r["errors"] + r["warnings"]) or "—"
         lines.append(f"| `{name}` | `{m['asset_type']}` | {badge} | {summary} | {msgs} |")
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            "## 机检边界与人工终检提示",
+            "",
+            "- **脚本确定性硬拦截范围**：尺寸分辨率、文件体积、sRGB 色彩空间、文件后缀、PNG/ZIP 安全封装、挂件中央透明禁区（Alpha=0）、裁切边与宽幅露方角、MP4（H.264 / yuv420p / 3:4 / 时长 / 码率 / 故事 44.1kHz AAC）、以及简称/故事描述字数与文本红线词（诱导引流、广告法绝对化/促销、金融借贷、医美、烟酒营销、涉赌/货币图样、封建迷信）。",
+            "- **仍须人工 8 项目检范围**：本工具不跑画面 OCR 或二维码扫描，请务必亲眼核验主封面与故事每一帧均**无**画面内二维码/小程序码、截屏状态栏、鼠标手、播放键、指引箭头、假「開」字、商品实物照及未授权第三方 IP 撞图。",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -917,8 +1174,12 @@ def package_submission_kit(
             "1. **封面故事严禁诱导操作元素**：确认故事图/视频每一帧均**无**截屏、手机状态栏、聊天界面、鼠标手/光标、播放按钮（三角播放键）、进度条、指引箭头、假按钮及「点击/关注/长按」引导文案；故事素材最多 5 个。",
             "2. **严禁引流触点与商品实物硬广**：全套素材**无**二维码、小程序码、条形码、口令、微信号/手机号/网址，**无**商品实物实拍图或服务实景、促销价及违反《广告法》的夸大宣传。",
             "3. **文案与命名合规**：封面简称（`≤ 8` 字）仅限主体字号或注册商标；故事描述（`≤ 40` 字）客观简洁无诱导词；主封面无多余广告字；含外文或少数民族文字须附完整中文翻译。",
-            "4. **证明材料齐全**：按需备好原创 **PSD 源文件**（实测进度：个人定制红包封面已测试通过，付费定制红包封面测试中）/《作品登记证书》、《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期需覆盖提审后 ≥ 6 个月）及宗教/民族特殊元素说明。",
+            "4. **证明材料齐全与格式兼容**：",
+            "   - **原创证明（PSD 与网页格式兼容）**：个人定制留存完整分层与线稿 **PSD 源文件**（个人定制已实测通过，付费定制测试中）；因开放平台**部分网页上传入口不直接接收 `.psd` 原文件（仅支持 JPG/PNG/PDF）**，请同步导出「含完整图层面板、创建日期与线稿过程的软件截图（JPG/PNG）或合并 PDF 证明材料包」。",
+            "   - **提审账号名与实名不一致（版权自证三件套）**：若公众号/视频号昵称与身份证实名不同，请备齐：① **官方版权授权书（本人授本人）**——授权方填身份证实名、被授权方填提审账号名，写明作品名并勾全授权范围，有效期覆盖提审后 `≥ 6` 个月且亲笔签名；② **个人原创声明**（含作品名、简述创作过程与手写签名）；③ **防伪水印身份证正反面**（加斜向水印：「仅供微信红包封面开放平台版权审核使用，他用无效」）。",
+            "   - **其他权利材料**：《作品登记证书》/《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期覆盖提审后 `≥ 6` 个月）及宗教/民族特殊元素说明。",
             "5. **平台生命周期提醒**：**审核通过即锁定，不可直接在线修改**封面、故事或跳转链接（修改须重提审）；常规审核 `1~3` 工作日；官方定价 `1 元/个` 且严禁向用户收费售卖；购买后 6 个月内须发放完毕，用户领取后 3 个月有效。",
+            "6. **机检边界与人工终检提示**：脚本仅拦截物理规格/禁区与文本红线词，无法识别图片/视频帧内的二维码、OCR 违禁文字、假「開」字或鼠标手/播放键，请务必在 `preview/` 逐帧人工目检后再上传。",
             "",
         ]
     )

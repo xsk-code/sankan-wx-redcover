@@ -688,9 +688,10 @@ class SmokeTestSuite(unittest.TestCase):
                 capture_output=True,
                 check=True,
             )
-            _, r_48 = _run_cli(["validate", str(story_48), "--type", "story_video"])
-            self.assertTrue(r_48["passed"])
-            self.assertTrue(any("44100" in w for w in r_48["warnings"]))
+            c_48, r_48 = _run_cli(["validate", str(story_48), "--type", "story_video"])
+            self.assertEqual(c_48, 1)
+            self.assertFalse(r_48["passed"])
+            self.assertTrue(any("44100" in e for e in r_48["errors"]))
 
             cover_with_audio = tmp / "cover_audio.mp4"
             subprocess.run(
@@ -1497,8 +1498,8 @@ class SmokeTestSuite(unittest.TestCase):
             desc_item = next(r for r in r_ok["results"] if r["meta"]["asset_type"] == "story_description")
             self.assertEqual(desc_item["warnings"], [])
 
-            # 2. Inducement keywords in story description trigger warning
-            c_warn, r_warn = _run_cli(
+            # 2. Inducement keywords in story description trigger hard block and block packaging
+            c_blk, r_blk = _run_cli(
                 [
                     "validate",
                     str(build_dir),
@@ -1508,10 +1509,25 @@ class SmokeTestSuite(unittest.TestCase):
                     "点击下方关注领取更多福利",
                 ]
             )
-            self.assertEqual(c_warn, 0)
-            self.assertTrue(r_warn["all_passed"])
-            desc_warn_item = next(r for r in r_warn["results"] if r["meta"]["asset_type"] == "story_description")
-            self.assertTrue(len(desc_warn_item["warnings"]) >= 1)
+            self.assertEqual(c_blk, 1)
+            self.assertFalse(r_blk["all_passed"])
+            desc_blk_item = next(r for r in r_blk["results"] if r["meta"]["asset_type"] == "story_description")
+            self.assertFalse(desc_blk_item["passed"])
+            self.assertTrue(any("诱导" in e for e in desc_blk_item["errors"]))
+            with self.assertRaises(ValueError):
+                _run_cli(
+                    [
+                        "package",
+                        "--source-dir",
+                        str(build_dir),
+                        "--out-dir",
+                        str(dist_dir),
+                        "--account",
+                        "测试封面",
+                        "--story-desc",
+                        "点击下方关注领取更多福利",
+                    ]
+                )
 
             # 3. Over-length (>40 chars) story description fails validation
             c_long, r_long = _run_cli(
