@@ -1,14 +1,14 @@
 ---
 name: sankan-wx-redcover
 version: 2.1.0
-description: 三看·微信红包封面助手。给一张图或一句话，做出不压脸、不露角、带免费动效的合规微信红包封面（破框主封面、三面/顶跨动态挂件、右侧黄金窗直裁延续气泡破框、3D/动态视频封面、双幕无黑框有声封面故事）。内置 2026 微信 iOS 1:1 实机预览 UI 与纯白商业 3 合 1 展板，支持分层提示词、零 AE 本地动效、6 幕真机全流程视频、全量硬体检与纯净提审包。
+description: 三看·微信红包封面助手 2.1。内置跨 Agent/跨模型渐进式弹窗创作向导（审美气质×画面工艺双轴分类、动静/声音、参考图锁风、主图/破框挂件/气泡/故事/防撕裂动效一步步确认并落盘蓝图），先出 A1 效果图定妆，再一条龙完成不压脸、不露角破框合成、零 AE 动效、原创配乐、1:1 iOS 实机预览、物理与文本红线硬体检与纯净 dist 上传包。
 ---
 
 # 三看·微信红包封面助手
 
-> 作者：三看玩点AI ｜ 版本：V2.1.0（1:1 iOS 真机 UI 精准复刻 / 气泡右侧黄金窗直裁延续破框 / 24fps 非刚体同频动态 / 无灵动岛双幕有声故事 / 默认全配丝滑上手版）
+> 作者：三看玩点AI ｜ 版本：V2.1.0（跨 Agent 交互式弹窗创作向导 / 审美气质×画面工艺双轴正交体系 / 参考图锁风 A1 定妆闭环 / 1:1 iOS 真机 UI 精准复刻 / 气泡右侧黄金窗直裁延续破框 / 24fps 非刚体同频动态 / 无黑框双幕有声故事）
 
-本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置基于公开像素规范与纯代码原创绘制的 **1:1 模拟预览 UI 与精确像素禁区坐标**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从创意提示词到提审交付包的全闭环。
+本 Skill 面向 **微信红包封面开放平台（`cover.weixin.qq.com`）**，内置基于公开像素规范与纯代码原创绘制的 **1:1 模拟预览 UI、精确像素禁区坐标与 2.1 防撕裂创作蓝图引擎**，通过统一入口 `uv run scripts/hb.py <子命令>` 完成从交互式定调、创意提示词到提审交付包的全闭环。
 
 ---
 
@@ -20,6 +20,7 @@ description: 三看·微信红包封面助手。给一张图或一句话，做�
 4. **2D 与 3D 路径互不干扰**：`dreamy_3d` 与 `living-cover` 仅用于显式需要「3D 立体质感 / 整机弹性扭摆」的风格；常规 2D 扁平/工笔/插画/像素/剪纸封面仍走标准流程，画风不受任何影响。
 5. **先定裁切线再生图（禁止先画满再硬裁/压扁）**：调用任何画图模型前，必须先把下表「官方裁切线与安全区内边距」写入 Prompt 与构图规划，确保**所有独立图案在原图阶段就处于合法范围内、呈 1:1 自然正常造型且轮廓 100% 完整闭合**——严禁靠后期压扁变形（`>1.15×`）或一刀切半来凑尺寸。
 6. **内容合规前置拦截（先过官方红线再生成/提审）**：生成与审片全链路严格遵守 [review-rules.md](references/review-rules.md)——**封面故事素材严禁出现截屏、鼠标手/光标、播放按钮、进度条、指引箭头、假按钮等诱导用户操作的元素**；全套素材严禁二维码、小程序码、条形码、联系方式、商品实物直拍硬广、促销广告词及未授权第三方版权/肖像元素。
+7. **跨 Agent 交互向导与蓝图驱动（先定调确认 + A1 定妆锚点，再一条龙闭环）**：新创意或自带参考图起步时，必须先按 [creation-wizard.md](references/creation-wizard.md) 完成 4~5 轮交互确认（具备弹窗能力用原生弹窗，纯文本端降级为编号选项卡），通过 `hb.py blueprint` 将配置固化为 `design_blueprint.md` / `blueprint.json` 并过防撕裂校验；**先生成 1 张 A1 主视觉定妆图给用户确认风格效果**，定型后锁定锚点再一条龙完成其余出图、工程合成、实机预览、体检与打包。
 
 ---
 
@@ -47,54 +48,67 @@ uv --version && ffmpeg -version | head -n 1 && ffprobe -version | head -n 1
 
 ## 五段式标准工作流
 
-根据用户手头素材从对应阶段切入（已有原图/视频可直接从阶段 3 开始）：
+根据用户手头素材从对应阶段切入（已有成品原图/视频可直接切入阶段 3；新创意或提供参考图按阶段 1 交互向导推进）：
 
-### 阶段 1：需求收口与形态分流（Gate 1 · 默认全配极简上手）
+### 阶段 1：2.1 跨 Agent 交互式弹窗向导与蓝图落盘（Gate 1）
 
-向用户只需先确认 **主题/角色、封面简称（`≤ 8` 字）与祝福语**（以及是否附带参考图/既有素材）。**当用户未显式要求做“仅静态”或指定精简某些模块时，默认直接执行「快车道 A｜一键全配极致动静有声套」**——无需逐项追问，一次交付最完整的过审+高冲击套件。仅当用户点名只要部分模块或主动要求分步挑款时，才切入「自定义路线 B」。
+完整题库、双轨分支、热风格组合表与防撕裂约束见 [creation-wizard.md](references/creation-wizard.md)。**交互规范**：具备原生弹窗工具（如 `ask_question` / `AskUserQuestion`）的 Agent **必须优先调用原生弹窗**（推荐项置顶）；纯文本/轻量 Agent **自动降级为编号选项卡**（支持回复数字或“全按推荐”）。
 
-**快车道 A｜默认一键全配极致动静有声套**
+1. **Step 0｜起点侦测、参考素材接管与主体身份**
+   - 确认起步方式：`从零创意共创（推荐）` / `自带参考图·IP照·Logo锁风` / `已有成品原图直接加工（直切阶段 3）` / `老手极速一键全配（跳过逐项询问直接全配动静有声套）`；
+   - 确认主体类型（`personal` 个人创作者 vs `enterprise` 企业认证主体，前置规避个人跳转/假按钮雷区）、主题/主角描述、封面简称（`≤ 8` 字）与祝福语；若提供参考图，直接收入 `--reference`。
+2. **Step 1｜核心四维定调（双轴正交风格 × 动静 × 声音）**
+   - **轴 A｜审美气质（6 项互斥）**：`guofeng`（东方国风）/ `minimal_elegant`（极简素雅）/ `cyber_edm`（潮流电音·赛博狂欢）/ `cute_healing`（萌趣治愈）/ `luxury_dark_gold`（奢华暗金·史诗光影）/ `playful_creative`（趣味脑洞·创意互动）*(有参考图时首位提供 `reference_lock` 锁风)*；
+   - **轴 B｜画面工艺（5 项互斥）**：`illustration_2d`（2D 插画·国画）/ `render_3d`（3D 立体渲染）/ `physical_craft`（实体手工工艺）/ `pixel_typography`（像素复古·平面排版）/ `photography`（实拍写真·艺术摄影）*(有参考图时可沿用原工艺)*；
+   - **轴 C｜动静形态**：`full_dynamic`（全动态高冲击）/ `light_dynamic`（轻动态优雅）/ `static_pure`（纯粹静态素雅）/ `living_3d`（3D 整机弹性活起来）；
+   - **轴 D｜声音方案**：`auto_synth`（零版权原创配乐+卡点）/ `custom_audio`（外部无版权音频混流）/ `silent`（静音）。*明确提示：主封面拆红包页强制静音，声音仅在下拉封面故事播放。*
+3. **Step 2｜视觉结构与破框摆放**
+   - **主图构图**：`golden_window`（双端满幅黄金窗）/ `open_button_interact`（借位「開」按钮机关）/ `minimal_zen`（极简留白）/ `calligraphy_hero`（手写艺术字+主体）；
+   - **封面挂件摆放**：`top_relay`（顶部跨界连体）/ `three_sided_modular`（三面 1:1 模块拼装）/ `full_wrap_relay`（顶+左右连体包裹）/ `top_center`（顶部跨坐扒边）/ `wings_wrap`（对称双翼包角）/ `firework_burst`（暗夜程序化真烟花）/ `none`（纯净不做挂件）；
+   - **气泡挂件**：`breakout_dual`（直裁延续双破框）/ `link_guide`（导图生长联动）/ `top_badge`（顶部迷你徽章）/ `through`（上下贯通）/ `wrap_pair`（上下双配件）/ `none`（不做）。
+4. **Step 3｜封面故事与防撕裂动效/配乐细选（智能裁剪，跳过无关问题）**
+   - 确认故事形态（`dual_scene_video` / `dual_scene_image` / `brand_story_video` / `gallery_images` / `none`）；非纯静态时，按前序挂件布局**仅列出防撕裂白名单动效**供微调，并确认配乐曲风。
+5. **Step 4｜蓝图编译落盘 + Gate 1.5 总蓝图与 A1 效果图定妆确认**
 
-确认主题、简称与祝福语后，直接按以下全栈高冲击标准推进：
-1. **右侧黄金窗联动破框主封面 + 动态 MP4**：从源头按「气泡右侧黄金透明窗（`x=60%–97%, y=36.8%–63.7%`）」构图，由 `split-shaped --save-master-fg`（或独立前景）直出合规主封面，再经 `quick-video` / `living-cover` / `sync-motion` 生成无音轨无缝循环 MP4；
-2. **真破框封面挂件 + `24fps` 同频动态 ZIP**：跨顶 / 三面模块拼装 / 跨界联动，与主封面同周期同相位；
-3. **气泡上下双破框联动挂件**：首选 `hb.py bubble-breakout`（从对齐主前景直接按 2× 实机坐标提取顶/底延续元素）或 `bubble-link-guide` + `--layout bubble_linked`，零重复小主角；
-4. **双幕无黑框封面故事 + 原创卡点有声 MP4**：按无灵动岛双幕五段式构图，配合 `story-audio` / `mux-audio` 导出 `44.1 kHz AAC-LC`、`≤ 1600 kbps`、`-14 LUFS` 标准化有声视频；
-5. **1:1 iOS 实机预览 + Gate 2 + 纯净 `dist/`**：输出纯白商业 3 合 1 `suite_board.png`、浅/深双模式气泡、无黑框 `封面故事_折叠对比.png` 与 6 幕真机 `preview-flow` 视频，零报错过体检后打包纯上传 `dist/`。
+```bash
+# 可选：打印 2.1 交互向导全部结构化选项树与防撕裂白名单
+uv run scripts/hb.py blueprint --list-options
 
-**自定义路线 B｜分步逐项自选**
-
-按下列顺序每次确认一个模块，由用户决定做不做和采用的样式。
-
-1. **主封面形态**可选普通静态、动态视频（本地动效、3D 弹性 `living-cover`、外部 AI 视频无缝循环）、`24fps` 序列帧。
-2. **封面挂件**可选不做（保留纯净普通封面）、静态真破框（单件跨顶、三面模块拼装、双翼包角）、`24fps` 动态真破框（柔波、翼扇、烟花、金箔、与主封面联动）。
-3. **气泡挂件**可选不做或用独立 `1:1` 图标制作真破框气泡顶饰。
-4. **封面故事与音效**可选不做、静态故事图、故事视频（静音、多风格原创配乐加多点或自动卡点、外部配乐按 `-14 LUFS` 标准化混流）。故事最多 `5` 个素材，描述 `≤ 40` 字，画面严禁诱导操作元素。
-
-**宁缺毋滥红线**。选了挂件就必须通过真破框硬门禁后才交付。想保留普通封面的视觉效果，直接选「不做挂件」。
-
-两条路线均补齐尚未明确的共用信息。
-
-1. **素材起点**。确认角色、主题或参考图，或收集已有原图、透明前景、视频与 Rive 序列帧路径。
-2. **品牌展示与主体类型**。确认封面简称（`≤ 8` 字，限主体字号或注册商标）、预览祝福语及个人或企业主体。企业主体支持封面故事原生跳转小程序、公众号、视频号或表情。个人主体跳转受限，画面严禁添加假按钮或二维码。
-3. **资质与证明材料**。首次制作时核对开放平台三选一的条件（个人公众号或视频号有效粉 `≥ 100`、绑定表情专辑下载量 `≥ 200`、企业认证主体）。涉及注册商标、真人肖像、外文或少数民族文字、第三方 IP 或配乐、宗教民族特殊元素时提前备好证明材料。授权有效期需覆盖提审后 `≥ 6` 个月。原创 PSD 源文件已在个人定制红包封面提审中实测通过，付费定制红包封面仍在测试中。审核通常需 `1~3` 个工作日，**同一主体同时最多 3 个封面在审（其余存草稿分批提交）**，通过后锁定。详见 [review-rules.md](references/review-rules.md) 和 [submission-checklist.md](references/submission-checklist.md)。
+# 向导收口后必跑：生成防撕裂总蓝图 + 定制提示词（持久化防切换模型丢失参数）
+uv run scripts/hb.py blueprint \
+  --mascot "<主体/角色与动作描述>" \
+  --theme "<节日或品牌主题>" \
+  --short-name "<封面简称≤8字>" \
+  --greeting "恭喜发财，大吉大利" \
+  --entity personal \
+  --aesthetic guofeng --craft illustration_2d \
+  --motion-tier full_dynamic --audio-mode auto_synth \
+  --composition golden_window --pendant-layout top_relay \
+  --bubble-layout breakout_dual --story-mode dual_scene_video \
+  --work-dir <工作目录>
+```
+- **Gate 1.5｜先确认总蓝图 → 再出 A1 主视觉效果图定妆**：向用户展示生成的《创作总蓝图》（含自动防撕裂纠偏与前置合规提醒），确认后**先结合用户参考图只出 1 张核心主视觉图 A1**给用户确认风格；用户点头后再锁定 A1 为强制视觉参考图，串行出图并一条龙执行阶段 3~5。
+- **资质与证明材料底线**：个人主体须满足公众号/视频号有效粉 `≥100` 或绑定表情下载 `≥200`；企业主体须完成微信认证并支持封面故事原生跳转；涉及注册商标、真人肖像、外文/少数民族文字、第三方 IP 或配乐时授权有效期须覆盖提审后 `≥6` 个月；原创 PSD 源文件在个人定制红包封面已实测过审（付费定制测试中），且因网页部分入口仅支持图片/PDF，须同步导出带完整图层面板的截图或 PDF；若提审账号名与实名不一致，务必备齐「本人授本人版权授权书 + 个人原创声明 + 防伪水印身份证」三件套；审核通常 `1~3` 个工作日，**同一主体同时最多 3 个在审（其余存草稿）**，通过后锁定。详见 [review-rules.md](references/review-rules.md) 与 [submission-checklist.md](references/submission-checklist.md)。
 
 ---
 
 ### 阶段 2：安全区垫图与防 UI 污染分层提示词
 
-生成前先读 [review-rules.md](references/review-rules.md)、[wechat-spec.md](references/wechat-spec.md) 与 [prompt-playbook.md](references/prompt-playbook.md)，按需调用：
+生成前先读 [review-rules.md](references/review-rules.md)、[wechat-spec.md](references/wechat-spec.md) 与 [prompt-playbook.md](references/prompt-playbook.md)，按需调用（已运行 `hb.py blueprint --work-dir` 时会自动生成定制版 `prompts.md`）：
 
 ```bash
 # 可选：导出 4 张官方像素级安全区对位参考垫图（含主封面气泡右透窗与封面故事五段式参考线）
 uv run scripts/hb.py guides --out-dir <工作目录>/guides
 
-# 生成全套 5~6 段防 UI 污染、防露方角分层提示词（底图 / 独立3D纯色幕主体 / 封面挂件 / 气泡挂件 / 封面故事 / 3秒无缝循环视频）
-# 支持 --style: standard(标准2D/通用) | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼) | dreamy_3d(梦幻国风3D) | studio_3d(通用3D棚拍双层主体)
+# 独立生成全套防 UI 污染、防露方角分层提示词（支持 12 种风格预设 + 2.1 双轴参数）
+# --style: standard | guofeng | minimal_elegant | cyber_edm | cute_healing | packaging | obsidian_gold | peek_interact | night_firework | angel_wings | dreamy_3d | studio_3d
 uv run scripts/hb.py prompts \
   --mascot "<主体/角色与动作描述>" \
   --theme "<节日或品牌主题>" \
-  --style standard \
+  --style guofeng \
+  --aesthetic guofeng --craft illustration_2d \
+  --composition golden_window --pendant-layout top_relay \
+  --bubble-layout breakout_dual --story-mode dual_scene_video \
   --save <工作目录>/prompts.md
 ```
 - **【仅 3D 立体风格适用 · 静帧双方案择优闸门】**（2D 扁平/工笔/插画/像素等风格跳过本条，不受影响）：制作 3D 机台/潮玩封面时，先用 AI 光追（Octane/C4D 质感）并行出 **2 版不同结构静帧**择优定型，再进动效流水线——切勿用纯代码 WebGL 低模硬建模替代光追质感，也勿把实体做成瘦长圆柱或单调平色块（详见 [prompt-playbook.md](references/prompt-playbook.md)「3D 立体质感防翻车 5 条铁律」）。
@@ -237,10 +251,12 @@ uv run scripts/hb.py pack-sequence <序列帧目录> <工作目录>/build/my_pen
 # 可灵 / 即梦原视频一键转微信合规 MP4（保留合规 ≤30fps；--loop-mode auto|crossfade|pingpong|cut 实现 3 秒无缝循环；--fit-mode auto 横向裁切 >6% 时自动柔焦延展防切边）
 uv run scripts/hb.py transcode-video <原视频.mp4> <工作目录>/build/my_cover_video.mp4 --mode cover --fit-mode auto --loop-mode auto
 
-# 或由静态主封面零成本直出 1~3s 无缝循环合规动态 MP4（全程锁定底图稳固无抖动，默认开启顶部微信白字安全区柔化保护）
+# 或由静态图零成本直出无缝循环合规动态 MP4（cover=3:4 1~3s / story=3:5 1~15s；全程锁定底图稳固无抖动）
 # 经典预设: gold_bokeh | gold_sweep | firework_glow | breathing_rim
 # 物理爆发与 3D 棚拍预设: burst_gold(3D扑面金箔大爆发+神光) | firework_blast(满屏11簇双环拉丝烟花+主体受光) | angel_radiance(高饱和神圣光翼体积射线) | studio_3d_sweep(通用3D单图棚拍高光扫光+轮廓光)
 uv run scripts/hb.py quick-video <工作目录>/build/my_cover.jpg <工作目录>/build/my_cover_video.mp4 --preset studio_3d_sweep --duration 2.5
+# 若用于 3:5 封面故事静态图转动态 MP4（保持 750x1250 比例与低码率音频余量），必须传 --mode story：
+uv run scripts/hb.py quick-video <工作目录>/build/my_story.jpg <工作目录>/build/my_story_video.mp4 --mode story --preset gold_sweep --duration 3.0
 ```
 
 #### 3.3b 更新点一：通用 3D 立体光效与整机弹性动效（`living-cover`，可选 · 专为一切 3D/分层主体设计）
@@ -314,7 +330,7 @@ uv run scripts/hb.py preview-flow \
 
 ---
 
-### 阶段 4：提审前全量硬性体检（Gate 2）
+### 阶段 4：提审前物理规格与文本红线硬体检（Gate 2）
 
 ```bash
 uv run scripts/hb.py validate <工作目录>/build \
@@ -322,8 +338,8 @@ uv run scripts/hb.py validate <工作目录>/build \
   --story-desc "<可选封面故事描述≤40字>" \
   --report-out <工作目录>/preview/preflight_report.md
 ```
-- 一次性自动识别并校验全部 9 种素材类型（静态封面、封面视频、封面序列帧、封面挂件、动态挂件序列帧 ZIP、气泡挂件、故事图片、故事视频、品牌 Logo），以及**封面简称字数（`≤ 8` 字）、封面故事素材总数（`≤ 5` 个）、封面故事描述字数（`≤ 40` 字）与诱导/引流风险词预警**。
-- 存在任意 `passed: false` 红灯项时，先修复并复检直至 `all_passed: true`。
+- **脚本确定性硬拦截范围**：自动识别并校验全部 9 类素材（尺寸、体积、sRGB、后缀、ZIP 安全、透明禁区 `Alpha=0`、防裁切、宽幅露方角硬拦截、`cover_video` 3:4 宽高比、`story_video` `44.1kHz AAC`；缺失 `ffprobe` 时阻断 MP4 放行），以及**封面简称（`≤ 8` 字）、故事数量（`≤ 5` 个）、故事描述（`≤ 40` 字）与 7 大类文本红线词（诱导引流、广告法绝对化/促销硬广、金融借贷/虚拟币、医美、烟酒营销、涉赌/货币图样、封建迷信）硬阻断** + 临界词复核预警。
+- **机检边界声明（须配合阶段 3.5 的 8 项视觉目检）**：脚本不跑画面内部 OCR 或二维码扫描，图片/视频帧内是否出现二维码、鼠标手、播放键、假「開」字、商品实物硬广或未授权 IP 仍须人工看图/抽帧确认。存在任意 `passed: false` 红灯项时，先修复并复检直至 `all_passed: true`。
 
 ---
 

@@ -16,6 +16,20 @@ from .audio_ops import (
     mux_audio_to_story_video,
     parse_cues_spec,
 )
+from .blueprint_ops import (
+    AESTHETIC_CHOICES,
+    AUDIO_MODE_CHOICES,
+    BUBBLE_LAYOUT_CHOICES,
+    COVER_COMPOSITION_CHOICES,
+    CRAFT_CHOICES,
+    ENTITY_TYPE_CHOICES,
+    MOTION_TIER_CHOICES,
+    PENDANT_LAYOUT_CHOICES,
+    STORY_MODE_CHOICES,
+    get_wizard_options_catalog,
+    render_blueprint_markdown,
+    resolve_blueprint,
+)
 from .image_ops import (
     PROMPT_STYLE_CHOICES,
     assemble_modular_pendant,
@@ -66,10 +80,17 @@ def _print_json(data: dict | list) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _format_prompts_markdown(theme: str, style: str, prompts: dict[str, str]) -> str:
+    md_lines = [f"# 《{theme}》微信红包封面全套 AI 提示词（style={style}）\n"]
+    for k, v in prompts.items():
+        md_lines.append(f"## {k}\n\n```text\n{v}\n```\n")
+    return "\n".join(md_lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="uv run scripts/hb.py",
-        description="三看·微信红包封面助手｜普通 / 破框异形 / 24fps动态挂件 / 动态视频全形态本地制作与质检工具箱",
+        description="三看·微信红包封面助手｜2.1 弹窗向导 / 破框异形 / 24fps动态挂件 / 动态视频全形态本地制作与质检工具箱",
     )
     parser.add_argument("-V", "--version", action="version", version=f"sankan-wx-redcover {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -79,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     p_guides.add_argument("--out-dir", default=str(GUIDES_DIR), help="输出目录")
 
     # 2. prompts
-    p_prompts = sub.add_parser("prompts", help="生成防 UI 污染的全套 AI 分层提示词（底图/异形挂件/气泡/故事/3秒循环视频）")
+    p_prompts = sub.add_parser("prompts", help="生成防 UI 污染的全套 AI 分层提示词（支持 2.1 双轴正交风格与构图参数）")
     p_prompts.add_argument("--mascot", required=True, help="主体/角色与动作描述")
     p_prompts.add_argument("--theme", default="新春招财国潮喜庆", help="节日/品牌主题氛围")
     p_prompts.add_argument("--colors", default=None, help="色彩搭配方案（省略时按风格范式自动匹配）")
@@ -87,9 +108,46 @@ def main(argv: list[str] | None = None) -> int:
         "--style",
         choices=list(PROMPT_STYLE_CHOICES),
         default="standard",
-        help="高视觉冲击构图范式：standard | packaging(实物包装破框) | obsidian_gold(暗黑鎏金3D) | peek_interact(探头借位開) | night_firework(暗夜烟花) | angel_wings(高饱和金光天使双翼) | dreamy_3d(梦幻国风3D) | studio_3d(通用3D棚拍双层主体)",
+        help="风格范式：standard | guofeng | minimal_elegant | cyber_edm | cute_healing | packaging | obsidian_gold | peek_interact | night_firework | angel_wings | dreamy_3d | studio_3d",
     )
+    p_prompts.add_argument("--aesthetic", choices=list(AESTHETIC_CHOICES), default=None, help="可选：2.1 轴A 审美气质")
+    p_prompts.add_argument("--craft", choices=list(CRAFT_CHOICES), default=None, help="可选：2.1 轴B 画面工艺")
+    p_prompts.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default=None, help="可选：主图构图样式")
+    p_prompts.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default=None, help="可选：封面挂件摆放方式")
+    p_prompts.add_argument("--bubble-layout", choices=list(BUBBLE_LAYOUT_CHOICES), default=None, help="可选：气泡挂件模式")
+    p_prompts.add_argument("--story-mode", choices=list(STORY_MODE_CHOICES), default=None, help="可选：封面故事形态")
+    p_prompts.add_argument("--has-reference", action="store_true", help="是否附带用户参考图（启用锁风与 A1 定妆锚点指令）")
     p_prompts.add_argument("--save", help="可选：保存为 Markdown 文件路径")
+
+    # 2b. blueprint
+    p_bp = sub.add_parser("blueprint", help="【v2.1.0 向导内核】生成交互向导选项树、防撕裂创作总蓝图与定制提示词")
+    p_bp.add_argument("--list-options", action="store_true", help="输出 2.1 交互向导全部选项树与防撕裂矩阵 JSON")
+    p_bp.add_argument("--mascot", help="主体/角色与画面描述（非 --list-options 时必填）")
+    p_bp.add_argument("--theme", default="新春招财国潮喜庆", help="节日/品牌主题")
+    p_bp.add_argument("--short-name", default="三看封面", help="封面简称 (≤8字)")
+    p_bp.add_argument("--greeting", default="恭喜发财，大吉大利", help="预览祝福语")
+    p_bp.add_argument("--story-desc", default="", help="可选：封面故事描述 (≤40字)")
+    p_bp.add_argument("--entity", choices=list(ENTITY_TYPE_CHOICES), default="personal", help="主体类型：personal | enterprise")
+    p_bp.add_argument("--aesthetic", choices=list(AESTHETIC_CHOICES), default="guofeng", help="轴A 审美气质")
+    p_bp.add_argument("--craft", choices=list(CRAFT_CHOICES), default="illustration_2d", help="轴B 画面工艺")
+    p_bp.add_argument("--motion-tier", choices=list(MOTION_TIER_CHOICES), default="full_dynamic", help="动静形态")
+    p_bp.add_argument("--audio-mode", choices=list(AUDIO_MODE_CHOICES), default="auto_synth", help="声音方案")
+    p_bp.add_argument("--audio-style", choices=list(AUDIO_STYLE_CHOICES), default=None, help="可选：显式指定原创配乐曲风")
+    p_bp.add_argument("--custom-audio", default=None, help="可选：外部无版权音频路径")
+    p_bp.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default="golden_window", help="主图构图样式")
+    p_bp.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default="top_relay", help="封面挂件摆放方式")
+    p_bp.add_argument("--bubble-layout", choices=list(BUBBLE_LAYOUT_CHOICES), default="breakout_dual", help="气泡挂件模式")
+    p_bp.add_argument("--story-mode", choices=list(STORY_MODE_CHOICES), default="dual_scene_video", help="封面故事形态")
+    p_bp.add_argument("--pendant-motion", choices=list(PENDANT_MOTION_CHOICES), default=None, help="可选：封面挂件动效")
+    p_bp.add_argument("--cover-preset", choices=list(QUICK_VIDEO_PRESET_CHOICES), default=None, help="可选：主封面视频动效预设")
+    p_bp.add_argument("--living-motion", choices=list(LIVING_MOTION_CHOICES), default=None, help="可选：3D 整机弹性动效")
+    p_bp.add_argument("--living-lighting", choices=list(LIVING_LIGHTING_CHOICES), default=None, help="可选：3D 立体光效")
+    p_bp.add_argument("--colors", default=None, help="可选：自定义主色调")
+    p_bp.add_argument("--reference", action="append", default=None, help="可选：用户参考图路径（可重复传入）")
+    p_bp.add_argument("--work-dir", default=None, help="可选：工作目录路径（传入后自动落盘 blueprint.json / design_blueprint.md / prompts.md）")
+    p_bp.add_argument("--json-out", default=None, help="可选：blueprint.json 输出路径")
+    p_bp.add_argument("--md-out", default=None, help="可选：design_blueprint.md 输出路径")
+    p_bp.add_argument("--prompts-out", default=None, help="可选：prompts.md 输出路径")
 
     # 3. export-cover
     p_cover = sub.add_parser("export-cover", help="导出合规普通静态封面图 (957x1278, sRGB, <=500KB)")
@@ -352,16 +410,25 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     # 11. quick-video
-    p_qvid = sub.add_parser("quick-video", help="由静态封面图直出 1~3 秒合规无缝循环动态封面 MP4（含 3D 扑面金箔/物理烟花受光/神圣光翼爆发预设）")
-    p_qvid.add_argument("input", help="输入静态封面图路径")
+    p_qvid = sub.add_parser(
+        "quick-video",
+        help="由静态图直出微信合规无缝循环动态 MP4（cover=3:4 1~3s / story=3:5 1~15s 含音频码率余量）",
+    )
+    p_qvid.add_argument("input", help="输入静态封面图或封面故事图路径")
     p_qvid.add_argument("output", help="输出 .mp4 路径")
+    p_qvid.add_argument(
+        "--mode",
+        choices=["cover", "story"],
+        default="cover",
+        help="输出模式：cover(默认 1080x1440 主封面 1~3s) | story(750x1250 3:5 故事视频 1~15s，低码率预留音轨空间)",
+    )
     p_qvid.add_argument(
         "--preset",
         choices=list(QUICK_VIDEO_PRESET_CHOICES),
         default="gold_bokeh",
         help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线) | studio_3d_sweep(通用3D单图棚拍扫光)",
     )
-    p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (1.0~3.0，默认 2.5)")
+    p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (cover: 1.0~3.0, story: 1.0~15.0，默认 2.5)")
     p_qvid.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
     p_qvid.add_argument("--no-protect-top-text", action="store_true", help="关闭顶部微信白字安全区特效柔化保护")
 
@@ -592,15 +659,100 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "guides":
         _print_json({"generated_guides": generate_alignment_guides(Path(args.out_dir))})
     elif args.cmd == "prompts":
-        prompts = build_gpt_layered_prompts(args.mascot, args.theme, args.colors, style=args.style)
+        prompts = build_gpt_layered_prompts(
+            args.mascot,
+            args.theme,
+            args.colors,
+            style=args.style,
+            aesthetic=args.aesthetic,
+            craft=args.craft,
+            composition=args.composition,
+            pendant_layout=args.pendant_layout,
+            bubble_layout=args.bubble_layout,
+            story_mode=args.story_mode,
+            has_reference=args.has_reference,
+        )
         if args.save:
-            md_lines = [f"# 《{args.theme}》微信红包封面全套 AI 提示词（style={args.style}）\n"]
-            for k, v in prompts.items():
-                md_lines.append(f"## {k}\n\n```text\n{v}\n```\n")
             save_p = Path(args.save)
             save_p.parent.mkdir(parents=True, exist_ok=True)
-            save_p.write_text("\n".join(md_lines), encoding="utf-8")
+            save_p.write_text(_format_prompts_markdown(args.theme, args.style, prompts), encoding="utf-8")
         _print_json(prompts)
+    elif args.cmd == "blueprint":
+        if args.list_options:
+            _print_json(get_wizard_options_catalog())
+            return 0
+        if not args.mascot:
+            parser.error("blueprint 需要提供 --mascot（或使用 --list-options 查看完整向导选项）")
+
+        eff_work_dir = args.work_dir or "work"
+        bp = resolve_blueprint(
+            mascot=args.mascot,
+            theme=args.theme,
+            short_name=args.short_name,
+            greeting=args.greeting,
+            story_desc=args.story_desc,
+            entity_type=args.entity,
+            aesthetic=args.aesthetic,
+            craft=args.craft,
+            motion_tier=args.motion_tier,
+            audio_mode=args.audio_mode,
+            audio_style=args.audio_style,
+            custom_audio=args.custom_audio,
+            composition=args.composition,
+            pendant_layout=args.pendant_layout,
+            bubble_layout=args.bubble_layout,
+            story_mode=args.story_mode,
+            pendant_motion=args.pendant_motion,
+            cover_preset=args.cover_preset,
+            living_motion=args.living_motion,
+            living_lighting=args.living_lighting,
+            color_palette=args.colors,
+            reference_images=args.reference,
+            work_dir=eff_work_dir,
+        )
+        eff = bp["effective"]
+        prompts = build_gpt_layered_prompts(
+            args.mascot,
+            args.theme,
+            bp["meta"]["color_palette"],
+            style=bp["prompt_style"],
+            aesthetic=eff["aesthetic"],
+            craft=eff["craft"],
+            composition=eff["composition"],
+            pendant_layout=eff["pendant_layout"],
+            bubble_layout=eff["bubble_layout"],
+            story_mode=eff["story_mode"],
+            has_reference=bool(bp["meta"]["reference_images"]),
+        )
+
+        files: dict[str, str] = {}
+        json_out = Path(args.json_out) if args.json_out else (Path(args.work_dir) / "blueprint.json" if args.work_dir else None)
+        md_out = Path(args.md_out) if args.md_out else (Path(args.work_dir) / "design_blueprint.md" if args.work_dir else None)
+        prompts_out = Path(args.prompts_out) if args.prompts_out else (Path(args.work_dir) / "prompts.md" if args.work_dir else None)
+
+        if json_out is not None:
+            json_out.parent.mkdir(parents=True, exist_ok=True)
+            json_out.write_text(json.dumps(bp, ensure_ascii=False, indent=2), encoding="utf-8")
+            files["blueprint_json"] = str(json_out)
+        if md_out is not None:
+            md_out.parent.mkdir(parents=True, exist_ok=True)
+            md_out.write_text(render_blueprint_markdown(bp), encoding="utf-8")
+            files["design_blueprint_md"] = str(md_out)
+        if prompts_out is not None:
+            prompts_out.parent.mkdir(parents=True, exist_ok=True)
+            prompts_out.write_text(_format_prompts_markdown(args.theme, bp["prompt_style"], prompts), encoding="utf-8")
+            files["prompts_md"] = str(prompts_out)
+
+        _print_json(
+            {
+                "files": files,
+                "blueprint": bp,
+                "prompts": prompts,
+                "auto_adjustments": bp["auto_adjustments"],
+                "warnings": bp["warnings"],
+                "compliance_warnings": bp["compliance_warnings"],
+            }
+        )
     elif args.cmd == "export-cover":
         _print_json(export_static_cover(args.input, args.output, centering=(0.5, args.center_y), fit_mode=args.fit_mode))
     elif args.cmd == "export-pendant":
@@ -775,6 +927,7 @@ def main(argv: list[str] | None = None) -> int:
                 fps=args.fps,
                 preset=args.preset,
                 protect_top_text=not args.no_protect_top_text,
+                mode=args.mode,
             )
         )
     elif args.cmd == "sync-motion":

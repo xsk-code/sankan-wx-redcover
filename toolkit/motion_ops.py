@@ -1519,12 +1519,22 @@ def _top_text_fx_gain(nx: np.ndarray, ny: np.ndarray) -> np.ndarray:
     return 1.0 - 0.58 * feather(nx, 0.12, 0.88, 0.06) * feather(ny, 0.18, 0.37, 0.06)
 
 
-def _encode_cover_png_frames(ffmpeg_bin: str, frames_dir: Path, output: Path, fps: int) -> None:
+def _encode_cover_png_frames(
+    ffmpeg_bin: str,
+    frames_dir: Path,
+    output: Path,
+    fps: int,
+    *,
+    bitrate_kbps: int = 2150,
+    maxrate_kbps: int = 2500,
+    bufsize_kbps: int = 650,
+) -> None:
     cmd = [
         ffmpeg_bin, "-y", "-framerate", str(fps), "-i", str(frames_dir / "%05d.png"),
         "-vf", "scale=out_range=tv,format=yuv420p", "-c:v", "libx264", "-profile:v", "high",
-        "-pix_fmt", "yuv420p", "-color_range", "tv", "-b:v", "2150k", "-maxrate", "2500k",
-        "-bufsize", "650k", "-x264-params", "vbv-init=0.5", "-an", "-movflags", "+faststart",
+        "-pix_fmt", "yuv420p", "-color_range", "tv", "-b:v", f"{bitrate_kbps}k",
+        "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{bufsize_kbps}k",
+        "-x264-params", "vbv-init=0.5", "-an", "-movflags", "+faststart",
         "-movie_timescale", str(int(fps * 1000)), "-brand", "mp42", str(output),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True)
@@ -1612,9 +1622,11 @@ def render_quick_loop_video_from_static(
     fps: int = 24,
     preset: QuickVideoPreset = "gold_bokeh",
     protect_top_text: bool = True,
+    mode: Literal["cover", "story"] = "cover",
 ) -> dict:
     """
-    Render a compliant 1~3s seamless-loop MP4 cover from a static cover image.
+    Render a compliant seamless-loop MP4 from a static cover (3:4, 1080x1440, 1~3s)
+    or story (3:5, 750x1250, 1~15s, <=1600kbps headroom for story-audio) image.
     Presets:
       - gold_bokeh / gold_sweep / firework_glow / breathing_rim (classic smooth loops)
       - burst_gold: 3D perspective rushing golden foil & coin explosion + volumetric god rays + shockwave
@@ -1626,27 +1638,45 @@ def render_quick_loop_video_from_static(
         raise RuntimeError("未找到 ffmpeg，请先安装后再生成视频。")
     if preset not in QUICK_VIDEO_PRESET_CHOICES:
         raise ValueError(f"未知动态预设: {preset}，可选: {', '.join(QUICK_VIDEO_PRESET_CHOICES)}")
-    if not (1.0 <= duration_sec <= 3.0):
-        raise ValueError(f"微信动态封面时长需在 1.0~3.0 秒之间（当前: {duration_sec}s）。")
+    if mode not in ("cover", "story"):
+        raise ValueError(f"未知 quick-video 模式: {mode}，可选: cover, story")
+    if mode == "cover":
+        if not (1.0 <= duration_sec <= 3.0):
+            raise ValueError(f"微信动态封面时长需在 1.0~3.0 秒之间（当前: {duration_sec}s）。")
+        tw, th = COVER_VIDEO_SPEC["recommended_size"]
+        effective_protect_top = bool(protect_top_text)
+        v_bitrate, v_maxrate, v_bufsize = 2150, 2500, 650
+    else:
+        max_story_dur = float(STORY_VIDEO_SPEC["max_duration"])
+        if not (1.0 <= duration_sec <= max_story_dur):
+            raise ValueError(f"微信封面故事视频时长需在 1.0~{max_story_dur:.0f} 秒之间（当前: {duration_sec}s）。")
+        tw, th = STORY_VIDEO_SPEC["recommended_size"]
+        effective_protect_top = False
+        v_bitrate, v_maxrate, v_bufsize = 1150, 1300, 400
     if not (12 <= fps <= 30):
         raise ValueError(f"微信动态封面帧率需在 12~30fps 之间（当前: {fps}fps）。")
 
-    tw, th = COVER_VIDEO_SPEC["recommended_size"]
-    base_rgb = load_rgba(cover_image_path).resize((tw, th), Image.Resampling.LANCZOS).convert("RGB")
+    scale_w = tw / 1080.0
+    scale_h = th / 1440.0
+
+    src_rgba = load_rgba(cover_image_path)
+    if src_rgba.size != (tw, th):
+        src_rgba = src_rgba.resize((tw, th), Image.Resampling.LANCZOS)
+    base_rgb = src_rgba.convert("RGB")
     base_f = np.asarray(base_rgb, dtype=np.float32) / 255.0
     luma = 0.299 * base_f[:, :, 0] + 0.587 * base_f[:, :, 1] + 0.114 * base_f[:, :, 2]
 
     nx = np.linspace(0.0, 1.0, tw, dtype=np.float32)[None, :]
     ny = np.linspace(0.0, 1.0, th, dtype=np.float32)[:, None]
-    text_gain = _top_text_fx_gain(nx, ny) if protect_top_text else None
+    text_gain = _top_text_fx_gain(nx, ny) if effective_protect_top else None
 
     total_frames = int(round(duration_sec * fps))
     rng = np.random.default_rng(42)
 
     n_particles = 34 if preset != "gold_bokeh" else 28
-    px = rng.uniform(55.0, tw - 55.0, size=n_particles)
+    px = rng.uniform(55.0 * scale_w, tw - 55.0 * scale_w, size=n_particles)
     py_start = rng.uniform(0.0, float(th), size=n_particles)
-    pr = rng.uniform(5.0, 18.0, size=n_particles)
+    pr = rng.uniform(5.0 * scale_w, 18.0 * scale_w, size=n_particles)
     p_phase = rng.random(size=n_particles)
     p_speed = rng.choice([1.0, 2.0], size=n_particles, p=[0.7, 0.3])
 
@@ -1670,40 +1700,40 @@ def render_quick_loop_video_from_static(
     p3_ang = rng3d.uniform(0.0, 2.0 * math.pi, n_3d)
     p3_rad = rng3d.uniform(0.14, 0.92, n_3d)
     p3_phase = rng3d.random(n_3d)
-    p3_size = rng3d.uniform(7.0, 19.0, n_3d)
+    p3_size = rng3d.uniform(7.0 * scale_w, 19.0 * scale_w, n_3d)
     p3_spin = rng3d.uniform(-4.5, 4.5, n_3d)
     p3_flip = rng3d.uniform(4.0, 10.0, n_3d)
 
     # Full-screen continuous silk firework_blast clusters (11 overlapping double-ring bursts filling the ENTIRE sky!)
     fw_spec = (
         [
-            {"cx": tw * 0.20, "cy": th * 0.27, "t0": 0.00, "r": 210.0, "ca": (1.00, 0.86, 0.42), "cb": (1.00, 0.56, 0.24), "n": 26},
-            {"cx": tw * 0.81, "cy": th * 0.24, "t0": 0.34, "r": 225.0, "ca": (0.48, 0.92, 1.00), "cb": (0.88, 0.58, 1.00), "n": 28},
-            {"cx": tw * 0.78, "cy": th * 0.62, "t0": 0.67, "r": 185.0, "ca": (1.00, 0.90, 0.52), "cb": (1.00, 0.48, 0.74), "n": 24},
+            {"cx": tw * 0.20, "cy": th * 0.27, "t0": 0.00, "r": 210.0 * scale_w, "ca": (1.00, 0.86, 0.42), "cb": (1.00, 0.56, 0.24), "n": 26},
+            {"cx": tw * 0.81, "cy": th * 0.24, "t0": 0.34, "r": 225.0 * scale_w, "ca": (0.48, 0.92, 1.00), "cb": (0.88, 0.58, 1.00), "n": 28},
+            {"cx": tw * 0.78, "cy": th * 0.62, "t0": 0.67, "r": 185.0 * scale_w, "ca": (1.00, 0.90, 0.52), "cb": (1.00, 0.48, 0.74), "n": 24},
         ]
         if preset == "firework_glow"
         else [
-            {"cx": tw * 0.14, "cy": th * 0.14, "t0": 0.00, "r": 295.0, "ca": (1.00, 0.88, 0.34), "cb": (1.00, 0.50, 0.18), "pistil": (0.36, 0.94, 1.00), "n": 50, "launch_dur": 0.11, "launch_h": 170.0},
-            {"cx": tw * 0.86, "cy": th * 0.15, "t0": 0.09, "r": 305.0, "ca": (0.30, 0.94, 1.00), "cb": (0.96, 0.36, 1.00), "pistil": (1.00, 0.88, 0.42), "n": 52, "launch_dur": 0.11, "launch_h": 175.0},
-            {"cx": tw * 0.50, "cy": th * 0.12, "t0": 0.18, "r": 280.0, "ca": (1.00, 0.92, 0.44), "cb": (0.98, 0.42, 0.82), "pistil": (0.42, 0.94, 1.00), "n": 48},
-            {"cx": tw * 0.13, "cy": th * 0.37, "t0": 0.27, "r": 290.0, "ca": (0.36, 0.94, 1.00), "cb": (1.00, 0.86, 0.36), "pistil": (0.98, 0.42, 1.00), "n": 48, "launch_dur": 0.10, "launch_h": 160.0},
-            {"cx": tw * 0.87, "cy": th * 0.36, "t0": 0.36, "r": 300.0, "ca": (0.96, 0.40, 1.00), "cb": (1.00, 0.86, 0.34), "pistil": (0.34, 0.94, 1.00), "n": 50, "launch_dur": 0.10, "launch_h": 160.0},
-            {"cx": tw * 0.34, "cy": th * 0.24, "t0": 0.45, "r": 265.0, "ca": (1.00, 0.90, 0.44), "cb": (0.38, 0.92, 1.00), "n": 44},
-            {"cx": tw * 0.67, "cy": th * 0.25, "t0": 0.54, "r": 265.0, "ca": (1.00, 0.48, 0.78), "cb": (1.00, 0.88, 0.38), "n": 44},
-            {"cx": tw * 0.16, "cy": th * 0.63, "t0": 0.63, "r": 265.0, "ca": (1.00, 0.88, 0.38), "cb": (1.00, 0.48, 0.22), "pistil": (0.40, 0.94, 1.00), "n": 44},
-            {"cx": tw * 0.84, "cy": th * 0.62, "t0": 0.72, "r": 270.0, "ca": (0.34, 0.94, 1.00), "cb": (0.94, 0.42, 1.00), "pistil": (1.00, 0.90, 0.44), "n": 44},
-            {"cx": tw * 0.24, "cy": th * 0.81, "t0": 0.81, "r": 235.0, "ca": (0.98, 0.44, 0.96), "cb": (1.00, 0.90, 0.46), "n": 38},
-            {"cx": tw * 0.76, "cy": th * 0.80, "t0": 0.90, "r": 235.0, "ca": (1.00, 0.88, 0.40), "cb": (0.38, 0.94, 1.00), "n": 38},
+            {"cx": tw * 0.14, "cy": th * 0.14, "t0": 0.00, "r": 295.0 * scale_w, "ca": (1.00, 0.88, 0.34), "cb": (1.00, 0.50, 0.18), "pistil": (0.36, 0.94, 1.00), "n": 50, "launch_dur": 0.11, "launch_h": 170.0 * scale_h},
+            {"cx": tw * 0.86, "cy": th * 0.15, "t0": 0.09, "r": 305.0 * scale_w, "ca": (0.30, 0.94, 1.00), "cb": (0.96, 0.36, 1.00), "pistil": (1.00, 0.88, 0.42), "n": 52, "launch_dur": 0.11, "launch_h": 175.0 * scale_h},
+            {"cx": tw * 0.50, "cy": th * 0.12, "t0": 0.18, "r": 280.0 * scale_w, "ca": (1.00, 0.92, 0.44), "cb": (0.98, 0.42, 0.82), "pistil": (0.42, 0.94, 1.00), "n": 48},
+            {"cx": tw * 0.13, "cy": th * 0.37, "t0": 0.27, "r": 290.0 * scale_w, "ca": (0.36, 0.94, 1.00), "cb": (1.00, 0.86, 0.36), "pistil": (0.98, 0.42, 1.00), "n": 48, "launch_dur": 0.10, "launch_h": 160.0 * scale_h},
+            {"cx": tw * 0.87, "cy": th * 0.36, "t0": 0.36, "r": 300.0 * scale_w, "ca": (0.96, 0.40, 1.00), "cb": (1.00, 0.86, 0.34), "pistil": (0.34, 0.94, 1.00), "n": 50, "launch_dur": 0.10, "launch_h": 160.0 * scale_h},
+            {"cx": tw * 0.34, "cy": th * 0.24, "t0": 0.45, "r": 265.0 * scale_w, "ca": (1.00, 0.90, 0.44), "cb": (0.38, 0.92, 1.00), "n": 44},
+            {"cx": tw * 0.67, "cy": th * 0.25, "t0": 0.54, "r": 265.0 * scale_w, "ca": (1.00, 0.48, 0.78), "cb": (1.00, 0.88, 0.38), "n": 44},
+            {"cx": tw * 0.16, "cy": th * 0.63, "t0": 0.63, "r": 265.0 * scale_w, "ca": (1.00, 0.88, 0.38), "cb": (1.00, 0.48, 0.22), "pistil": (0.40, 0.94, 1.00), "n": 44},
+            {"cx": tw * 0.84, "cy": th * 0.62, "t0": 0.72, "r": 270.0 * scale_w, "ca": (0.34, 0.94, 1.00), "cb": (0.94, 0.42, 1.00), "pistil": (1.00, 0.90, 0.44), "n": 44},
+            {"cx": tw * 0.24, "cy": th * 0.81, "t0": 0.81, "r": 235.0 * scale_w, "ca": (0.98, 0.44, 0.96), "cb": (1.00, 0.90, 0.46), "n": 38},
+            {"cx": tw * 0.76, "cy": th * 0.80, "t0": 0.90, "r": 235.0 * scale_w, "ca": (1.00, 0.88, 0.40), "cb": (0.38, 0.94, 1.00), "n": 38},
         ]
     )
 
     glint_pts = [
-        (tw * 0.22, th * 0.36, 28.0, 0.12),
-        (tw * 0.78, th * 0.40, 32.0, 0.37),
-        (tw * 0.32, th * 0.54, 24.0, 0.58),
-        (tw * 0.71, th * 0.58, 26.0, 0.81),
-        (tw * 0.50, th * 0.32, 30.0, 0.24),
-        (tw * 0.18, th * 0.68, 22.0, 0.66),
+        (tw * 0.22, th * 0.36, 28.0 * scale_w, 0.12),
+        (tw * 0.78, th * 0.40, 32.0 * scale_w, 0.37),
+        (tw * 0.32, th * 0.54, 24.0 * scale_w, 0.58),
+        (tw * 0.71, th * 0.58, 26.0 * scale_w, 0.81),
+        (tw * 0.50, th * 0.32, 30.0 * scale_w, 0.24),
+        (tw * 0.18, th * 0.68, 22.0 * scale_w, 0.66),
     ]
 
     out_mp4 = Path(out_mp4_path)
@@ -1720,8 +1750,8 @@ def render_quick_loop_video_from_static(
             if preset == "gold_bokeh":
                 for k in range(n_particles):
                     local_t = (t + float(p_phase[k])) % 1.0
-                    y = (py_start[k] - local_t * 240.0) % th
-                    x = px[k] + 16.0 * math.sin(2.0 * math.pi * local_t)
+                    y = (py_start[k] - local_t * 240.0 * scale_h) % th
+                    x = px[k] + 16.0 * scale_w * math.sin(2.0 * math.pi * local_t)
                     alpha = 0.68 * math.sin(math.pi * local_t)
                     _add_soft_dot(fx, x, y, float(pr[k]), (1.0, 0.91, 0.62), alpha)
 
@@ -1739,8 +1769,8 @@ def render_quick_loop_video_from_static(
 
                 for k in range(n_particles):
                     local_t = (t * float(p_speed[k]) + float(p_phase[k])) % 1.0
-                    y = (py_start[k] - local_t * 260.0) % th
-                    x = px[k] + 18.0 * math.sin(2.0 * math.pi * local_t)
+                    y = (py_start[k] - local_t * 260.0 * scale_h) % th
+                    x = px[k] + 18.0 * scale_w * math.sin(2.0 * math.pi * local_t)
                     alpha = 0.72 * (math.sin(math.pi * local_t) ** 1.2)
                     col = (1.0, 0.90, 0.54) if k % 3 != 0 else (1.0, 0.97, 0.82)
                     _add_soft_dot(fx, x, y, float(pr[k]) * 0.9, col, alpha)
@@ -1756,7 +1786,15 @@ def render_quick_loop_video_from_static(
                 fx[:, :, 0] += corner_glow * amb * np.float32(1.0) + corner_glow2 * amb * np.float32(0.45)
                 fx[:, :, 1] += corner_glow * amb * np.float32(0.75) + corner_glow2 * amb * np.float32(0.85)
                 fx[:, :, 2] += corner_glow * amb * np.float32(0.35) + corner_glow2 * amb * np.float32(1.0)
-                fx += _render_silk_fireworks_hdr(tw, th, fw_spec, t, gravity_scale=0.55, line_scale=0.78, seed=2027) * np.float32(0.72)
+                fx += _render_silk_fireworks_hdr(
+                    tw,
+                    th,
+                    fw_spec,
+                    t,
+                    gravity_scale=0.55 * scale_h,
+                    line_scale=0.78 * scale_w,
+                    seed=2027,
+                ) * np.float32(0.72)
 
             elif preset == "breathing_rim":
                 sweep1 = np.float32(0.5) + np.float32(0.5) * np.cos(ang_grid - np.float32(theta))
@@ -1771,8 +1809,8 @@ def render_quick_loop_video_from_static(
 
                 for k in range(24):
                     local_t = (t + float(p_phase[k])) % 1.0
-                    y = (py_start[k] - local_t * 210.0) % th
-                    x = px[k] + 12.0 * math.sin(2.0 * math.pi * local_t)
+                    y = (py_start[k] - local_t * 210.0 * scale_h) % th
+                    x = px[k] + 12.0 * scale_w * math.sin(2.0 * math.pi * local_t)
                     alpha = 0.55 * math.sin(math.pi * local_t)
                     col = (1.0, 0.90, 0.58) if k % 3 != 0 else (0.62, 0.92, 1.0)
                     _add_soft_dot(fx, x, y, float(pr[k]) * 0.72, col, alpha)
@@ -1805,13 +1843,15 @@ def render_quick_loop_video_from_static(
                 foil_overlay = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
                 f_draw = ImageDraw.Draw(foil_overlay)
                 foil_cols = [(255, 224, 96), (255, 192, 42), (255, 248, 198), (255, 162, 34)]
+                margin_3d_w = 40.0 * scale_w
+                margin_3d_h = 40.0 * scale_h
                 for k in range(n_3d):
                     lt = (t + float(p3_phase[k])) % 1.0
                     z = 1.05 - 0.91 * (lt**1.35)
                     proj = 0.58 / max(0.12, z)
                     sx = tw * 0.5 + math.cos(float(p3_ang[k])) * float(p3_rad[k]) * tw * 0.34 * proj
-                    sy = th * 0.54 + math.sin(float(p3_ang[k])) * float(p3_rad[k]) * th * 0.28 * proj + 35.0 * (lt**2)
-                    if sx < -40 or sx > tw + 40 or sy < -40 or sy > th + 40:
+                    sy = th * 0.54 + math.sin(float(p3_ang[k])) * float(p3_rad[k]) * th * 0.28 * proj + 35.0 * scale_h * (lt**2)
+                    if sx < -margin_3d_w or sx > tw + margin_3d_w or sy < -margin_3d_h or sy > th + margin_3d_h:
                         continue
                     fade = min(1.0, lt * 4.5) * min(1.0, (1.0 - lt) * 4.5)
                     sz = float(p3_size[k]) * (0.45 + 0.95 * (1.0 / max(0.22, z)))
@@ -1845,16 +1885,24 @@ def render_quick_loop_video_from_static(
                         relight_rgb[:, :, 1] += lit * np.float32(b["ca"][1])
                         relight_rgb[:, :, 2] += lit * np.float32(b["ca"][2])
 
-                fx += _render_silk_fireworks_hdr(tw, th, fw_spec, t, gravity_scale=0.95, line_scale=0.86, seed=2027)
+                fx += _render_silk_fireworks_hdr(
+                    tw,
+                    th,
+                    fw_spec,
+                    t,
+                    gravity_scale=0.95 * scale_h,
+                    line_scale=0.86 * scale_w,
+                    seed=2027,
+                )
 
                 # Soft falling embers & shimmering stardust across the whole night sky
                 for k in range(38):
                     local_t = (t + float(p3_phase[k])) % 1.0
                     ex = (float(p3_ang[k]) / (2.0 * math.pi)) * tw
-                    ey = (float(p3_rad[k]) * th + local_t * 210.0) % th
+                    ey = (float(p3_rad[k]) * th + local_t * 210.0 * scale_h) % th
                     efade = math.sin(math.pi * local_t) ** 0.8
                     ecol = (1.0, 0.88, 0.42) if k % 3 == 0 else ((0.36, 0.94, 1.0) if k % 3 == 1 else (0.96, 0.44, 1.0))
-                    _add_soft_dot(fx, ex, ey, 3.6, ecol, efade * 0.62)
+                    _add_soft_dot(fx, ex, ey, 3.6 * scale_w, ecol, efade * 0.62)
 
                 fx += relight_rgb
 
@@ -1888,14 +1936,16 @@ def render_quick_loop_video_from_static(
                     fx[:, :, 2] += flare * np.float32(0.56)
 
                 # 4. 96 swirling sacred golden dust & rushing divine sparks + crisp star glints
+                margin_ang_w = 30.0 * scale_w
+                margin_ang_h = 30.0 * scale_h
                 for k in range(96):
                     lt = (t + float(p3_phase[k])) % 1.0
                     z = 1.0 - 0.80 * (lt**1.2)
                     proj = 0.54 / max(0.18, z)
                     swirl = float(p3_ang[k]) + lt * 0.85
                     sx = tw * 0.5 + math.cos(swirl) * float(p3_rad[k]) * tw * 0.36 * proj
-                    sy = th * 0.62 + math.sin(swirl) * float(p3_rad[k]) * th * 0.28 * proj - lt * 240.0
-                    if sx < -30 or sx > tw + 30 or sy < -30 or sy > th + 30:
+                    sy = th * 0.62 + math.sin(swirl) * float(p3_rad[k]) * th * 0.28 * proj - lt * 240.0 * scale_h
+                    if sx < -margin_ang_w or sx > tw + margin_ang_w or sy < -margin_ang_h or sy > th + margin_ang_h:
                         continue
                     fade = math.sin(math.pi * lt) ** 0.75
                     rad = float(p3_size[k]) * (0.45 + 0.55 / max(0.25, z))
@@ -1932,8 +1982,8 @@ def render_quick_loop_video_from_static(
 
                 for k in range(22):
                     local_t = (t + float(p_phase[k])) % 1.0
-                    y = (py_start[k] - local_t * 170.0) % th
-                    x = px[k] + 10.0 * math.sin(2.0 * math.pi * local_t)
+                    y = (py_start[k] - local_t * 170.0 * scale_h) % th
+                    x = px[k] + 10.0 * scale_w * math.sin(2.0 * math.pi * local_t)
                     alp = 0.42 * (math.sin(math.pi * local_t) ** 1.3)
                     _add_soft_dot(fx, x, y, float(pr[k]) * 0.65, (1.0, 0.96, 0.86), alp)
 
@@ -1952,10 +2002,20 @@ def render_quick_loop_video_from_static(
                 frame_pil = Image.alpha_composite(frame_pil.convert("RGBA"), foil_overlay).convert("RGB")
             frame_pil.save(tmp_path / f"{i:05d}.png", compress_level=1)
 
-        _encode_cover_png_frames(ffmpeg_bin, tmp_path, out_mp4, fps)
+        _encode_cover_png_frames(
+            ffmpeg_bin,
+            tmp_path,
+            out_mp4,
+            fps,
+            bitrate_kbps=v_bitrate,
+            maxrate_kbps=v_maxrate,
+            bufsize_kbps=v_bufsize,
+        )
 
     return {
         "path": str(out_mp4),
+        "mode": mode,
+        "resolution": [tw, th],
         "preset": preset,
         "frames": total_frames,
         "fps": fps,

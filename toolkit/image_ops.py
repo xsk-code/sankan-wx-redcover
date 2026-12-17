@@ -4238,7 +4238,7 @@ def build_gpt_layered_prompts(
             "- 【参考图锁风与 A1 定妆锚点】：必须将用户提供的参考图直接作为视觉参考传入生图工具，先出 1 张主视觉定妆图 A1 让用户确认满意，再串行生成其余关联图层！"
         )
 
-    axis_block = ("\n【3.0 双轴正交与构图指令】：\n" + "\n".join(axis_notes)) if axis_notes else ""
+    axis_block = ("\n【2.1 双轴正交与构图指令】：\n" + "\n".join(axis_notes)) if axis_notes else ""
     pendant_mode_note = (
         f"\n【指定封面挂件方案（{pendant_layout}）】：{_PENDANT_LAYOUT_HINTS[pendant_layout]}"
         if pendant_layout and pendant_layout in _PENDANT_LAYOUT_HINTS
@@ -4307,7 +4307,7 @@ def build_gpt_layered_prompts(
             "1. 主封面+三面破框挂件：`uv run scripts/hb.py split-shaped --bg <底图> --fg <前景> --out-dir build --prefix my --save-master-fg`\n"
             "2. 右侧黄金窗直裁延续气泡破框：`uv run scripts/hb.py bubble-breakout build/my_fg_master_1053x1746.png build/my_bubble_pendant.png --cover build/my_cover.jpg`\n"
             "3. 同频动态封面(MP4) + 24fps动态挂件(ZIP)：`uv run scripts/hb.py sync-motion --cover build/my_cover.jpg --pendant build/my_cover_pendant.png --cover-video-out build/my_cover_video.mp4 --pendant-zip-out build/my_pendant_seq.zip --cover-preset gold_sweep --pendant-motion ribbon_wave --duration 2.0`\n"
-            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/my_story.jpg && uv run scripts/hb.py quick-video build/my_story.jpg build/my_story_video.mp4 --preset gold_sweep --duration 3.0 --no-protect-top-text && uv run scripts/hb.py story-audio build/my_story_video.mp4 build/my_story_video.mp4 --style guofeng_lucky --auto-cues`\n"
+            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/my_story.jpg && uv run scripts/hb.py quick-video build/my_story.jpg build/my_story_video.mp4 --mode story --preset gold_sweep --duration 3.0 && uv run scripts/hb.py story-audio build/my_story_video.mp4 build/my_story_video.mp4 --style guofeng_lucky --auto-cues`\n"
             "5. 1:1 实机看板 + 全流程真机视频 + Gate 2 体检 + 纯净打包：\n"
             "   `uv run scripts/hb.py preview --cover build/my_cover.jpg --cover-pendant build/my_cover_pendant.png --bubble-pendant build/my_bubble_pendant.png --story build/my_story.jpg --out preview/suite_board.png && uv run scripts/hb.py preview-flow --source-dir build --out preview/full_flow_phone.mp4 && uv run scripts/hb.py validate build/ --short-name <简称> && uv run scripts/hb.py package --source-dir build/ --out-dir dist/ --account <简称> --prefer dynamic`"
         ),

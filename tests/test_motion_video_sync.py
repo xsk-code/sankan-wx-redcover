@@ -16,7 +16,7 @@ import zipfile
 import numpy as np
 from PIL import Image, ImageDraw
 
-from toolkit import motion_ops
+from toolkit import audio_ops, motion_ops
 from toolkit.specs import COVER_IN_PENDANT_RECT, COVER_PENDANT_FORBIDDEN_RECT, COVER_PENDANT_SIZE, SEQ_FPS
 from toolkit.validator import validate_asset
 
@@ -238,6 +238,66 @@ class VideoExportTest(_ExportTestCase):
         self.assertFalse(video_meta["has_audio"])
         with self.assertRaisesRegex(ValueError, "24fps"):
             motion_ops.generate_synced_cover_and_pendant(cover, pendant, video, sequence, fps=30)
+
+    def test_quick_video_story_mode_keeps_3_to_5_and_passes_story_audio_mux(self) -> None:
+        story = self.root / "story_3x5.jpg"
+        yy, xx = np.mgrid[0:1250, 0:750]
+        arr = np.stack(
+            [
+                ((xx * 255) // 750).astype(np.uint8),
+                ((yy * 255) // 1250).astype(np.uint8),
+                (((xx + yy) * 180) // 2000).astype(np.uint8),
+            ],
+            axis=-1,
+        )
+        img = Image.fromarray(arr)
+        draw = ImageDraw.Draw(img)
+        for step in range(40, 720, 60):
+            draw.ellipse((step, 180, step + 48, 228), outline=(255, 220, 120), width=4)
+        img.save(story, quality=94)
+
+        for preset in ("gold_sweep", "firework_blast"):
+            with self.subTest(preset=preset):
+                out_mp4 = self.root / f"story_{preset}.mp4"
+                out_mux = self.root / f"story_{preset}_audio.mp4"
+                res = motion_ops.render_quick_loop_video_from_static(
+                    story,
+                    out_mp4,
+                    duration_sec=2.0,
+                    fps=24,
+                    preset=preset,
+                    mode="story",
+                )
+                self.assertEqual(res["mode"], "story")
+                self.assertEqual(res["resolution"], [750, 1250])
+                raw_val = self.assert_valid(out_mp4, "story_video")
+                self.assertEqual(raw_val["meta"]["dimensions"], "750x1250")
+
+                mux_res = audio_ops.generate_story_audio(
+                    out_mp4,
+                    out_mux,
+                    style="guofeng_lucky",
+                )
+                self.assertEqual(mux_res["audio_codec"], "aac_low")
+                self.assertEqual(mux_res["sample_rate"], 44100)
+                self.assertLessEqual(mux_res["total_bitrate_kbps"], 1600.0)
+                mux_val = self.assert_valid(out_mux, "story_video")
+                self.assertEqual(mux_val["meta"]["dimensions"], "750x1250")
+                self.assertTrue(mux_val["meta"]["has_audio"])
+                self.assertEqual(mux_val["meta"]["audio_codec"], "aac")
+                self.assertEqual(mux_val["meta"]["audio_sample_rate"], 44100)
+                self.assertLessEqual(mux_val["meta"]["bitrate_kbps"], 1600.0)
+
+    def test_quick_video_story_mode_bounds(self) -> None:
+        story = self.root / "story_small.png"
+        Image.new("RGB", (75, 125), (48, 24, 32)).save(story)
+        out = self.root / "bad.mp4"
+        with self.assertRaisesRegex(ValueError, "模式"):
+            motion_ops.render_quick_loop_video_from_static(story, out, duration_sec=2.0, fps=12, mode="invalid")  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "1.0~3.0"):
+            motion_ops.render_quick_loop_video_from_static(story, out, duration_sec=4.0, fps=12, mode="cover")
+        with self.assertRaisesRegex(ValueError, "1.0~15"):
+            motion_ops.render_quick_loop_video_from_static(story, out, duration_sec=16.0, fps=12, mode="story")
 
 
 if __name__ == "__main__":

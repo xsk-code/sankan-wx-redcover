@@ -180,3 +180,50 @@
 3. **铁律三 · 手写艺术字保味修字铁律**：
    - 遇到繁难汉字缺笔（如「福」缺笔、「财」左右黏连），必须把原俏皮手绘书法图作为参考图进行局部保风修正或重构字形；
    - ❌ **反面案例**：为图省事退回呆板系统粗黑体电脑字导致整套潮玩情绪降级；抠除白底艺术字后忘记清理 `日/口/贝/月` 等封闭白底内孔，贴在珊瑚红底上露出刺眼白块。
+
+---
+
+## 七、2.1 双轴正交风格提示词积木（轴 A 审美气质 6 组 × 轴 B 画面工艺 5 组）与参考图锁风写法
+
+为解决“国风 / 极简素雅 / 电音狂欢 / 3D”混在同一个维度难以组合的问题，2.1 提供 `--style guofeng | minimal_elegant | cyber_edm | cute_healing` 等 **12 套预设**，并支持在 `hb.py prompts` / `hb.py blueprint` 中传入正交双轴参数 `--aesthetic <轴A> --craft <轴B>` 自动拼接提示词积木。
+
+### 1. 轴 A｜审美气质与情绪氛围积木（6 组 + 参考锁风）
+
+| `--aesthetic` 参数 | 气质名称 | 核心中文/英文风格积木 | 顶部衬白字要点 |
+| :--- | :--- | :--- | :--- |
+| **`guofeng`** | 东方国风 | `东方国风宋韵雅致、祥云折枝纹样、古法烫金点缀 / oriental Chinese Song-dynasty elegance, auspicious cloud and plum blossom motifs, subtle antique gold foil` | 顶区采用沉静朱砂或远山黛青留白 |
+| **`minimal_elegant`** | 极简素雅 | `极简留白高定美学、大面积负空间与特种宣纸丝绸肌理 / minimalist contemporary aesthetic, generous negative space, restrained luxury, fine paper grain` | 顶部 37% 绝对平整纯净，衬字如烫银印刷 |
+| **`cyber_edm`** | 潮流电音 / 赛博狂欢 | `赛博电音派对舞台、冷暖双色高反差霓虹光晕与能量光环 / cyberpunk EDM rave party, high-contrast cyan-magenta neon rim lighting, deep indigo stage depth` | 顶部维持深午夜电光蓝紫星空净面 |
+| **`cute_healing`** | 萌趣治愈 | `软萌治愈系温暖氛围、圆润可爱比例、柔光星尘 / cozy heartwarming healing vibe, rounded adorable proportions, soft sunlit warmth` | 顶部使用奶油暖杏或浅珊瑚柔和渐层 |
+| **`luxury_dark_gold`** | 奢华暗金 / 史诗光影 | `黑曜石暗调打底、液态 24K 鎏金金属高光与神圣体积光 / obsidian dark gold epic contrast, liquid 24K gold highlights, dramatic volumetric rays` | 黑曜石纯暗夜顶区让白色字体极锐利 |
+| **`playful_creative`** | 趣味脑洞 / 创意互动 | `虚拟包装拟态或展示窗交互构思、高饱和明快撞色 / playful creative concept art, whimsical showcase framing, vibrant high-scroll-stop palette` | 包装顶盖/袋面顶部留出干净净色区 |
+| **`reference_lock`** | 按参考图锁风 | `严格锁定参考图画风、色彩系统、主角五官与服饰特征 / strictly preserve reference image art style, character identity, proportions and palette` | 延伸参考图主色调并调暗或柔和顶部 37% |
+
+### 2. 轴 B｜画面工艺与媒介积木（5 组）
+
+| `--craft` 参数 | 画面工艺 | 核心中文/英文媒介积木 | 3D/分层联动提示 |
+| :--- | :--- | :--- | :--- |
+| **`illustration_2d`** | 2D 精致插画 / 国画 | `高精度 2D 艺术插画、细腻工笔或手绘厚涂笔触、通透光影 / refined 2D editorial illustration, crisp linework, layered hand-painted shading` | 常规 2D 链路，不触发 `1b` 纯色幕分离 |
+| **`render_3d`** | 3D 立体渲染 | `Octane / C4D 离线光追 3D 渲染、45°柔光箱三点布光、倒角厚度与真实材质反射 / Octane Redshift 3D render, three-point softbox lighting, crisp rim light, chamfered bevels` | 自动追加 `1b` 纯蓝/绿幕 3D 主体提示词以支持 `living-cover` |
+| **`physical_craft`** | 实体手工工艺 | `立体剪纸光影盒、刺绣织锦、软陶/羊毛毡微缩或实体特种纸压纹 / tactile handcrafted miniature craft, layered shadow-box paper-cut, felt or embroidery texture` | 强调物理投影厚度与材质肌理 |
+| **`pixel_typography`** | 像素复古 / 平面排版 | `16-bit 精致像素点阵或当代平面构成，边界锐利、几何秩序感强 / crisp 16-bit pixel art or bold modern graphic composition, razor-sharp edges` | 禁止模糊渐变糊掉像素锐利边缘 |
+| **`photography`** | 实拍写真 / 艺术摄影 | `电影感棚拍艺术摄影、大光圈柔焦、自然肤质毛发质感 / cinematic studio art photography, shallow depth of field bokeh, natural texture` | 真人肖像或实拍宠照须同步备妥肖像/版权说明 |
+
+### 3. 参考图锁风与 A1 定妆串联铁律
+
+- **带参考图时的 Prompt 头部写法**：生成 A1 主视觉图时，务必将参考图直接附入生图工具并写明：`以附件参考图作为唯一造型与画风基准，保持五官、毛色/发色、服饰细节与配色比例 100% 一致，重绘构图为 3:4 微信红包封面安全区布局（顶部 37% 留净空、主体重心顺应右侧黄金窗 x=56%–95%, y=37%–64%）。`
+- **通过 CLI 一键组装双轴提示词**：
+  ```bash
+  uv run scripts/hb.py prompts \
+    --mascot "戴金丝边眼镜的橘猫DJ正在打碟" \
+    --theme "新年电音派对" \
+    --style cyber_edm \
+    --aesthetic cyber_edm \
+    --craft render_3d \
+    --composition golden_window \
+    --pendant-layout wings_wrap \
+    --bubble-layout breakout_dual \
+    --story-mode dual_scene_video \
+    --has-reference \
+    --save work/prompts.md
+  ```
