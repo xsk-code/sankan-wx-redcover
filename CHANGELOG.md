@@ -5,11 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - 2026-12-16
+## [2.1.0] - 2026-12-17
 
-围绕「**1:1 iOS 微信真机复刻、气泡右侧黄金窗直裁延续破框、纯白商业 3 合 1 展示板、无灵动岛双幕故事与默认全配丝滑上手**」完成体验与视觉标杆级升级。
+围绕「**跨 Agent 交互式弹窗向导、正交双轴视觉风格、A1 定妆蓝图防撕裂引擎、1:1 iOS 微信真机复刻、气泡右侧黄金窗直裁破框、无灵动岛双幕故事与合规/物理硬门禁**」完成全面升级。
 
 ### Added（新增特性）
+- **跨 Agent 交互式创作向导手册（[references/creation-wizard.md](references/creation-wizard.md)）**：
+  - 定义 Tier 1 原生弹窗（`ask_question` / `AskUserQuestion`）优先与 Tier 2 纯文本编号选项卡无损降级协议，确保不同模型、不同 Agent 工具都能丝滑带用户一步步定稿；
+  - 建立 **4~5 轮渐进式向导**（`Step 0` 起点与参考图/主体身份 → `Step 1` 核心四维定调 → `Step 2` 主图/挂件/气泡结构 → `Step 3` 故事与防撕裂动效/配乐 → `Step 4` 总蓝图与 A1 效果图定妆确认），同时保留“老手极速一键全配”和“已有原图直切阶段 3”快捷入口。
+- **正交双轴视觉风格分类（MECE 零交叉）**：
+  - **轴 A｜审美气质（6+1）**：东方国风 `guofeng`、极简素雅 `minimal_elegant`、潮流电音/赛博狂欢 `cyber_edm`、萌趣治愈 `cute_healing`、奢华暗金 `luxury_dark_gold`、趣味脑洞 `playful_creative` 及参考图锁风 `reference_lock`；
+  - **轴 B｜画面工艺（5+1）**：2D 精致插画/国画 `illustration_2d`、3D 立体渲染 `render_3d`、实体手工工艺 `physical_craft`、像素复古/平面排版 `pixel_typography`、实拍写真/艺术摄影 `photography` 及沿用参考图 `reference_lock`。
+- **2.1 蓝图编译与防撕裂护栏引擎（`toolkit/blueprint_ops.py` & `hb.py blueprint`）**：
+  - 新增 `uv run scripts/hb.py blueprint --list-options` 返回完整结构化选项树与防撕裂动效白名单；
+  - 新增 `uv run scripts/hb.py blueprint ... --work-dir <dir>` 自动执行 6 重确定性护栏（静态模式关闭音视频且 `requires_ffmpeg=False`、无故事页自动切回静音、跨界挂件禁用刚体位移自动改用安全动效、跨界挂件 × `living_3d` 撕裂冲突自动回退提示、气泡黄金窗协同提示、简称/故事字数与诱导词前置合规体检），并持久化 `design_blueprint.md`、`blueprint.json` 与定制版 `prompts.md`。
+- **`prompts` 风格矩阵扩展与 `quick-video --mode story`（`toolkit/image_ops.py` / `toolkit/motion_ops.py` / `toolkit/cli.py`）**：
+  - 保留原有 8 个风格预设并新增 `guofeng`、`minimal_elegant`、`cyber_edm`、`cute_healing`（共 12 个 `--style` 预设），同时支持 `--aesthetic`、`--craft`、`--composition`、`--pendant-layout`、`--bubble-layout`、`--story-mode`、`--has-reference` 精确组合；当 `craft == "render_3d"` 时动态补齐 `1b` 纯色幕独立 3D 主体提示词；
+  - `quick-video` 新增 `--mode cover | story`：`story` 模式原生输出 `750×1250`（3:5）比例并预设低码率编码余量（`1150k / max 1300k`），确保叠加 `story-audio` 96kbps AAC 音轨后总码率稳定 `≤ 1600 kbps` 一次过审。
+- **自动化测试套件扩展（`tests/test_blueprint.py`、`tests/test_validator_hardening.py`、`tests/test_motion_video_sync.py`、`tests/test_smoke.py`）**：
+  - 覆盖 6×5 全组合（30 组）提示词与蓝图生成、参考图锁风与 A1 定妆门禁、跨界防撕裂矩阵、声音/静态联动护栏、7 类红线词与物理硬校验、`bubble-link-guide` / `bubble-breakout`、`1680×1740` 纯白展示板与零灵动岛像素回归、`quick-video --mode story` 混流回归及 `hb.py blueprint` / `prompts` CLI 端到端落盘。
 - **直裁延续气泡破框引擎（`hb.py bubble-breakout`）**：
   - 将对齐的 `957×1278` 或 `1053×1746` 主前景（配合 `split-shaped --save-master-fg` 一键输出母版）按 `2×` 超采样投影到微信实机气泡坐标，在 `y=60` 顶内缘与 `y=324` 底内缘做平滑余弦渐隐衔接，自动清除中部禁区 `y=96..312`，严格保护外缘并避免硬切边，同时支持叠加可选顶部迷你徽章/底角饰件与同步导出 `750×384` 实机预览检验图。
 - **气泡右侧黄金透明窗（`x=60%–97%`）+ 大全身统一透视 & 4 字短祝福构图法则**：
@@ -19,7 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Gate 1 默认全配极简上手（`SKILL.md`）**：
   - 确认主题/角色、封面简称（`≤8` 字）与祝福语且用户未指定精简项时，默认直出「快车道 A｜一键全配极致动静有声套」（破框主图+动态封面 MP4 + 三面/顶跨破框+24fps 同频挂件 ZIP + 直裁延续气泡破框 + 双幕无灵动岛有声封面故事 + 1:1 纯白 3 合 1 预览板 + 6 幕真机 `preview-flow` + Gate 2 零错体检 + 纯净 `dist/` 上传包）。
 
-### Changed & Fixed（1:1 UI 精准复刻与展示全面焕新）
+### Changed & Fixed（工作流重构、合规加固、1:1 UI 精准复刻与缺陷修复）
+- **`SKILL.md` v2.1.0 重构**：新增核心原则第 7 条「跨 Agent 交互向导与蓝图驱动（先定调确认 + A1 定妆锚点，再一条龙闭环）」，重构阶段 1 为 2.1 弹窗向导 + Gate 1.5 总蓝图与 A1 定妆确认，明确脚本机检边界并完整保留阶段 2~5 全部破框裁切线、官方尺寸、审核红线、8 项视觉验收与纯净 `dist/` 打包。
+- **合规硬拦截、5 处物理校验补漏与自证指南加固（`validator.py` / `review-rules.md` / `submission-checklist.md`）**：
+  - 将文本合规词库扩展至 7 大类硬阻断红线（诱导引流、广告法绝对化与促销硬广、金融借贷/虚拟币、医美特效、烟酒营销、货币图样与涉赌博彩、封建迷信）+ 临界人工复核词，命中红线词直接阻断 `validate` 与 `package`；
+  - 补齐 5 处物理校验漏点：`cover_video` 新增 3:4 宽高比校验、`story_image` 与 `logo` 补齐后缀与 `sRGB` 校验、`cover_pendant` 与 `cover_pendant_seq` 宽幅露方角升级为硬阻断、`story_video` 非 `44.1kHz` 采样率升级为硬阻断、缺失或无法解析 `ffprobe` 时阻断 MP4 放行；
+  - 明确「脚本机检边界（不跑图像 OCR/二维码识别）vs 人工 8 项目检」职责，并补齐「提审账号名与实名不一致版权自证三件套（本人授本人版权授权书 + 个人原创声明 + 防伪水印身份证）」与「部分网页入口不直接收 `.psd` 时同步导出带图层面板截图/PDF」实战指引。
+- **修复 `quick-video` 生成 3:5 故事视频横向拉伸与码率超标**：修复 `blueprint_ops.py` 与全配流在 Stage 3.3b 将 `750×1250`（3:5）封面故事图按封面 `1080×1440`（3:4）固定编码导致的 25% 画面畸变与混流后总码率超出 `1600 kbps` 的问题。
+- **`references/prompt-playbook.md` & `README.md` & `manifest.json`**：补齐双轴正交提示词积木与参考图锁风写法，更新版本元数据至 `2.1.0`。
 - **1:1 复刻 iOS 微信全套真机 UI（`toolkit/ui_procedural.py`、`preview_ops.py`、`flow_preview.py`）**：
   - **拆红包页**：浅色磨砂真机底栏、`#07C160` 4× 超采样原生微信双气泡角标、306px 哑光香槟金 `#EBCD9A` 立体「開」字按钮（移除冗余双线外环）、`#F35543` 珊瑚红弧盖与 `#FFF6E5` 暖白文字。
   - **聊天气泡**：2D 左实右透斜向橙色遮罩（`alpha = clip(1.27 - 0.98·nx - 0.10·ny, 0.23, 1.00)`）、真实 `114×134` 双色小红包图标、移除过期横分割线，精准对齐主封面 `y=36.8%–63.7%`。

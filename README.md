@@ -21,11 +21,11 @@
 
 从静动态主封面、三面破框挂件、聊天气泡挂件，到带配乐的封面故事与可直接上传平台的全套物料，全部一站生成并按真实微信效果预览好再打包交给你。
 
-![羊年治愈系列实测作品展示：金橘好运羊、草莓郁金香羊、蓝调海边烟花羊、奶油手账贴纸羊](docs/showcase/hero_4styles.jpg)
+![四大核心场景实测作品展示：锦鲤瑞金（新春国潮烫金）、福气柴宝（个人宠物定制）、鎏金臻礼（品牌礼盒破框）、宋韵折梅（极简新中式留白）](docs/showcase/hero_4styles.jpg)
 
-| 金橘好运羊 | 草莓郁金香羊 | 蓝调海边烟花羊 | 奶油手账贴纸羊 |
+| 锦鲤瑞金 · 新春国潮烫金 | 福气柴宝 · 个人宠物定制 | 鎏金臻礼 · 品牌礼盒破框 | 宋韵折梅 · 极简新中式留白 |
 | :--- | :--- | :--- | :--- |
-| **气泡右透联动**<br/>小羊稳居气泡右侧清晰露脸，头冠和手中金橘从上下边无缝探出 | **柔波花环破框**<br/>顶边花拱和两侧藤蔓完整包角，气泡上下配抱草莓小羊与花簇 | **夜景拉丝烟花**<br/>自带动态闪烁烟花挂件环绕卡片，与仙女棒微光同步循环 | **多巴胺手账风**<br/>立体小羊贴纸趴在封面上，封面故事不下拉也能看全萌态 |
+| **工笔漆器三面破框**<br/>朱红云锦底配跃波双锦鲤与荷莲，顶设鎏金飞檐拱冠与双侧卷草边框，气泡上下配小金鲤与红莲 | **3D 暖光宠物实景**<br/>萌柴坐稳暖阳窗台抱元宝，配中国结爪印顶饰，气泡上探戴帽小柴、下托元宝金橘 | **高定实物礼盒拟态**<br/>祖母绿荔枝纹盒盖搭配竖条纹盾徽，香槟金缎带蝴蝶结与茶罐松露从盒顶破框而出 | **水墨留白折枝破框**<br/>烟雨青黛天青宣纸衬远山孤舟，朱砂红梅折枝轻跨卡顶，气泡上下缀梅枝与飘落花瓣 |
 
 ---
 
@@ -82,9 +82,22 @@
 
 ## 怎么用
 
-### 直接交给 AI 帮你做（推荐）
+### 1. 装上直接开聊：2.1 跨 Agent 弹窗向导一步到位（推荐）
 
-在 **WorkBuddy / SkillHub** 搜索安装本助手，或直接把本仓库地址和你的想法发给 Claude Code / Cursor / Antigravity / Codex，它就会全自动帮你画图、配动效、做完预览打包交给你：
+在 **WorkBuddy / SkillHub / Claude Code / Cursor / Antigravity / Codex** 安装或引入本仓库后，哪怕你是第一次做红包封面，只需说一句「帮我做一个微信红包封面」，AI 就会通过 **4~5 轮渐进式弹窗（不支持弹窗的终端会自动转为编号选择）** 带你依次确定：
+
+1. **起点与素材**：从零共创 / 丢给它参考图、宠物照或品牌 IP 锁风 / 或直接拿现成原图加工
+2. **双轴风格 × 动静 × 声音**：先选「审美气质」（东方国风 / 极简素雅 / 潮流电音 / 萌趣治愈 / 奢华暗金 / 趣味脑洞）再选「画面工艺」（2D 插画 / 3D 渲染 / 实体手工 / 像素排版 / 实拍写真），搭配动静形态与声音方案
+3. **主图与破框结构**：主图黄金窗构图、封面挂件摆放（顶跨连体 / 三面全包 / 双翼 / 真烟花 / 纯净不做）与聊天气泡双破框方式
+4. **故事与防撕裂动效**：封面故事形态与安全动效自动过滤 → 固化 `design_blueprint.md` → **先出 A1 效果图让你点头定妆**，随后一条龙自动做完合成、动效、配乐、实机预览、过审体检和纯净 `dist/` 上传包
+
+```text
+请先学习这个开源 Skill 仓库：https://github.com/xsk-code/sankan-wx-redcover
+
+我想做一套微信红包封面（主题：新年潮流电音派对，简称：电音派对），请启动 2.1 交互式创作向导一步步带我确认风格、动静、声音、挂件与故事；如果有需要我发参考图的地方再向我索要。
+```
+
+也支持直接一句话给足需求按老手快轨直出：
 
 ```text
 请先学习这个开源 Skill 仓库：https://github.com/xsk-code/sankan-wx-redcover
@@ -115,8 +128,14 @@ winget install astral-sh.uv Gyan.FFmpeg
 git clone --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
-# 查看完整命令手册
+# 查看完整命令手册与 2.1 向导选项树
 uv run scripts/hb.py --help
+uv run scripts/hb.py blueprint --list-options
+
+# 生成 2.1 创作总蓝图 + 防撕裂校验 + 定制提示词
+uv run scripts/hb.py blueprint --mascot "戴金丝边眼镜的橘猫DJ" --theme "新年电音派对" \
+  --short-name "电音猫DJ" --aesthetic cyber_edm --craft render_3d \
+  --pendant-layout wings_wrap --bubble-layout breakout_dual --work-dir work
 
 # 从对齐主前景直裁生成 1:1 双破框气泡挂件 + 实机对比图
 uv run scripts/hb.py bubble-breakout raw/fg_aligned.png build/bubble_pendant.png \
@@ -134,9 +153,10 @@ uv run scripts/hb.py preview --cover build/cover.jpg --cover-pendant build/cover
 
 ## 详细文档
 
-- [SKILL.md](SKILL.md) — 完整制作流程与工具命令说明
+- [SKILL.md](SKILL.md) — v2.1.0 完整制作流程与工具命令说明
+- [references/creation-wizard.md](references/creation-wizard.md) — 2.1 跨 Agent 弹窗向导题库、双轴组合表与防撕裂矩阵
 - [references/wechat-spec.md](references/wechat-spec.md) — 微信红包封面各尺寸、禁区与像素规范
-- [references/prompt-playbook.md](references/prompt-playbook.md) — AI 绘画分层与防翻车提示词指南
+- [references/prompt-playbook.md](references/prompt-playbook.md) — AI 绘画分层、双轴风格积木与防翻车提示词指南
 - [references/review-rules.md](references/review-rules.md) — 官方审核规范与材料要求
 - [references/submission-checklist.md](references/submission-checklist.md) — 提审前复查与避坑清单
 - [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
