@@ -22,6 +22,7 @@ from .image_ops import (
     check_pendant_clipping_defect,
     check_pendant_corner_coverage,
     check_pendant_top_seating,
+    check_pendant_contact,
 )
 from .zip_safety import validate_zip_archive
 from .specs import (
@@ -62,7 +63,7 @@ AssetType = Literal[
     "proof",
 ]
 
-NON_FILE_ASSET_TYPES = {"brand_short_name", "story_description", "story_item_count"}
+NON_FILE_ASSET_TYPES = {"delivery", "brand_short_name", "story_description", "story_item_count"}
 PROOF_ALLOWED_SUFFIXES = {".psd", ".pdf", ".jpg", ".jpeg", ".png", ".zip"}
 MANAGED_DIST_PREFIXES = (
     "01_主封面",
@@ -311,7 +312,28 @@ def _check_srgb(im: Image.Image) -> tuple[bool, str]:
         return False, "无法解析 ICC 配置"
 
 
-def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
+def missing_pendant_sides(im: Image.Image) -> list[str]:
+    """Internal suite check. Ignore antialiasing, corner caps and isolated specks."""
+    alpha = np.asarray(im.convert("RGBA").getchannel("A")) >= 64
+    # Card edges x=48,1005 and y=114. Side art must extend below the top band.
+    bands = {"顶部": alpha[:114, 96:957].T, "左侧": alpha[342:1202, :48],
+             "右侧": alpha[342:1202, 1005:]}
+    return [name for name, band in bands.items()
+            if np.count_nonzero(band.sum(axis=1) >= 6) < 48]
+
+
+def validate_asset(file_path: Path | str, asset_type: AssetType, *, require_three_sides: bool = False,
+                   require_bubble_pair: bool = False) -> dict:
+    try:
+        return _validate_asset(file_path, asset_type, require_three_sides=require_three_sides,
+                               require_bubble_pair=require_bubble_pair)
+    except (OSError, ValueError, zipfile.BadZipFile, Image.DecompressionBombError, SyntaxError) as exc:
+        return {"passed": False, "errors": [f"素材无法解码或文件损坏：{exc}"], "warnings": [],
+                "meta": {"file": str(file_path), "asset_type": asset_type}}
+
+
+def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
+                    require_three_sides: bool, require_bubble_pair: bool) -> dict:
     """
     Validate a single upload file for deterministic physical specs, transparent forbidden rects,
     audio/video stream parameters, and proof headers. Visual content (in-image QR codes, OCR text,
@@ -328,6 +350,15 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
     fsize = p.stat().st_size
     meta["bytes"] = fsize
     meta["size_kb"] = round(fsize / 1024, 2)
+
+    if asset_type in ("cover", "cover_pendant", "bubble_pendant", "story_image", "logo"):
+        with Image.open(p) as source:
+            expected = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}.get(p.suffix.lower())
+            if source.format != expected or getattr(source, "is_animated", False):
+                errors.append(f"静态素材实际格式 {source.format} 与扩展名 {p.suffix} 不符或包含动画")
+            if asset_type in ("cover_pendant", "bubble_pendant") and not _check_srgb(source)[0]:
+                errors.append("挂件色彩空间须为 sRGB")
+            source.verify()
 
     if asset_type == "cover":
         if p.suffix.lower() not in (".jpg", ".jpeg", ".png"):
@@ -364,6 +395,10 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
             if im.size != expected_size:
                 errors.append(f"挂件尺寸必须严格为 {expected_size[0]}x{expected_size[1]}，当前: {im.width}x{im.height}")
             else:
+                if require_three_sides and asset_type == "cover_pendant":
+                    missing = missing_pendant_sides(im)
+                    if missing:
+                        errors.append("封面挂件缺少可见破框：" + "、".join(missing))
                 bad_px = _count_forbidden_violations(im, forb)
                 meta["forbidden_violation_pixels"] = bad_px
                 if bad_px > 0:
@@ -371,8 +406,15 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                         f"挂件不可编辑禁区 {forb.box} 内检测到 {bad_px} 个非透明像素 (Alpha > 1)，上传后台将直接报错！"
                     )
                 ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
+                contact = meta["contact_check"] = check_pendant_contact(im, ptype_short)
+                if contact["error"]:
+                    errors.append(contact["error"])
                 breakout = check_pendant_breakout_effect(im, pendant_type=ptype_short)
                 meta["breakout_check"] = breakout
+                if require_bubble_pair and asset_type == "bubble_pendant":
+                    alpha = np.asarray(im.convert("RGBA").getchannel("A")) >= 64
+                    if not (breakout.get("dual_breakout") and alpha[60:96].any() and alpha[312:324].any()):
+                        errors.append("上下独立挂件必须分别跨过气泡顶边和底边")
                 if breakout["error"]:
                     errors.append(breakout["error"])
                 elif breakout["warning"]:
@@ -440,11 +482,24 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                 for idx, n in enumerate(names):
                     with zf.open(n) as fp:
                         with Image.open(fp) as fim:
+                            if fim.format != "PNG" or getattr(fim, "is_animated", False):
+                                errors.append(f"帧 {n} 必须是单帧 PNG")
+                                break
+                            if not _check_srgb(fim)[0]:
+                                errors.append(f"帧 {n} 色彩空间须为 sRGB")
+                                break
                             if fim.size != expected_size:
                                 errors.append(f"帧 {n} 尺寸异常: {fim.size} != {expected_size}")
                                 break
                             if asset_type == "cover_pendant_seq":
-                                violates_forbidden = _count_forbidden_violations(fim, COVER_PENDANT_FORBIDDEN_RECT) > 0
+                                contact = check_pendant_contact(fim, "cover")
+                                if contact["error"]:
+                                    errors.append(f"挂件帧 {n} {contact['error']}")
+                                if require_three_sides:
+                                    missing = missing_pendant_sides(fim)
+                                    if missing:
+                                        errors.append(f"挂件帧 {n} 缺少可见破框：" + "、".join(missing))
+                                violates_forbidden = fim.convert("RGBA").getchannel("A").crop(COVER_PENDANT_FORBIDDEN_RECT.box).getbbox() is not None
                                 if violates_forbidden:
                                     total_bad_frames += 1
                                 if idx in sample_indices:
@@ -564,7 +619,7 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                         if w > 0 and h > 0:
                             aspect = w / h
                             meta["aspect_ratio"] = round(aspect, 4)
-                            if asset_type == "cover_video" and abs(aspect - 0.75) > 0.03:
+                            if asset_type == "cover_video" and abs(aspect - 0.75) > 0.002:
                                 errors.append(
                                     f"动态主封面宽高比必须为 3:4（标准 957x1278 / 推荐 1080x1440），当前: {w}x{h}（宽高比 {aspect:.3f}）"
                                 )
@@ -575,16 +630,16 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
                         if br_kbps > spec["max_bitrate_kbps"]:
                             errors.append(f"视频总码率 ({br_kbps} kbps) 超过官方上限 ({spec['max_bitrate_kbps']} kbps)")
                         if asset_type == "cover_video":
-                            if not (0.95 <= dur <= 3.08):
+                            if not (spec["min_duration"] <= dur <= spec["max_duration"]):
                                 errors.append(f"动态封面时长应在 1~3 秒之间，当前: {dur:.2f}s")
-                            if fps > 30.1:
+                            if fps <= 0 or fps > spec["max_fps"]:
                                 errors.append(f"动态封面帧率需 ≤30fps，当前: {fps}fps")
                             if w >= 2160 or h >= 3840:
                                 errors.append(f"动态封面分辨率需低于 4K (2160x3840)，当前: {w}x{h}")
                         else:
-                            if dur > 15.1:
+                            if not 0 < dur <= spec["max_duration"]:
                                 errors.append(f"封面故事视频时长需 ≤15 秒，当前: {dur:.2f}s")
-                            if w < 720:
+                            if w < spec["min_width"]:
                                 errors.append(f"封面故事视频宽度需 ≥720px，当前: {w}px")
 
                         if a_streams:
@@ -700,10 +755,54 @@ def validate_asset(file_path: Path | str, asset_type: AssetType) -> dict:
     return {"passed": len(errors) == 0, "errors": errors, "warnings": warnings, "meta": meta}
 
 
+DELIVERY_TYPES = ("cover", "cover_video", "cover_pendant", "cover_pendant_seq",
+                  "bubble_pendant", "story_image", "story_video")
+
+
+def check_cover_motion(path: Path | str) -> None:
+    """Reject a frozen cover independently of the animated pendant."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("缺少 ffmpeg，无法核验主封面动作")
+    data = subprocess.check_output([
+        ffmpeg, "-v", "error", "-i", str(path), "-an", "-vf", "scale=120:160",
+        "-frames:v", "90", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+    ])
+    frames = np.frombuffer(data, dtype=np.uint8).reshape(-1, 160, 120, 3)
+    if len(frames) < 2 or np.array_equal(frames.min(axis=0), frames.max(axis=0)):
+        raise ValueError("未检测到主封面画面变化，不能用静帧视频或挂件替代主图动态")
+
+
+def _check_delivery(results, expected, story_audio):
+    """Match the project brief without changing standalone platform validation."""
+    wanted = set(expected)
+    errors = []
+    if len(wanted & {"cover", "cover_video"}) != 1:
+        errors.append("交付清单须指定一种主封面")
+    for kind in sorted(wanted):
+        items = [r for r in results if r["meta"]["asset_type"] == kind and r["passed"]]
+        if not items:
+            errors.append(f"缺少通过校验的素材：{kind}")
+        for item in items:
+            meta = item["meta"]
+            if kind == "cover_video" and meta.get("has_audio"):
+                errors.append("主封面视频必须移除音轨")
+            if kind == "story_video" and story_audio:
+                if story_audio == "required" and not meta.get("has_audio"):
+                    errors.append("约定配乐的故事视频缺少音轨")
+                if story_audio == "silent" and meta.get("has_audio"):
+                    errors.append("约定静音的故事视频仍带音轨")
+    return errors
+
+
 def validate_directory(
     bundle_dir: Path | str,
     short_name: Optional[str] = None,
     story_desc: Optional[str] = None,
+    require_three_sides: bool = False,
+    require_bubble_pair: bool = False,
+    exact_assets: Optional[list[str]] = None,
+    story_audio: Optional[str] = None,
 ) -> dict:
     """Auto-detect and validate all standard red packet cover files inside a directory."""
     bdir = Path(bundle_dir)
@@ -764,7 +863,16 @@ def validate_directory(
             if p in seen:
                 continue
             seen.add(p)
-            results.append(validate_asset(p, atype))
+            results.append(validate_asset(p, atype, require_three_sides=require_three_sides,
+                                          require_bubble_pair=require_bubble_pair))
+
+    if require_bubble_pair and not any(r["meta"]["asset_type"] == "bubble_pendant" for r in results):
+        results.append({"passed": False, "errors": ["缺少上下独立气泡挂件"], "warnings": [],
+                        "meta": {"file": "气泡挂件", "asset_type": "delivery"}})
+
+    if require_three_sides and not any(r["meta"]["asset_type"] in ("cover_pendant", "cover_pendant_seq") for r in results):
+        results.append({"passed": False, "errors": ["缺少三面封面挂件"], "warnings": [],
+                        "meta": {"asset_type": "cover_pendant", "file": str(bdir / "my_cover_pendant.png")}})
 
     # Cross-asset check: when cover + cover_pendant coexist and pendant intentionally relays across
     # left/right card edges (x=48 / x=1005), suppress false-positive "sliced side edge" cover warnings.
@@ -838,6 +946,17 @@ def validate_directory(
             }
         )
 
+    if exact_assets is not None:
+        errors = _check_delivery(results, exact_assets, story_audio)
+        if "cover_video" in exact_assets:
+            for item in results:
+                if item["meta"]["asset_type"] == "cover_video" and item["passed"]:
+                    try:
+                        check_cover_motion(item["meta"]["file"])
+                    except (ValueError, subprocess.CalledProcessError) as exc:
+                        errors.append(f"主封面动态检查未通过：{exc}")
+        results.append({"passed": not errors, "errors": errors, "warnings": [],
+                        "meta": {"file": "交付清单", "asset_type": "delivery"}})
     all_passed = len(results) > 0 and all(r["passed"] for r in results)
     return {"bundle_dir": str(bdir), "total_checked": len(results), "all_passed": all_passed, "results": results}
 
@@ -1018,13 +1137,23 @@ def package_submission_kit(
     story_mode: Literal["auto", "all", "video", "image"] = "auto",
     proof_files: Optional[list[Path | str]] = None,
     checklist_out: Optional[Path | str] = None,
+    require_cover_video: bool = False,
+    required_assets: Optional[list[str]] = None,
+    require_three_sides: bool = False,
+    require_bubble_pair: bool = False,
+    exact_assets: bool = False,
+    story_audio: Optional[str] = None,
 ) -> dict:
     """
     Gate-enforced packager: validates source_dir (plus optional proof_files), copies ONLY
     directly uploadable files (up to 6 WeChat slots, dynamic-over-static deduplicated by default)
     into out_dir (`dist/`), and writes 提审操作清单.md outside `dist/` so dist/ stays 100% upload-only.
     """
-    report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc)
+    report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc,
+                                require_three_sides=require_three_sides,
+                                require_bubble_pair=require_bubble_pair,
+                                exact_assets=(required_assets or []) if exact_assets else None,
+                                story_audio=story_audio)
 
     file_results = [r for r in report["results"] if r["meta"]["asset_type"] not in NON_FILE_ASSET_TYPES]
     seen_resolved = {Path(r["meta"]["file"]).resolve() for r in file_results}
@@ -1047,7 +1176,40 @@ def package_submission_kit(
     title_label = (work_title or account_name).strip()
 
     all_file_results = file_results + extra_proof_results
+    omitted = []
+    if exact_assets:
+        wanted = set(required_assets or [])
+        eligible = []
+        for item in all_file_results:
+            meta = item["meta"]
+            if meta["asset_type"] in wanted | {"logo", "proof"}:
+                eligible.append(item)
+            else:
+                omitted.append({"file": Path(meta["file"]).name, "asset_type": meta["asset_type"],
+                                "reason": "本次蓝图未选择此模块或格式"})
+        all_file_results = eligible
     selected_results, skipped = _select_upload_items(all_file_results, prefer=prefer, story_mode=story_mode)
+    skipped.extend(omitted)
+    if exact_assets:
+        issues = _check_delivery(selected_results, required_assets or [], story_audio)
+        if issues:
+            raise ValueError("；".join(issues))
+
+    if require_three_sides and not any(
+        item["meta"]["asset_type"] in ("cover_pendant", "cover_pendant_seq") and item["passed"]
+        for item in selected_results
+    ):
+        raise ValueError("上传包缺少合格的三面封面挂件")
+    if require_cover_video and not any(
+        item["meta"]["asset_type"] == "cover_video" and item["passed"] for item in selected_results
+    ):
+        raise ValueError("动态任务缺少通过校验的主封面 MP4，不能用静态图、挂件或故事视频替代。")
+
+    missing = set(required_assets or []) - {
+        item["meta"]["asset_type"] for item in selected_results if item["passed"]
+    }
+    if missing:
+        raise ValueError("缺少蓝图要求的合格挂件：" + "、".join(sorted(missing)))
 
     # Clear previously packaged managed files inside dst_root when source != dst so stale
     # static files never linger next to newly generated dynamic files.
@@ -1130,7 +1292,7 @@ def package_submission_kit(
     checklist = [
         f"# 提审操作清单 · {title_label}",
         "",
-        f"- **封面简称**：`{account_name}`",
+        f"- **封面简称**：`{account_name}`。个体户请核对所用公众号或视频号的平台名称。",
     ]
     if story_desc and story_desc.strip():
         checklist.append(f"- **封面故事描述**：`{story_desc.strip()}`")
@@ -1168,7 +1330,7 @@ def package_submission_kit(
             "## 提交前真机复核",
             "1. 直接打开 `dist/` 目录按上表顺序拖入待上传文件（`dist/` 内已剔除静态重复稿与预览图，防止网页误传导致审核锁定）。",
             "2. 如需查看合成效果，请在生成目录下的 `preview/`（或运行 `preview-flow`）预览，切勿把预览图或 `preview-flow` 演示视频传进后台。",
-            "3. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边，确认顶部白色昵称/祝福语清晰可读且「开」字按钮不遮挡主角核心细节。",
+            "3. 在开放平台点击「手机预览」扫码，切一次微信**深色模式**与**浅色模式**检查挂件边缘有无杂边，确认顶部系统文字清晰可读且「开」字按钮不遮挡主角核心细节。",
             "",
             "## 内容合规与官方设定终检（防驳回红线）",
             "1. **封面故事严禁诱导操作元素**：确认故事图/视频每一帧均**无**截屏、手机状态栏、聊天界面、鼠标手/光标、播放按钮（三角播放键）、进度条、指引箭头、假按钮及「点击/关注/长按」引导文案；故事素材最多 5 个。",

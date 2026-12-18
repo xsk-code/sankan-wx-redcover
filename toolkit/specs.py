@@ -28,6 +28,11 @@ class Rect:
         return self.y + self.height
 
     @property
+    def draw_box(self) -> tuple[int, int, int, int]:
+        """ImageDraw includes both endpoints, unlike crop and array slicing."""
+        return (self.x, self.y, self.right - 1, self.bottom - 1)
+
+    @property
     def box(self) -> tuple[int, int, int, int]:
         """Pillow (left, upper, right, lower) tuple."""
         return (self.x, self.y, self.right, self.bottom)
@@ -47,7 +52,7 @@ COVER_SAFE_BYTES = 495_000    # conservative target below 500,000 bytes
 # Bottom red flap top curve starts around y = 1090..1120 (85.3%~87.6%)
 # Golden circular "開" button center is at (478.5, 1257.6) with radius ~149px (top edge y = 1109, 86.8%)
 COVER_TOP_OVERLAY = Rect(0, 0, 957, 468)
-COVER_SAFE_SUBJECT = Rect(96, 468, 765, 620)
+COVER_SAFE_SUBJECT = Rect(76, 468, 805, 620)
 COVER_SAFE_TEXT_BAND = Rect(96, 250, 765, 218)
 COVER_OPEN_BUTTON_CENTER = (478, 1258)
 COVER_OPEN_BUTTON_RADIUS = 149

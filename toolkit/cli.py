@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 
 from . import __version__
+from .interaction import DIRECTION, dialog
 from .audio_ops import (
     AUDIO_STYLE_CHOICES,
     generate_story_audio,
@@ -63,12 +64,17 @@ from .flow_preview import (
     render_full_flow_preview_mp4,
 )
 from .preview_ops import (
+    render_candidate_board,
+    render_bubble_check,
+    render_continuity,
     generate_suite_preview_board,
     render_animated_open_preview_gif,
     render_animated_open_preview_mp4,
 )
 from .specs import GUIDES_DIR
 from .validator import (
+    DELIVERY_TYPES,
+    check_cover_motion,
     package_submission_kit,
     render_validation_markdown,
     validate_asset,
@@ -78,6 +84,16 @@ from .validator import (
 
 def _print_json(data: dict | list) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _selected_prompts(prompts: dict[str, str], pendant: str | None, bubble: str | None,
+                      story: str | None, *, static: bool = False) -> dict[str, str]:
+    disabled = tuple(prefix for layout, prefix in (
+        (pendant, "2_"), (bubble, "3_"), (story, "4_"),
+    ) if layout == "none")
+    if static:
+        disabled += ("5_", "1b_")
+    return {key: value for key, value in prompts.items() if not key.startswith(disabled)}
 
 
 def _format_prompts_markdown(theme: str, style: str, prompts: dict[str, str]) -> str:
@@ -90,53 +106,74 @@ def _format_prompts_markdown(theme: str, style: str, prompts: dict[str, str]) ->
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="uv run scripts/hb.py",
-        description="三看·微信红包封面助手｜2.1 弹窗向导 / 破框异形 / 24fps动态挂件 / 动态视频全形态本地制作与质检工具箱",
+        description="三看·微信红包封面助手｜主图与气泡对照 / 破框异形 / 24fps动态挂件 / 动态视频全形态本地制作与质检工具箱",
     )
     parser.add_argument("-V", "--version", action="version", version=f"sankan-wx-redcover {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    wizard = sub.add_parser("dialog", help="生成宿主 AskUserQuestion 弹窗参数")
+    wizard.add_argument("stage", choices=("direction", "review"))
+    wizard.add_argument("--known", nargs="*", choices=tuple(DIRECTION), default=[])
+
+    wizard.add_argument("--detailed", action="store_true", help="仅用户要求逐项选择时展开，默认只问一题")
+    wizard.add_argument("--theme", default="", help="已知主题")
+    wizard.add_argument("--context", default="", help="场景、对象、情绪或参考图的视觉特征")
+    wizard.add_argument("--style-option", nargs=2, action="append", metavar=("画风", "画面描述"),
+                        help="宿主结合主题拟定的候选，重复三次")
 
     # 1. guides
     p_guides = sub.add_parser("guides", help="生成 2026 官方像素级安全区与异形挂件禁区对位垫图")
     p_guides.add_argument("--out-dir", default=str(GUIDES_DIR), help="输出目录")
 
     # 2. prompts
-    p_prompts = sub.add_parser("prompts", help="生成防 UI 污染的全套 AI 分层提示词（支持 2.1 双轴正交风格与构图参数）")
+    p_prompts = sub.add_parser("prompts", help="生成防 UI 污染的全套 AI 分层提示词（支持双轴正交风格与构图参数）")
     p_prompts.add_argument("--mascot", required=True, help="主体/角色与动作描述")
-    p_prompts.add_argument("--theme", default="新春招财国潮喜庆", help="节日/品牌主题氛围")
-    p_prompts.add_argument("--colors", default=None, help="色彩搭配方案（省略时按风格范式自动匹配）")
+    p_prompts.add_argument("--style-brief", default="", help="选定画风的名称与具体画面表现，支持自定义")
+    p_prompts.add_argument("--emotion", default="", help="可选：情绪与动作意图")
+    p_prompts.add_argument("--theme", default="主题创作", help="节日/品牌主题氛围")
+    p_prompts.add_argument("--colors", default=None, help="色彩搭配方案（省略时根据意图决定）")
     p_prompts.add_argument(
         "--style",
         choices=list(PROMPT_STYLE_CHOICES),
-        default="standard",
-        help="风格范式：standard | guofeng | minimal_elegant | cyber_edm | cute_healing | packaging | obsidian_gold | peek_interact | night_firework | angel_wings | dreamy_3d | studio_3d",
+        default=None,
+        help="仅兼容显式指定的旧预设，新作使用 --style-brief",
     )
-    p_prompts.add_argument("--aesthetic", choices=list(AESTHETIC_CHOICES), default=None, help="可选：2.1 轴A 审美气质")
-    p_prompts.add_argument("--craft", choices=list(CRAFT_CHOICES), default=None, help="可选：2.1 轴B 画面工艺")
+    p_prompts.add_argument("--aesthetic", choices=list(AESTHETIC_CHOICES), default=None, help="可选：轴A 审美气质")
+    p_prompts.add_argument("--craft", choices=list(CRAFT_CHOICES), default=None, help="可选：轴B 画面工艺")
     p_prompts.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default=None, help="可选：主图构图样式")
     p_prompts.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default=None, help="可选：封面挂件摆放方式")
     p_prompts.add_argument("--bubble-layout", choices=list(BUBBLE_LAYOUT_CHOICES), default=None, help="可选：气泡挂件模式")
     p_prompts.add_argument("--story-mode", choices=list(STORY_MODE_CHOICES), default=None, help="可选：封面故事形态")
-    p_prompts.add_argument("--has-reference", action="store_true", help="是否附带用户参考图（启用锁风与 A1 定妆锚点指令）")
+    p_prompts.add_argument("--has-reference", action="store_true", help="是否附带用户参考图（仅沿用指定特征）")
     p_prompts.add_argument("--save", help="可选：保存为 Markdown 文件路径")
 
     # 2b. blueprint
-    p_bp = sub.add_parser("blueprint", help="【v2.1.0 向导内核】生成交互向导选项树、防撕裂创作总蓝图与定制提示词")
-    p_bp.add_argument("--list-options", action="store_true", help="输出 2.1 交互向导全部选项树与防撕裂矩阵 JSON")
+    p_bp = sub.add_parser("blueprint", help="生成创作蓝图、分步制作命令与提示词")
+    p_bp.add_argument("--list-options", action="store_true", help="仅供开发查询，不作为用户弹窗。输出参数目录与防撕裂矩阵 JSON")
+    for creative in (p_bp, p_prompts):
+        creative.add_argument("--detail", default="", help="主图在手机尺寸仍要看得见的具体细节")
+        creative.add_argument("--story-beat", default="", help="故事展开后新增的画面，不写进主图或提审文案")
+        creative.add_argument("--scene", default="", help="本次场景空间、视线与构图")
+        creative.add_argument("--movement", default="", help="各元素动作和时序")
+        creative.add_argument("--extension", default="", help="仅描述封面挂件，气泡装饰单独构思")
     p_bp.add_argument("--mascot", help="主体/角色与画面描述（非 --list-options 时必填）")
-    p_bp.add_argument("--theme", default="新春招财国潮喜庆", help="节日/品牌主题")
-    p_bp.add_argument("--short-name", default="三看封面", help="封面简称 (≤8字)")
+    p_bp.add_argument("--style-brief", default="", help="选定画风的名称与具体画面表现，支持自定义")
+    p_bp.add_argument("--emotion", default="", help="可选：情绪与动作意图")
+    p_bp.add_argument("--theme", default="主题创作", help="节日/品牌主题")
+    p_bp.add_argument("--short-name", default="", help="封面简称 (≤8字)")
     p_bp.add_argument("--greeting", default="恭喜发财，大吉大利", help="预览祝福语")
     p_bp.add_argument("--story-desc", default="", help="可选：封面故事描述 (≤40字)")
-    p_bp.add_argument("--entity", choices=list(ENTITY_TYPE_CHOICES), default="personal", help="主体类型：personal | enterprise")
-    p_bp.add_argument("--aesthetic", choices=list(AESTHETIC_CHOICES), default="guofeng", help="轴A 审美气质")
-    p_bp.add_argument("--craft", choices=list(CRAFT_CHOICES), default="illustration_2d", help="轴B 画面工艺")
+    p_bp.add_argument("--entity", choices=list(ENTITY_TYPE_CHOICES), default="individual_business", help="主体类型：individual_business | personal | enterprise")
+    p_bp.add_argument("--aesthetic", choices=[*AESTHETIC_CHOICES, "open"], default="open", help="轴A 审美气质")
+    p_bp.add_argument("--craft", choices=[*CRAFT_CHOICES, "open"], default="open", help="轴B 画面工艺")
     p_bp.add_argument("--motion-tier", choices=list(MOTION_TIER_CHOICES), default="full_dynamic", help="动静形态")
     p_bp.add_argument("--audio-mode", choices=list(AUDIO_MODE_CHOICES), default="auto_synth", help="声音方案")
     p_bp.add_argument("--audio-style", choices=list(AUDIO_STYLE_CHOICES), default=None, help="可选：显式指定原创配乐曲风")
     p_bp.add_argument("--custom-audio", default=None, help="可选：外部无版权音频路径")
-    p_bp.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default="golden_window", help="主图构图样式")
-    p_bp.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default="top_relay", help="封面挂件摆放方式")
-    p_bp.add_argument("--bubble-layout", choices=list(BUBBLE_LAYOUT_CHOICES), default="breakout_dual", help="气泡挂件模式")
+    p_bp.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default="open", help="主图构图样式")
+    p_bp.add_argument("--top-only", action="store_true", help="仅用户明确要求只做顶饰时使用")
+    p_bp.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default="three_sided_modular", help="整套默认顶部及左右三面破框")
+    p_bp.add_argument("--bubble-layout", choices=list(BUBBLE_LAYOUT_CHOICES), default="top_badge", help="气泡挂件模式")
     p_bp.add_argument("--story-mode", choices=list(STORY_MODE_CHOICES), default="dual_scene_video", help="封面故事形态")
     p_bp.add_argument("--pendant-motion", choices=list(PENDANT_MOTION_CHOICES), default=None, help="可选：封面挂件动效")
     p_bp.add_argument("--cover-preset", choices=list(QUICK_VIDEO_PRESET_CHOICES), default=None, help="可选：主封面视频动效预设")
@@ -189,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         help="排版构图：top_center(主角跨坐顶中) | wings_wrap(双翼全包两顶角+顶缘羽化) | three_sided(三面框+顶缘羽化) | bubble_top(气泡顶饰) | bubble_through(气泡上下贯通破框) | bubble_wrap(气泡上下双元件成对破框) | bubble_linked(保坐标一体穿框联动，对齐bubble-link-guide底版)",
     )
     p_prep.add_argument("--bottom", default=None, help="仅 bubble_wrap / bubble_linked 模式下可选：独立的底部破框元件图路径")
-    p_prep.add_argument("--cover", default=None, help="仅 bubble_linked 模式下可选：联动锚定的 957x1278 主封面路径")
+    p_prep.add_argument("--cover", default=None, help="气泡挂件用主封面模拟实际底色，靠右择位并检查轮廓对比")
     p_prep.add_argument(
         "--bubble-seam-feather",
         type=int,
@@ -372,8 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     p_anim.add_argument(
         "--motion",
         choices=list(PENDANT_MOTION_CHOICES),
-        default="float_sparkle",
-        help="动效模式：float|swing|pulse|float_sparkle|bounce_peek|sparkle_breathe|elastic_swing | ribbon_wave(非刚体底锚柔波) | halo_breath(流光轮廓呼吸不缩水) | wing_flap(非刚体真扇翅) | firework_burst(满宽+三面连续拉丝烟花) | gold_explosion(3D金箔破框大爆发)",
+        default="plain_wave",
+        help="动效模式：plain_wave(无闪点柔波)|float|swing|pulse|float_sparkle|bounce_peek|sparkle_breathe|elastic_swing | ribbon_wave(非刚体底锚柔波) | halo_breath(流光轮廓呼吸不缩水) | wing_flap(非刚体真扇翅) | firework_burst(满宽+三面连续拉丝烟花) | gold_explosion(3D金箔破框大爆发)",
     )
     p_anim.add_argument("--frames", type=int, default=48, help="总帧数 (24~72，默认 48 = 2.0s @ 24fps)")
     p_anim.add_argument("--amp", type=float, default=8.0, help="悬浮/弹跳振幅像素（默认 8）")
@@ -425,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
     p_qvid.add_argument(
         "--preset",
         choices=list(QUICK_VIDEO_PRESET_CHOICES),
-        default="gold_bokeh",
+        default="ambient_light",
         help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线) | studio_3d_sweep(通用3D单图棚拍扫光)",
     )
     p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (cover: 1.0~3.0, story: 1.0~15.0，默认 2.5)")
@@ -444,14 +481,14 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument(
         "--cover-preset",
         choices=list(QUICK_VIDEO_PRESET_CHOICES),
-        default="gold_sweep",
-        help="主封面动态预设（默认 gold_sweep）",
+        default="ambient_light",
+        help="主封面动态预设（默认 ambient_light）",
     )
     p_sync.add_argument(
         "--pendant-motion",
         choices=list(PENDANT_MOTION_CHOICES),
-        default="ribbon_wave",
-        help="破框挂件动效模式（默认 ribbon_wave）",
+        default="plain_wave",
+        help="破框挂件动效模式（默认 plain_wave）",
     )
     p_sync.add_argument("--duration", type=float, default=2.0, help="联动循环时长秒数（1.0~3.0，默认 2.0 = 48帧 @ 24fps）")
     p_sync.add_argument("--amp", type=float, default=8.0, help="挂件振幅像素（默认 8.0）")
@@ -459,9 +496,9 @@ def main(argv: list[str] | None = None) -> int:
     p_sync.add_argument("--no-protect-top-text", action="store_true", help="关闭主封面顶部白字安全区特效柔化保护")
 
     # 11b. living-cover
-    p_living = sub.add_parser("living-cover", help="【更新点一】独立 3D 主体（支持蓝/绿幕光学抠图）+ 实时3D轮廓光/扫光/2.5D景深视差 + 整机弹性动效 MP4")
-    p_living.add_argument("--bg", required=True, help="3:4 纯氛围背景底图路径")
-    p_living.add_argument("--subject", required=True, help="独立 3D 主体图路径（纯蓝幕 #0038FF / 纯绿幕 / 纯黑白 / 透明 PNG）")
+    p_living = sub.add_parser("living-cover", help="背景和运动层合成动态主图")
+    p_living.add_argument("--bg", required=True, help="3:4 静止场景层路径")
+    p_living.add_argument("--subject", required=True, help="独立运动层路径（纯蓝幕 #0038FF / 纯绿幕 / 纯黑白 / 透明 PNG）")
     p_living.add_argument("--out", required=True, help="输出动态封面 .mp4 路径")
     p_living.add_argument(
         "--bg-mode",
@@ -472,15 +509,16 @@ def main(argv: list[str] | None = None) -> int:
     p_living.add_argument(
         "--motion",
         choices=list(LIVING_MOTION_CHOICES),
-        default="wiggle_bounce",
+        default="float_breath",
         help="整机弹性动效：wiggle_bounce(Q弹扭摆) | float_breath(仙气悬浮) | excited_shimmy(蓄力微颤) | swing_hop(欢快摇跳)",
     )
     p_living.add_argument(
         "--lighting",
         choices=list(LIVING_LIGHTING_CHOICES),
-        default="warm_gold",
+        default="none",
         help="3D 实时立体光效：warm_gold(暖金轮廓光+体积背光) | studio_rim(商业棚拍双侧轮廓光) | cyber_neon(赛博青紫双色霓虹边光) | dreamy_halo(梦幻柔光晕) | none(无额外光效)",
     )
+    p_living.add_argument("--aligned", action="store_true", help="保留透明整幅图层的原始位置和比例，关闭视差，忽略 scale 与 center-y")
     p_living.add_argument("--no-parallax", action="store_true", help="关闭背景 2.5D 景深视差微移")
     p_living.add_argument("--duration", type=float, default=3.0, help="时长秒数 (1.0~3.0，默认 3.0)")
     p_living.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
@@ -497,7 +535,7 @@ def main(argv: list[str] | None = None) -> int:
     p_saud.add_argument(
         "--style",
         choices=list(AUDIO_STYLE_CHOICES),
-        default="guofeng_lucky",
+        default="cinematic_chime",
         help="配乐风格：guofeng_lucky(轻快国风古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃) | sweet_musicbox(F大调清甜八音盒) | guochao_drum(A小调国潮大鼓古筝) | cyber_groove(C小调赛博电子律动)",
     )
     p_saud.add_argument("--duration", type=float, default=12.0, help="独立导出时的时长秒数 (1.0~15.0，传视频时自动按视频时长对齐)")
@@ -523,7 +561,30 @@ def main(argv: list[str] | None = None) -> int:
     p_mux.add_argument("--audio-out", help="可选：同步导出独立 .m4a 试听文件")
 
     # 12. preview
-    p_prev = sub.add_parser("preview", help="基于 2026 官方真实 UI 遮罩合成多场景预览看板（浅/深色气泡）+ 动态拆红包 GIF / 高清 1080p MP4")
+    bubble_check = sub.add_parser("bubble-check", help="比较气泡底图、独立挂件及叠加效果")
+    bubble_check.add_argument("cover", type=Path)
+    bubble_check.add_argument("pendant", type=Path)
+    bubble_check.add_argument("--out", required=True, type=Path)
+    bubble_check.add_argument("--pair", action="store_true")
+    bubble_check.add_argument("--short-name", default="")
+    compare = sub.add_parser("compare", help="同图对照拆红包页和长短文案气泡")
+    for view in (compare, bubble_check):
+        view.add_argument("--greeting", default="", help="仅用于预览的模拟祝福语")
+    compare.add_argument("--main-only", action="store_true", help="仅看拆红包页，用于原画选稿")
+    continuity = sub.add_parser("continuity", help="对照原画、交付静帧与实际视频关键帧")
+    continuity.add_argument("original", type=Path)
+    continuity.add_argument("still", type=Path)
+    continuity.add_argument("--video", type=Path)
+    continuity.add_argument("--out", type=Path, required=True)
+    compare.add_argument("covers", type=Path, nargs="+")
+    compare.add_argument("--out", required=True, type=Path)
+    compare.add_argument("--short-name", default="")
+    compare.add_argument("--cover-pendant", type=Path)
+    compare.add_argument("--pendant-zip", type=Path)
+    compare.add_argument("--bubble-pendant", type=Path)
+    compare.add_argument("--video", type=Path, help="同步输出单个主封面视频的同名 GIF 预览")
+
+    p_prev = sub.add_parser("preview", help="本地模拟多场景预览看板（浅/深色气泡）+ 动态拆红包 GIF / 高清 1080p MP4")
     p_prev.add_argument("--cover", required=True, help="封面图路径")
     p_prev.add_argument("--cover-pendant", help="可选：异形封面挂件 PNG 路径")
     p_prev.add_argument("--bubble-pendant", help="可选：异形气泡挂件 PNG 路径")
@@ -545,8 +606,8 @@ def main(argv: list[str] | None = None) -> int:
     p_prev.add_argument("--mp4-height", type=int, default=1920, help="高清预览 MP4 纵向分辨率（默认 1920 = 1080x1920）")
     p_prev.add_argument("--cover-video", help="可选：用于动态预览的 MP4 封面视频")
     p_prev.add_argument("--pendant-zip", help="可选：用于动态预览的 24fps 挂件序列帧 ZIP")
-    p_prev.add_argument("--story-video", help="可选：用于全流程预览的有声/无声封面故事 MP4")
-    p_prev.add_argument("--flow-mp4-out", help="可选：一并导出全流程手机实机高清演示 MP4（气泡→拆红包→转「開」→故事下拉）")
+    p_prev.add_argument("--story-video", help="优先以故事 MP4 首帧制作看板，全流程演示播放该视频")
+    p_prev.add_argument("--flow-mp4-out", help="可选：一并导出全流程手机模拟高清演示 MP4（气泡→拆红包→转「開」→故事下拉）")
     p_prev.add_argument(
         "--flow-preset",
         choices=list(FLOW_PRESET_CHOICES),
@@ -564,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     # 12b. preview-flow
     p_flow = sub.add_parser(
         "preview-flow",
-        help="【全流程高清实机演示视频】气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事",
+        help="【全流程高清模拟演示视频】气泡弹出→拆红包→3D「開」旋转裂开→半折叠→下拉有声全屏故事",
     )
     p_flow.add_argument("--source-dir", help="可选：自动嗅探素材目录（如 build/ 或 dist/），缺省单文件参数自动补全")
     p_flow.add_argument("--cover", help="可选：主封面路径（传 --source-dir 时可省略）")
@@ -603,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
     p_flow.add_argument("--height", type=int, default=1920, help="纵向分辨率（默认 1920，输出 888x1920 实机比例）")
 
     # 13. validate
-    p_val = sub.add_parser("validate", help="复刻微信官方前后端校验逻辑，扫描单个文件或整个目录（9 种类型全覆）")
+    p_val = sub.add_parser("validate", help="按本地规则检查单个文件或素材目录")
     p_val.add_argument("target", help="待检测的文件路径或目录路径")
     p_val.add_argument(
         "--type",
@@ -652,11 +713,65 @@ def main(argv: list[str] | None = None) -> int:
         "--checklist-out",
         help="可选：提审操作清单.md 输出路径（默认生成在 out-dir 的父目录，不占用 dist/）",
     )
+    for command in (p_val, p_pkg):
+        command.add_argument("--require-asset", action="append", choices=DELIVERY_TYPES, help="蓝图要求的交付素材，可重复")
+        command.add_argument("--exact-assets", action="store_true", help="按蓝图核对交付模块与格式")
+        command.add_argument("--story-audio", choices=("required", "silent"), help="核对蓝图指定的故事音轨")
+    p_pkg.add_argument("--require-cover-video", action="store_true", help="动态任务缺少主封面 MP4 时阻断打包")
     p_pkg.add_argument("--force", action="store_true", help="忽略红灯强行打包（不推荐）")
 
+    for command in (compare, p_val, p_pkg):
+        command.add_argument("--require-bubble-pair", action="store_true", help="校验上下两个气泡挂件均跨边")
+        command.add_argument("--require-three-sides", action="store_true", help="核验封面挂件顶部和左右两侧均有实际破框")
     args = parser.parse_args(argv)
 
-    if args.cmd == "guides":
+    if args.cmd in ("validate", "package"):
+        if args.story_audio and (not args.exact_assets or "story_video" not in (args.require_asset or [])):
+            parser.error("故事音轨检查须指定 --exact-assets --require-asset story_video")
+        if args.cmd == "validate" and (args.require_asset or args.exact_assets):
+            if not args.exact_assets or not Path(args.target).is_dir():
+                parser.error("蓝图交付检查须对素材目录使用 --exact-assets")
+    if args.cmd == "dialog":
+        _print_json(dialog(args.stage, args.known, theme=args.theme, context=args.context,
+                           styles=args.style_option, detailed=args.detailed))
+    elif args.cmd == "bubble-check":
+        check = validate_asset(args.pendant, "bubble_pendant", require_bubble_pair=args.pair)
+        if not check["passed"]:
+            raise ValueError("；".join(check["errors"]))
+        _print_json(render_bubble_check(args.cover, args.pendant, args.out, args.short_name, args.pair, args.greeting))
+    elif args.cmd == "continuity":
+        _print_json(render_continuity(args.original, args.still, args.out, args.video))
+    elif args.cmd == "compare":
+        result = {"board": str(args.out)}
+        if args.require_three_sides and not args.cover_pendant:
+            parser.error("三面预览缺少封面挂件")
+        if args.cover_pendant:
+            for path, kind in [(args.cover_pendant, "cover_pendant"), (args.pendant_zip, "cover_pendant_seq")]:
+                if path:
+                    check = validate_asset(path, kind, require_three_sides=args.require_three_sides)
+                    if not check["passed"]:
+                        raise ValueError("；".join(check["errors"]))
+        if args.require_bubble_pair and not args.bubble_pendant:
+            parser.error("缺少上下独立气泡挂件")
+        if args.bubble_pendant:
+            bubble_check = validate_asset(args.bubble_pendant, "bubble_pendant",
+                                          require_bubble_pair=args.require_bubble_pair)
+            if not bubble_check["passed"]:
+                raise ValueError("；".join(bubble_check["errors"]))
+        if args.pendant_zip and not (args.video and args.cover_pendant):
+            parser.error("动态挂件对照需要 --video 和 --cover-pendant")
+        if args.video:
+            if len(args.covers) != 1 or args.out.suffix.lower() != ".png":
+                parser.error("动态对照需要一张首帧，--out 使用 PNG")
+            check_cover_motion(args.video)
+            result["preview"] = render_animated_open_preview_gif(
+                out_gif_path=args.out.with_suffix(".gif"), cover_video_path=args.video,
+                sender_name=args.short_name or "好友", greeting=args.greeting, max_frames=72,
+                pendant_zip_path=args.pendant_zip, static_pendant_path=args.cover_pendant,
+            )["path"]
+        result["warnings"] = render_candidate_board(args.covers, args.out, args.short_name, args.bubble_pendant, args.cover_pendant, main_only=args.main_only, greeting=args.greeting)
+        _print_json(result)
+    elif args.cmd == "guides":
         _print_json({"generated_guides": generate_alignment_guides(Path(args.out_dir))})
     elif args.cmd == "prompts":
         prompts = build_gpt_layered_prompts(
@@ -670,12 +785,17 @@ def main(argv: list[str] | None = None) -> int:
             pendant_layout=args.pendant_layout,
             bubble_layout=args.bubble_layout,
             story_mode=args.story_mode,
+            emotion=args.emotion,
+            style_brief=args.style_brief,
+            detail=args.detail, story_beat=args.story_beat,
+            scene=args.scene, movement=args.movement, extension=args.extension,
             has_reference=args.has_reference,
         )
+        prompts = _selected_prompts(prompts, args.pendant_layout, args.bubble_layout, args.story_mode)
         if args.save:
             save_p = Path(args.save)
             save_p.parent.mkdir(parents=True, exist_ok=True)
-            save_p.write_text(_format_prompts_markdown(args.theme, args.style, prompts), encoding="utf-8")
+            save_p.write_text(_format_prompts_markdown(args.theme, args.style or "open", prompts), encoding="utf-8")
         _print_json(prompts)
     elif args.cmd == "blueprint":
         if args.list_options:
@@ -685,9 +805,18 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("blueprint 需要提供 --mascot（或使用 --list-options 查看完整向导选项）")
 
         eff_work_dir = args.work_dir or "work"
+        if args.top_only:
+            if args.pendant_layout != "top_relay":
+                args.pendant_layout = "top_center"
+        elif args.pendant_layout in ("top_center", "top_relay"):
+            args.pendant_layout = "three_sided_modular"
         bp = resolve_blueprint(
             mascot=args.mascot,
             theme=args.theme,
+            emotion=args.emotion,
+            style_brief=args.style_brief,
+            detail=args.detail, story_beat=args.story_beat,
+            scene=args.scene, movement=args.movement, extension=args.extension,
             short_name=args.short_name,
             greeting=args.greeting,
             story_desc=args.story_desc,
@@ -722,9 +851,24 @@ def main(argv: list[str] | None = None) -> int:
             pendant_layout=eff["pendant_layout"],
             bubble_layout=eff["bubble_layout"],
             story_mode=eff["story_mode"],
+            emotion=args.emotion,
+            style_brief=args.style_brief,
+            detail=args.detail, story_beat=args.story_beat,
+            scene=args.scene, movement=args.movement, extension=args.extension,
             has_reference=bool(bp["meta"]["reference_images"]),
         )
 
+        prompts = _selected_prompts(prompts, eff["pendant_layout"], eff["bubble_layout"], eff["story_mode"],
+                                    static=eff["motion_tier"] == "static_pure")
+        if eff["cover_motion_engine"] == "living_cover":
+            # Production layers must reproduce the approved frame without a duplicate subject.
+            prompts = {k: v for k, v in prompts.items() if not k.startswith(("1_", "1b_"))}
+            prompts["分层_背景与主体"] = (
+                "按 A1 的原画布拆层。cover_bg.png 保留所有静止内容、遮挡关系、空间细节与光影，只补全运动区域背后，不留重影。"
+                + ("subject_3d.png" if eff["craft"] == "render_3d" else "subject.png")
+                + " 保持原位原比例，整幅透明 PNG，不裁紧。只有同步运动的部分可放同层。"
+                "需要独立动作时另拆分件或用原生视频。对照 A1 验收首帧和整个周期。"
+            )
         files: dict[str, str] = {}
         json_out = Path(args.json_out) if args.json_out else (Path(args.work_dir) / "blueprint.json" if args.work_dir else None)
         md_out = Path(args.md_out) if args.md_out else (Path(args.work_dir) / "design_blueprint.md" if args.work_dir else None)
@@ -957,7 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
                 parallax=not args.no_parallax,
                 duration_sec=args.duration,
                 fps=args.fps,
-                subject_scale=args.scale,
+                subject_scale=args.scale, aligned=args.aligned,
                 center_y=args.center_y,
                 with_ribbons=not args.no_ribbons,
                 with_stardust=not args.no_stardust,
@@ -1003,6 +1147,7 @@ def main(argv: list[str] | None = None) -> int:
             cover_pendant_path=args.cover_pendant,
             bubble_pendant_path=args.bubble_pendant,
             story_path=args.story,
+            story_video_path=args.story_video,
             sender_name=args.sender,
             greeting=args.greeting,
             short_name=args.short_name,
@@ -1080,7 +1225,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "validate":
         target = Path(args.target)
         if target.is_dir():
-            res = validate_directory(target, short_name=args.short_name, story_desc=args.story_desc)
+            res = validate_directory(target, short_name=args.short_name, story_desc=args.story_desc,
+                                     require_three_sides=args.require_three_sides,
+                                     require_bubble_pair=args.require_bubble_pair,
+                                     exact_assets=(args.require_asset or []) if args.exact_assets else None,
+                                     story_audio=args.story_audio)
             if args.report_out:
                 rp = Path(args.report_out)
                 rp.parent.mkdir(parents=True, exist_ok=True)
@@ -1089,7 +1238,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["all_passed"] else 1
         if not args.type:
             sys.exit("检测单个文件时请附加 --type 指定素材类型（例如 --type cover_pendant）")
-        res = validate_asset(target, args.type)
+        res = validate_asset(target, args.type, require_three_sides=args.require_three_sides,
+                             require_bubble_pair=args.require_bubble_pair)
         _print_json(res)
         return 0 if res["passed"] else 1
     elif args.cmd == "package":
@@ -1100,6 +1250,10 @@ def main(argv: list[str] | None = None) -> int:
                 account_name=args.account,
                 work_title=args.title,
                 force=args.force,
+                require_cover_video=args.require_cover_video,
+                required_assets=args.require_asset, require_three_sides=args.require_three_sides,
+                require_bubble_pair=args.require_bubble_pair,
+                exact_assets=args.exact_assets, story_audio=args.story_audio,
                 story_desc=args.story_desc,
                 prefer=args.prefer,
                 story_mode=args.story_mode,

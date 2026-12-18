@@ -81,6 +81,111 @@ def _run_cli(argv: list[str]) -> tuple[int, dict]:
 
 
 class SmokeTestSuite(unittest.TestCase):
+    def test_preview_only_includes_supplied_assets(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            cover = _make_raw_cover(d / "cover.png")
+            args = ["preview", "--cover", str(cover), "--out", str(d / "board.png")]
+            _, result = _run_cli(args)
+            self.assertNotIn("story_scene", result)
+            self.assertNotIn("story_fold_compare", result)
+            self.assertFalse(list(d.glob("*故事*")))
+            for option in ("--story", "--cover-pendant", "--bubble-pendant", "--story-video"):
+                with self.subTest(option=option), self.assertRaises((FileNotFoundError, ValueError)):
+                    _run_cli(args + [option, str(d / "missing")])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_flow_does_not_reuse_cover_for_absent_story(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            cover, video = d / "cover.png", d / "flow.mp4"
+            Image.new("RGB", COVER_SIZE, "lime").save(cover)
+            _, result = _run_cli(["preview-flow", "--cover", str(cover), "--height", "640",
+                                  "--out", str(video)])
+            self.assertFalse(result["has_story"])
+            frame = subprocess.check_output(["ffmpeg", "-v", "error", "-sseof", "-0.4", "-i", str(video),
+                                             "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            rgb = np.frombuffer(frame, np.uint8).reshape(-1, 3)
+            self.assertGreater(len(rgb), 0)
+            self.assertLess(((rgb[:, 1] > 200) & (rgb[:, 2] < 40)).mean(), 0.01)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_video_story_board_uses_delivered_frame(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            still, video = d / "blue.png", d / "green.mp4"
+            Image.new("RGB", STORY_IMAGE_SIZE, "blue").save(still)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=c=lime:s=300x500:r=24:d=1", str(video)], check=True)
+            args = ["preview", "--cover", str(still), "--story-video", str(video),
+                    "--out", str(d / "board.png")]
+            for extra in ([], ["--story", str(still)]):
+                _, result = _run_cli(args + extra)
+                for name in ("story_scene", "story_fold_compare", "board"):
+                    with Image.open(result[name]) as image:
+                        rgb = np.asarray(image.convert("RGB"))
+                        green = (rgb[:, :, 1] > 200) & (rgb[:, :, 2] < 40)
+                        self.assertGreater(green.mean(), 0.03, name)
+
+    def test_bubble_check(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            art = _make_raw_cover(d / "cover.png")
+            top = _make_clean_bubble_pendant(d / "bubble.png")
+            args = ["bubble-check", str(art), str(top), "--out", str(d / "check.png")]
+            _, result = _run_cli(args)
+            self.assertTrue(result["visual_review_required"])
+            with Image.open(d/"check.png") as board:
+                self.assertEqual(board.size, (1350,560))
+            with self.assertRaisesRegex(ValueError, "顶边和底边"):
+                _run_cli(args + ["--pair"])
+
+    def test_main_selection_and_still_continuity(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            a = _make_raw_cover(d/"a.png")
+            b = d/"b.png"
+            Image.new("RGB", COVER_SIZE, "white").save(b)
+            out = d/"board.png"
+            _run_cli(["compare", str(a), str(b), "--main-only", "--out", str(out)])
+            with Image.open(out) as im:
+                self.assertEqual(im.size, (720, 590))
+            for still in (a, b):
+                _, data = _run_cli(["continuity", str(a), str(still), "--out", str(out)])
+                self.assertEqual(bool(data["warnings"]), still == b)
+                self.assertTrue(data["visual_review_required"])
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_video_check_uses_real_frames(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            a = _make_raw_cover(d/"a.png")
+            video = d/"frozen.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            "color=c=black:s=360x480:r=12:d=1", str(video)], check=True)
+            _, data = _run_cli(["continuity", str(a), str(a), "--video", str(video),
+                                "--out", str(d/"board.png")])
+            self.assertIn("视频首帧", str(data["warnings"]))
+            self.assertIn("变化很小", str(data["warnings"]))
+            with Image.open(d/"board.png") as im:
+                self.assertEqual(im.size, (1500, 930))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
+    def test_aligned_layer_keeps_offset_and_size(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            Image.new("RGB", (540,720), "black").save(d/"bg.png")
+            layer = Image.new("RGBA", (540,720))
+            ImageDraw.Draw(layer).rectangle((50,80,210,570), fill="white")
+            layer.save(d/"layer.png")
+            _run_cli(["living-cover", "--bg", str(d/"bg.png"), "--subject", str(d/"layer.png"),
+                      "--aligned", "--lighting", "none", "--duration", "1", "--fps", "12",
+                      "--out", str(d/"clip.mp4"), "--static-out", str(d/"frame.jpg")])
+            with Image.open(d/"frame.jpg") as frame:
+                box = frame.convert("L").point(lambda x: 255 if x>128 else 0).getbbox()
+                for actual, expected in zip(box, (89,142,374,1014)):
+                    self.assertAlmostEqual(actual, expected, delta=4)
+
     def test_version_sync_and_cli_flag(self) -> None:
         manifest = json.loads((ROOT_DIR / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(toolkit.__version__, manifest["version"])
@@ -147,12 +252,13 @@ class SmokeTestSuite(unittest.TestCase):
                 self.assertTrue(md_path.is_file())
                 self.assertGreaterEqual(len(prompts), 5)
                 cov_key = next(k for k in prompts.keys() if k.startswith("1_"))
-                self.assertIn("60%", prompts[cov_key])
+                self.assertNotIn("黄金透出窗", prompts[cov_key])
+                self.assertNotIn("气泡", prompts["A1_主封面完整效果图"])
                 story_key = next(k for k in prompts.keys() if k.startswith("4_"))
                 self.assertNotIn("灵动岛", prompts[story_key])
                 for forbidden_kw in ("截屏", "鼠标手", "播放按钮", "指引箭头", "二维码"):
                     self.assertIn(forbidden_kw, prompts[story_key])
-                self.assertIn("6_默认全配本地动静与有声工作流指令", prompts)
+                self.assertIn("6_按蓝图制作与验收", prompts)
                 if style in ("studio_3d", "dreamy_3d"):
                     self.assertTrue(any("1b_" in k for k in prompts.keys()))
 
@@ -1429,7 +1535,7 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertGreaterEqual(r_asm["corner_check"]["left_corner_pct"], 50.0)
             self.assertGreaterEqual(r_asm["corner_check"]["right_corner_pct"], 50.0)
 
-            c_vc, r_vc = _run_cli(["validate", str(cov_out), "--type", "cover_pendant"])
+            c_vc, r_vc = _run_cli(["validate", str(cov_out), "--type", "cover_pendant", "--require-three-sides"])
             self.assertEqual(c_vc, 0, f"assembled cover pendant validate failed: {r_vc}")
             self.assertTrue(r_vc["passed"])
             self.assertEqual(r_vc["warnings"], [])
@@ -1443,9 +1549,25 @@ class SmokeTestSuite(unittest.TestCase):
             asm_zip = tmp / "asm_anim.zip"
             c_az, _ = _run_cli(["animate-pendant", str(cov_out), str(asm_zip), "--motion", "sparkle_breathe", "--frames", "24"])
             self.assertEqual(c_az, 0)
-            c_vz, r_vz = _run_cli(["validate", str(asm_zip), "--type", "cover_pendant_seq"])
+            c_vz, r_vz = _run_cli(["validate", str(asm_zip), "--type", "cover_pendant_seq", "--require-three-sides"])
             self.assertEqual(c_vz, 0, f"modular animated zip failed: {r_vz}")
             self.assertTrue(r_vz["passed"])
+
+            with Image.open(cov_out) as art:
+                one_side = art.convert("RGBA")
+            one_side.paste((0, 0, 0, 0), (1005, 342, 1053, 1650))
+            broken = tmp / "missing_right.png"
+            one_side.save(broken)
+            code, report = _run_cli(["validate", str(broken), "--type", "cover_pendant", "--require-three-sides"])
+            self.assertEqual(code, 1)
+            self.assertIn("缺少可见破框：右侧", str(report["errors"]))
+            with zipfile.ZipFile(asm_zip) as src, zipfile.ZipFile(tmp / "broken.zip", "w") as dst:
+                for name in src.namelist():
+                    dst.writestr(name, broken.read_bytes() if name == "00002.png" else src.read(name))
+            code, report = _run_cli(["validate", str(tmp / "broken.zip"), "--type", "cover_pendant_seq",
+                                     "--require-three-sides"])
+            self.assertEqual(code, 1)
+            self.assertIn("挂件帧 00002.png 缺少可见破框：右侧", str(report["errors"]))
 
             # 2. Floating top band above y=114 must be rejected by validate
             floating_cov = Image.new("RGBA", COVER_PENDANT_SIZE, (0, 0, 0, 0))
@@ -1570,6 +1692,24 @@ class SmokeTestSuite(unittest.TestCase):
             self.assertEqual(c_cnt, 1)
             self.assertFalse(r_cnt["all_passed"])
             self.assertTrue(any(r["meta"]["asset_type"] == "story_item_count" and not r["passed"] for r in r_cnt["results"]))
+
+    def test_video_required_for_dynamic_delivery(self) -> None:
+        from toolkit.preview_ops import _load_dynamic_sources
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "build"
+            src.mkdir()
+            cover = src / "demo_cover.jpg"
+            _run_cli(["export-cover", str(_make_raw_cover(root / "raw.png")), str(cover)])
+            for kind in ("cover_pendant", "cover_pendant_seq", "bubble_pendant"):
+                with self.assertRaisesRegex(ValueError, "缺少蓝图要求的合格挂件"):
+                    _run_cli(["package", "--source-dir", str(src), "--out-dir", str(root / "dist"),
+                              "--account", "三看", "--require-asset", kind])
+            with self.assertRaisesRegex(ValueError, "主封面 MP4"):
+                _run_cli(["package", "--source-dir", str(src), "--out-dir", str(root / "dist"),
+                          "--account", "三看", "--require-cover-video"])
+            with self.assertRaisesRegex(ValueError, "找不到主封面视频"):
+                _load_dynamic_sources(root, cover, src / "missing.mp4", None, None, 48)
 
     def test_package_dist_upload_only_six_slots_and_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as td:

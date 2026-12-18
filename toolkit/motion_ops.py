@@ -70,6 +70,7 @@ PendantMotion = Literal[
     "firework_burst",
     "gold_explosion",
     "ribbon_wave",
+    "plain_wave",
     "halo_breath",
 ]
 PENDANT_MOTION_CHOICES: tuple[str, ...] = (
@@ -84,10 +85,12 @@ PENDANT_MOTION_CHOICES: tuple[str, ...] = (
     "firework_burst",
     "gold_explosion",
     "ribbon_wave",
+    "plain_wave",
     "halo_breath",
 )
 
 QuickVideoPreset = Literal[
+    "ambient_light",
     "gold_bokeh",
     "gold_sweep",
     "firework_glow",
@@ -98,6 +101,7 @@ QuickVideoPreset = Literal[
     "studio_3d_sweep",
 ]
 QUICK_VIDEO_PRESET_CHOICES: tuple[str, ...] = (
+    "ambient_light",
     "gold_bokeh",
     "gold_sweep",
     "firework_glow",
@@ -793,7 +797,7 @@ def _render_pendant_gold_explosion_layer(t: float) -> Image.Image:
     return layer
 
 
-def _prepare_ribbon_wave(base: Image.Image, anchor_y: int, amplitude_px: float) -> Callable[[float], Image.Image]:
+def _prepare_ribbon_wave(base: Image.Image, anchor_y: int, amplitude_px: float, *, glint: bool = True) -> Callable[[float], Image.Image]:
     """Shear the protruding rows horizontally while keeping their height and the anchor intact."""
     width = base.width
     top = base.crop((0, 0, width, anchor_y))
@@ -827,6 +831,8 @@ def _prepare_ribbon_wave(base: Image.Image, anchor_y: int, amplitude_px: float) 
         frame = base.copy()
         frame.paste(upper, (0, 0))
 
+        if not glint:
+            return frame
         glints = Image.new("RGBA", top.size)
         _draw_sparkles(glints, t, [(x + round(float(shift[y])), y, r) for x, y, r in anchors])
         glint_alpha = np.asarray(glints.getchannel("A")) * glint_guard
@@ -940,7 +946,7 @@ def generate_animated_pendant_zip(
     pendant_png_path: Optional[Path | str],
     out_zip_path: Path | str,
     frames: int = 48,
-    motion: PendantMotion = "float_sparkle",
+    motion: PendantMotion = "plain_wave",
     amplitude_px: float = 8.0,
     swing_deg: float = 2.5,
     quantize_colors: int = 192,
@@ -1002,9 +1008,9 @@ def generate_animated_pendant_zip(
     eff_scale_delta = growth * motion_limit
 
     contour_renderer = None
-    if motion == "ribbon_wave":
+    if motion in ("ribbon_wave", "plain_wave"):
         anchor_y = max(1, min(COVER_IN_PENDANT_RECT.y, bbox[3] - 1))
-        contour_renderer = _prepare_ribbon_wave(base_img, anchor_y, amplitude_px)
+        contour_renderer = _prepare_ribbon_wave(base_img, anchor_y, amplitude_px, glint=motion == "ribbon_wave")
     elif motion == "halo_breath":
         contour_renderer = _prepare_halo_breath(base_img)
 
@@ -1184,7 +1190,7 @@ def generate_animated_pendant_zip(
                     soft_halo=True,
                 )
 
-            if motion in ("wing_flap", "ribbon_wave"):
+            if motion in ("wing_flap", "ribbon_wave", "plain_wave"):
                 _feather_pendant_overflow(frame)
             yield frame
 
@@ -1193,7 +1199,7 @@ def generate_animated_pendant_zip(
     zip_bytes, used_colors = _pack_sequence_zip(
         render_frames, out_zip, COVER_PENDANT_SEQ_MAX_ZIP_BYTES, budgets,
         pendant=True, min_quality=45, max_quality=92,
-        preserve_alpha=motion in ("ribbon_wave", "halo_breath"),
+        preserve_alpha=motion in ("ribbon_wave", "plain_wave", "halo_breath"),
     )
 
     res = {
@@ -1620,7 +1626,7 @@ def render_quick_loop_video_from_static(
     out_mp4_path: Path | str,
     duration_sec: float = 2.5,
     fps: int = 24,
-    preset: QuickVideoPreset = "gold_bokeh",
+    preset: QuickVideoPreset = "ambient_light",
     protect_top_text: bool = True,
     mode: Literal["cover", "story"] = "cover",
 ) -> dict:
@@ -1747,7 +1753,11 @@ def render_quick_loop_video_from_static(
             fx = np.zeros_like(base_f)
             foil_overlay: Optional[Image.Image] = None
 
-            if preset == "gold_bokeh":
+            if preset == "ambient_light":
+                # Modulate existing values without adding objects or tinting the art.
+                gain = 0.065 * (np.cos(theta - 3.0 * nx) - np.cos(3.0 * nx))
+                fx = base_f * (1.0 - luma[:, :, None]) * gain[:, :, None]
+            elif preset == "gold_bokeh":
                 for k in range(n_particles):
                     local_t = (t + float(p_phase[k])) % 1.0
                     y = (py_start[k] - local_t * 240.0 * scale_h) % th
@@ -2030,8 +2040,8 @@ def generate_synced_cover_and_pendant(
     pendant_path: Path | str,
     out_cover_video: Path | str,
     out_pendant_zip: Path | str,
-    cover_preset: QuickVideoPreset = "gold_sweep",
-    pendant_motion: PendantMotion = "ribbon_wave",
+    cover_preset: QuickVideoPreset = "ambient_light",
+    pendant_motion: PendantMotion = "plain_wave",
     duration_sec: float = 2.0,
     fps: int = 24,
     amplitude_px: float = 8.0,
@@ -2341,8 +2351,8 @@ def render_living_subject_video(
     subject_path: Path | str,
     out_mp4_path: Path | str,
     bg_mode: Literal["auto", "keep", "black", "white", "edge", "chroma_blue", "chroma_green"] = "auto",
-    motion: LivingMotion = "wiggle_bounce",
-    lighting: LivingLighting = "warm_gold",
+    motion: LivingMotion = "float_breath",
+    lighting: LivingLighting = "none",
     parallax: bool = True,
     duration_sec: float = 3.0,
     fps: int = 24,
@@ -2351,13 +2361,14 @@ def render_living_subject_video(
     with_ribbons: bool = True,
     with_stardust: bool = True,
     static_out_path: Optional[Path | str] = None,
+    aligned: bool = False,
 ) -> dict:
     """
     Universal 3D/layered living cover compositor:
     Extracts standalone subject (chroma-blue/green studio or transparent PNG), renders 2.5D depth parallax
     backdrop + behind-subject volumetric backlight + dynamic contact shadow, applies elastic whole-body motion,
     and injects real-time 3D directional rim light + surface specular sweep.
-    Frame 0 is guaranteed 100% upright & centered for seamless static->video handoff.
+    Aligned layers retain their original placement at frame zero.
     """
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
@@ -2373,6 +2384,8 @@ def render_living_subject_video(
 
     tw, th = COVER_VIDEO_SPEC["recommended_size"]  # 1080 x 1440
     raw_bg_rgb = load_rgba(bg_path).convert("RGB")
+    if aligned:
+        parallax = False
     if parallax:
         ow, oh = int(round(tw * 1.06)), int(round(th * 1.06))
         bg_overscan_f = np.asarray(ImageOps.fit(raw_bg_rgb, (ow, oh), method=Image.Resampling.LANCZOS), dtype=np.float32)
@@ -2383,6 +2396,13 @@ def render_living_subject_video(
         ow, oh, ox0, oy0 = tw, th, 0, 0
 
     sub_raw = load_rgba(subject_path)
+    if aligned:
+        if any(abs(im.width / im.height - tw / th) > 0.01 for im in (sub_raw, raw_bg_rgb)):
+            raise ValueError("--aligned 要求背景与主体都保留原画 3:4 画布")
+        if sub_raw.getchannel("A").getextrema()[0] > 20:
+            raise ValueError("--aligned 需要保留透明区域的主体 PNG")
+        sub_raw = sub_raw.resize((tw, th), Image.Resampling.LANCZOS)
+        bg_mode = "keep"
     sub_cut, bg_mode_resolved = cutout_solid_background(sub_raw, bg_mode=bg_mode)
     subject_clipping_warning = _detect_raw_input_edge_clipping(sub_cut)
     alpha_arr = np.asarray(sub_cut.getchannel("A"), dtype=np.uint8)
@@ -2403,10 +2423,14 @@ def render_living_subject_video(
         (tw - 128.0) / max(1.0, float(sub_cropped.width)),
         (th * 0.56) / max(1.0, float(sub_cropped.height)),
     )
+    if aligned:
+        base_scale = 1.0
     half_sub_w = 0.5 * sub_cropped.width * base_scale
     half_sub_h = 0.5 * sub_cropped.height * base_scale
     cx0 = tw * 0.5
     cy0 = th * center_y
+    if aligned:
+        cx0, cy0 = (bx0 + bx1) / 2, (by0 + by1) / 2
     shadow_y = min(th - 180.0, cy0 + sub_cropped.height * base_scale * 0.51)
     shadow_rx_base = max(120.0, sub_cropped.width * base_scale * 0.34)
 
@@ -2481,7 +2505,7 @@ def render_living_subject_video(
             sh_d = ((xx - np.float32(sh_cx)) / np.float32(sh_rx)) ** 2 + (
                 (yy - np.float32(shadow_y)) / np.float32(sh_ry)
             ) ** 2
-            sh_val = np.exp(-sh_d) * np.float32(0.32 - 0.13 * hop_norm)
+            sh_val = 0 if aligned else np.exp(-sh_d) * np.float32(0.32 - 0.13 * hop_norm)
             bg_arr[:, :, 0] *= 1.0 - sh_val * np.float32(0.72)
             bg_arr[:, :, 1] *= 1.0 - sh_val * np.float32(0.82)
             bg_arr[:, :, 2] *= 1.0 - sh_val * np.float32(0.85)
@@ -2509,7 +2533,7 @@ def render_living_subject_video(
                 frame_rgba.alpha_composite(Image.fromarray(rib))
 
             # 3. Warped living 3D subject + real-time 3D directional rim light & specular sweep
-            sub_frame = _warp_subject_elastic(sub_arr, (tw, th), cx0, cy0, base_scale, p)
+            sub_frame = sub_raw.copy() if aligned and i == 0 else _warp_subject_elastic(sub_arr, (tw, th), cx0, cy0, base_scale, p)
             sub_frame = _apply_3d_subject_lighting(
                 sub_frame,
                 cx0 + p["dx_sway"],
@@ -2576,6 +2600,7 @@ def render_living_subject_video(
         "path": str(out_mp4),
         "motion": motion,
         "lighting": lighting,
+        "aligned": aligned,
         "parallax": parallax,
         "bg_mode_resolved": bg_mode_resolved,
         "frames": total_frames,

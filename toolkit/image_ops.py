@@ -658,6 +658,9 @@ def diagnose_pendant_violations(
         errors.append(f"文件体积 {fsize / 1024:.1f} KB 超过 300 KB 上限。")
 
     clip_chk = check_pendant_clipping_defect(img, pendant_type=pendant_type)
+    contact = check_pendant_contact(img, pendant_type)
+    if contact["error"]:
+        errors.append(contact["error"])
     if clip_chk["error"]:
         errors.append(clip_chk["error"])
     seat_chk = check_pendant_top_seating(img) if pendant_type == "cover" else None
@@ -672,12 +675,15 @@ def diagnose_pendant_violations(
         f_title = load_font(24 if w >= 800 else 15)
         f_sub = load_font(17 if w >= 800 else 12)
         label = "封面挂件" if pendant_type == "cover" else "气泡挂件"
-        if viol_count == 0 and clip_chk["error"] is None and not (seat_chk and seat_chk.get("error")):
+        if contact["passed"] and viol_count == 0 and clip_chk["error"] is None and not (seat_chk and seat_chk.get("error")):
             status_txt = "通过（禁区 0 越界 · 边缘完整 · 压边稳固）" if pendant_type == "cover" else "通过（禁区 0 越界 · 边缘完整）"
             status_col = (72, 214, 126)
         elif viol_count > 0:
             status_txt = f"拦截：发现 {viol_count} 个禁区越界像素（品红高亮）"
             status_col = (255, 76, 142)
+        elif contact["error"]:
+            status_txt = "拦截：挂件主体未压实边缘"
+            status_col = (255, 168, 56)
         elif seat_chk and seat_chk.get("error"):
             status_txt = "拦截：顶部中段悬空脱离 y=114 卡片顶边（露出黑缝）"
             status_col = (255, 168, 56)
@@ -700,9 +706,9 @@ def diagnose_pendant_violations(
         board = _make_checkerboard((w, h), tile=24 if w >= 800 else 16).convert("RGBA")
         blue = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         b_draw = ImageDraw.Draw(blue)
-        b_draw.rectangle(forbidden.box, fill=(32, 124, 255, 74), outline=(32, 124, 255, 220), width=3)
+        b_draw.rectangle(forbidden.draw_box, fill=(32, 124, 255, 74), outline=(32, 124, 255, 220), width=3)
         if pendant_type == "cover":
-            b_draw.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.box, radius=28, outline=(52, 212, 138, 220), width=3)
+            b_draw.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.draw_box, radius=28, outline=(52, 212, 138, 220), width=3)
             b_draw.line(
                 [(REDPACKET_CARD_IN_PENDANT_RECT.x, REDPACKET_CARD_IN_PENDANT_RECT.y), (REDPACKET_CARD_IN_PENDANT_RECT.right, REDPACKET_CARD_IN_PENDANT_RECT.y)],
                 fill=(52, 232, 152, 240),
@@ -1031,6 +1037,63 @@ def check_pendant_corner_coverage(img: Image.Image) -> dict:
 def _visible_column_bottoms(top_band: np.ndarray) -> np.ndarray:
     active = top_band.any(axis=0)
     return top_band.shape[0] - 1 - np.argmax(top_band[::-1, active], axis=0)
+
+
+def check_pendant_contact(img: Image.Image, pendant_type: str) -> dict:
+    """Check load-bearing silhouettes in strips ordered from outside to inside."""
+    alpha = np.asarray(img.convert("RGBA").getchannel("A"))
+    a = alpha >= 96
+    if pendant_type == "bubble":
+        r, f = BUBBLE_BODY_IN_CANVAS, BUBBLE_PENDANT_FORBIDDEN_RECT
+        strips = [("气泡顶部", a[:f.y], r.y), ("气泡底部", a[f.bottom:][::-1], img.height-r.bottom)]
+    else:
+        r, f = REDPACKET_CARD_IN_PENDANT_RECT, COVER_PENDANT_FORBIDDEN_RECT
+        # Treat diffuse light effects as particles unless a solid body is present.
+        solid = alpha >= 192
+        sides = a[r.y:r.bottom].T
+        cores = {"封面顶部": solid[:r.y, r.x:r.right],
+                 "封面左侧": solid[r.y:r.bottom, :r.x].T,
+                 "封面右侧": solid[r.y:r.bottom, r.right:].T[::-1],
+                 "封面底部": solid[r.bottom:, r.x:r.right][::-1]}
+        strips = [("封面顶部", a[:f.y, r.x:r.right], r.y),
+                  ("封面左侧", sides[:f.x], r.x),
+                  ("封面右侧", sides[f.right:][::-1], img.width-r.right),
+                  ("封面底部", a[f.bottom:, r.x:r.right][::-1], img.height-r.bottom)]
+    checks, failures = [], []
+    for label, band, edge in strips:
+        # Split distinct ornaments along an edge so one cannot mask another.
+        cols = np.flatnonzero(band[:edge].any(axis=0))
+        for group in np.split(cols, np.flatnonzero(np.diff(cols) > 3) + 1):
+            if not group.size:
+                continue
+            part = band[:, group[0]:group[-1]+1]
+            outside = part[:edge]
+            if outside.sum() < 48:  # ignore isolated specks
+                continue
+            # Sparse particle trails have no solid body. Look for a compact
+            # opaque patch before treating a cover projection as an ornament.
+            if pendant_type == "cover":
+                core = cores[label][:, group[0]:group[-1]+1]
+                k = 6 if core.sum() >= 0.8 * outside.sum() else 24
+                sums = np.pad(core, ((1, 0), (1, 0))).cumsum(0, dtype=np.int32).cumsum(1, dtype=np.int32)
+                windows = sums[k:, k:] - sums[:-k, k:] - sums[k:, :-k] + sums[:-k, :-k]
+                if not np.any(windows == k*k):
+                    continue
+            width = int(outside.sum(axis=1).max())
+            bridge = int(part[edge-2:edge+4].all(axis=0).sum())
+            needed = max(3, round(width * 0.30))
+            checks.append(dict(edge=label, start=int(group[0]), bridge=bridge, required=needed))
+            if bridge < needed:
+                failures.append(f"{label}挂件悬空或仅细线搭边（连续压边 {bridge}/{needed}px），请将主体向内压实并检查合成图")
+    return {"passed": not failures, "checks": checks, "error": "、".join(failures) or None}
+
+
+def _seat_depth(piece: Image.Image, bottom: bool = False) -> int:
+    """Depth to the last substantial row, excluding tassels and soft shadows."""
+    mask = np.asarray(piece.getchannel("A")) >= 96
+    widths = (mask[::-1] if bottom else mask).sum(axis=1)
+    rows = np.flatnonzero(widths >= max(3, widths.max() * 0.55))
+    return int(rows[-1]) + 1 if rows.size else piece.height
 
 
 def check_pendant_top_seating(img: Image.Image) -> dict:
@@ -1966,6 +2029,37 @@ def _resolve_bubble_top_source(
     return src_b, None
 
 
+def bubble_visibility(layer: Image.Image, base: Image.Image, search: int = 0) -> dict:
+    """Measure visible contour inside the actual scrim, separately for both edges."""
+    from .ui_procedural import BUBBLE_PENDANT_POS
+    ox, oy = BUBBLE_PENDANT_POS
+    bg = np.asarray(base.convert("RGB"), dtype=np.float32)
+    pixels = np.asarray(layer.convert("RGBA"), dtype=np.float32)
+    alpha = layer.getchannel("A")
+    contour = (pixels[:, :, 3] >= 128) & (np.asarray(alpha.filter(ImageFilter.MinFilter(5))) < 128)
+    samples = []
+    for start, stop in ((60, 96), (312, 324)):
+        y, x = np.nonzero(contour[start:stop])
+        if len(x):
+            y += start
+            samples.append((x, y, pixels[y, x, :3], pixels[y, x, 3] / 255))
+    # Prefer the rightmost clearly readable site. A pair moves as a unit.
+    best = -1
+    shift = 0
+    for left in range(0, search + 1, 4):
+        scores = []
+        for x, y, rgb, opacity in samples:
+            delta = np.abs(rgb - bg[y + oy, x + ox - left]).max(axis=1) * opacity
+            scores.append(float(np.mean(delta >= 45)))
+        score = min(scores, default=0)
+        if score > best:
+            best, shift = score, left
+        if score >= 0.80:
+            break
+    return {"passed": best >= 0.55, "visible_fraction": round(best, 3), "shift_left": shift,
+            "error": None if best >= 0.55 else "挂件轮廓与气泡底色过近，请只调整挂件边缘明暗或局部配色后重试"}
+
+
 def _place_bubble_top_ornament(
     canvas: Image.Image,
     src_b: Image.Image,
@@ -1982,12 +2076,17 @@ def _place_bubble_top_ornament(
     sc = min(max_bw / max(1.0, float(src_b.width)), max_bh / max(1.0, float(src_b.height)))
     nw, nh = max(2, int(round(src_b.width * sc))), max(2, int(round(src_b.height * sc)))
     res_b = src_b.resize((nw, nh), Image.Resampling.LANCZOS)
-    ideal_x = 304 - nw // 2 + dx
+    # Keep the body seated without cropping the tail against the forbidden zone.
+    while nh > 20 and nh - _seat_depth(res_b) > 26:
+        nh -= 2
+        nw = max(2, round(src_b.width * nh / src_b.height))
+        res_b = src_b.resize((nw, nh), Image.Resampling.LANCZOS)
+    ideal_x = BUBBLE_PENDANT_SIZE[0] - mx - nw + dx
     clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
     ideal_y = bubble_top - round(nh * 0.60)
     min_protrude = min(14, max(1, nh - 6))
     latest_y = max(mt, min(bubble_top - min_protrude, bubble_top + 32 - nh))
-    earliest_y = max(mt, min(latest_y, bubble_top + 6 - nh))
+    earliest_y = max(mt, min(latest_y, bubble_top + 6 - _seat_depth(res_b)))
     clamped_y = max(earliest_y, min(latest_y, ideal_y + dy))
     _safe_alpha_composite(canvas, res_b, clamped_x, clamped_y)
     return clamped_x + nw // 2
@@ -2519,10 +2618,11 @@ def extract_bubble_breakout_pendant(
         info["overlay_modes"] = overlay_modes
     if overlay_warnings:
         info["overlay_warnings"] = overlay_warnings
+    info["contact_check"] = check_pendant_contact(canvas, "bubble")
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type="bubble")
     info["breakout_check"] = check_pendant_breakout_effect(canvas, pendant_type="bubble")
     info["dual_breakout"] = bool(info["breakout_check"].get("dual_breakout", False))
-    info["passed"] = bool(info["clipping_check"]["passed"] and info["breakout_check"]["passed"])
+    info["passed"] = bool(info["contact_check"]["passed"] and info["clipping_check"]["passed"] and info["breakout_check"]["passed"])
 
     if cover_path:
         from .ui_procedural import build_bubble_composite_canvas
@@ -2792,41 +2892,15 @@ def prepare_pendant_from_raw(
                     b_nw, b_nh = max(2, int(round(bot_crop.width * bsc))), max(2, int(round(bot_crop.height * bsc)))
                     res_bot = bot_crop.resize((b_nw, b_nh), Image.Resampling.LANCZOS)
                     bubble_bottom = BUBBLE_BODY_IN_CANVAS.bottom
-                    ideal_bx = top_cx - b_nw // 2 + dx
+                    ideal_bx = top_cx - b_nw // 2
                     clamped_bx = max(mx, min(BUBBLE_PENDANT_SIZE[0] - b_nw - mx, ideal_bx))
                     ideal_by = bubble_bottom - round(b_nh * 0.25)
                     earliest_by = BUBBLE_PENDANT_FORBIDDEN_RECT.bottom
-                    latest_by = max(earliest_by, min(BUBBLE_PENDANT_SIZE[1] - mb - b_nh, bubble_bottom - 4))
+                    latest_by = max(earliest_by, min(BUBBLE_PENDANT_SIZE[1] - mb - b_nh, bubble_bottom - 5 - (b_nh - _seat_depth(res_bot, bottom=True))))
                     clamped_by = max(earliest_by, min(latest_by, ideal_by + dy))
                     _safe_alpha_composite(canvas, res_bot, clamped_bx, clamped_by)
                 else:
-                    c_alpha = np.asarray(cropped, dtype=np.uint8)[:, :, 3] > 45
-                    ch = c_alpha.shape[0]
-                    tot_px = int(np.count_nonzero(c_alpha))
-                    top_band_px = int(np.count_nonzero(c_alpha[: max(1, int(round(ch * 0.35))), :]))
-                    mid_band_px = int(np.count_nonzero(c_alpha[int(round(ch * 0.35)) : max(1, int(round(ch * 0.65))), :]))
-                    bot_band_px = int(np.count_nonzero(c_alpha[int(round(ch * 0.65)) :, :]))
-                    if tot_px > 0 and top_band_px > 30 and bot_band_px > 30 and (mid_band_px / tot_px) < 0.05:
-                        src_pair = cut if cut.size == BUBBLE_PENDANT_SIZE else cropped
-                        canvas = _contain_on_transparent_canvas(src_pair, target_size, margin_x=mx, margin_top=mt, margin_bottom=mb)
-                    else:
-                        canvas, err_res = _place_bubble_through_subject(
-                            canvas,
-                            cropped,
-                            mx,
-                            mt,
-                            mb,
-                            scale,
-                            dx,
-                            dy,
-                            bubble_seam_feather,
-                            pendant_type,
-                            out_path,
-                            cutout_mode,
-                            eff_layout,
-                        )
-                        if err_res is not None:
-                            return err_res
+                    raise ValueError("独立双挂件需要 --bottom 提供完整底饰，禁止把单个图案裁成两半。")
             else:
                 src_b, err_res = _resolve_bubble_top_source(cut, cropped, pendant_type, out_path, cutout_mode, eff_layout)
                 if err_res is not None or src_b is None:
@@ -2952,6 +3026,17 @@ def prepare_pendant_from_raw(
                 arr_c[fy1 : fy1 + fs_b, fx0:fx1, 3] *= ramp_b
         canvas = Image.fromarray(np.clip(arr_c, 0, 255).astype(np.uint8))
 
+    visibility = None
+    if eff_layout in ("bubble_top", "bubble_wrap") and cover_path:
+        from .ui_procedural import build_bubble_composite_canvas
+        base = build_bubble_composite_canvas(load_rgba(cover_path))
+        box = canvas.getchannel("A").getbbox()
+        limit = min(64, max(0, box[0] - mx)) if box and not dx else 0
+        visibility = bubble_visibility(canvas, base, limit)
+        if visibility["shift_left"]:
+            moved = Image.new("RGBA", canvas.size)
+            moved.paste(canvas, (-visibility["shift_left"], 0))
+            canvas = moved
     canvas, cleared = clear_forbidden_rect(canvas, forbidden, feather_px=forbidden_feather_px)
     breakout_check = check_pendant_breakout_effect(canvas, pendant_type=pendant_type)
     if not breakout_check["visible_pixels"]:
@@ -2968,6 +3053,8 @@ def prepare_pendant_from_raw(
     info = save_png_under_limit(canvas, Path(out_path), max_bytes=max_bytes, preserve_alpha=True)
     info["cutout_mode"] = cutout_mode
     info["layout"] = eff_layout
+    if visibility is not None:
+        info["visibility_check"] = visibility
     info["hollow_frame_fitted"] = hollow_frame_fitted
     info["outer_margin_px"] = {"x": mx, "top": mt, "bottom": mb}
     info["feather_top_px"] = eff_feather_top
@@ -2996,13 +3083,15 @@ def prepare_pendant_from_raw(
                 "pendant_mapped_cover_x_pct": [31.7, 97.1],
                 "pendant_mapped_cover_y_pct": [30.6, 69.9],
             }
+    info["contact_check"] = check_pendant_contact(canvas, pendant_type)
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type=pendant_type)
     if pendant_type == "cover":
         info["corner_check"] = check_pendant_corner_coverage(canvas)
         info["top_seating_check"] = check_pendant_top_seating(canvas)
     info["passed"] = (
-        info["clipping_check"]["passed"]
+        info["contact_check"]["passed"] and info["clipping_check"]["passed"]
         and breakout_check["passed"]
+        and (visibility is None or visibility["passed"])
         and not raw_clip_blocking
         and not (pendant_type == "cover" and info["top_seating_check"].get("error"))
     )
@@ -3253,12 +3342,13 @@ def assemble_modular_pendant(
     if component_warnings:
         info["component_warnings"] = component_warnings
         info["raw_input_clipped_errors"] = list(component_warnings)
+    info["contact_check"] = check_pendant_contact(canvas, "cover")
     info["clipping_check"] = check_pendant_clipping_defect(canvas, pendant_type="cover")
     info["corner_check"] = check_pendant_corner_coverage(canvas)
     info["top_seating_check"] = check_pendant_top_seating(canvas)
     info["breakout_check"] = check_pendant_breakout_effect(canvas)
     info["passed"] = (
-        info["clipping_check"]["passed"]
+        info["contact_check"]["passed"] and info["clipping_check"]["passed"]
         and info["breakout_check"]["passed"]
         and not component_warnings
         and not info["top_seating_check"].get("error")
@@ -3345,8 +3435,10 @@ def _export_pendant(
     max_bytes = COVER_PENDANT_SAFE_BYTES if is_cover else BUBBLE_PENDANT_SAFE_BYTES
     info = save_png_under_limit(src, Path(out_path), max_bytes=max_bytes, preserve_alpha=True)
     info["cleared_forbidden_pixels"] = cleared
+    info["contact_check"] = check_pendant_contact(src, pendant_type)
     info["clipping_check"] = check_pendant_clipping_defect(src, pendant_type=pendant_type)
     info["breakout_check"] = breakout_check
+    info["passed"] = info["contact_check"]["passed"] and info["clipping_check"]["passed"] and breakout_check["passed"]
     if not is_cover:
         info["dual_breakout"] = breakout_check.get("dual_breakout", False)
     return info
@@ -3644,12 +3736,13 @@ def split_layered_shaped_master(
         pendant_info["placed"] = frame_placed
     if raw_input_clipped_errors:
         pendant_info["raw_input_clipped_errors"] = raw_input_clipped_errors
+    pendant_info["contact_check"] = check_pendant_contact(pendant_clean, "cover")
     pendant_info["clipping_check"] = check_pendant_clipping_defect(pendant_clean, pendant_type="cover")
     pendant_info["corner_check"] = check_pendant_corner_coverage(pendant_clean)
     pendant_info["top_seating_check"] = check_pendant_top_seating(pendant_clean)
     pendant_info["breakout_check"] = check_pendant_breakout_effect(pendant_clean)
     pendant_info["passed"] = (
-        pendant_info["clipping_check"]["passed"]
+        pendant_info["contact_check"]["passed"] and pendant_info["clipping_check"]["passed"]
         and pendant_info["breakout_check"]["passed"]
         and not raw_input_clipped_errors
         and not pendant_info["top_seating_check"].get("error")
@@ -3774,10 +3867,10 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     # 1. Cover Safe-Zone Guide (957 x 1278) — calibrated to 2026 official open-packet PSD UI
     g1 = Image.new("RGBA", COVER_SIZE, (250, 246, 240, 255))
     d1 = ImageDraw.Draw(g1)
-    d1.rectangle(COVER_TOP_OVERLAY.box, fill=(255, 190, 90, 85), outline=(220, 120, 20, 220), width=3)
-    d1.rectangle(COVER_SAFE_SUBJECT.box, fill=(60, 185, 110, 65), outline=(30, 150, 80, 255), width=4)
-    d1.rectangle(COVER_SAFE_TEXT_BAND.box, outline=(40, 110, 220, 220), width=2)
-    d1.rectangle(COVER_BOTTOM_FLAP_ZONE.box, fill=(220, 60, 60, 75), outline=(190, 40, 40, 220), width=3)
+    d1.rectangle(COVER_TOP_OVERLAY.draw_box, fill=(255, 190, 90, 85), outline=(220, 120, 20, 220), width=3)
+    d1.rectangle(COVER_SAFE_SUBJECT.draw_box, fill=(60, 185, 110, 65), outline=(30, 150, 80, 255), width=4)
+    d1.rectangle(COVER_SAFE_TEXT_BAND.draw_box, outline=(40, 110, 220, 220), width=2)
+    d1.rectangle(COVER_BOTTOM_FLAP_ZONE.draw_box, fill=(220, 60, 60, 75), outline=(190, 40, 40, 220), width=3)
     # Horizontal safe inset lines (x=76..881) keeping discrete decorative motifs away from left/right edges
     d1.line([(COVER_HORIZONTAL_SAFE_INSET, 0), (COVER_HORIZONTAL_SAFE_INSET, COVER_SIZE[1])], fill=(24, 140, 190, 200), width=2)
     d1.line([(COVER_SIZE[0] - COVER_HORIZONTAL_SAFE_INSET, 0), (COVER_SIZE[0] - COVER_HORIZONTAL_SAFE_INSET, COVER_SIZE[1])], fill=(24, 140, 190, 200), width=2)
@@ -3785,23 +3878,8 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     orad = COVER_OPEN_BUTTON_RADIUS
     d1.ellipse((ocx - orad, ocy - orad, ocx + orad, ocy + orad), fill=(235, 185, 95, 175), outline=(160, 100, 30, 255), width=4)
 
-    # Chat-bubble middle heavy scrim (x=35%–60%) vs right golden transparent window (x=60%–97%)
-    bx_mid = int(round(COVER_SIZE[0] * 0.35))
-    bx0 = int(round(COVER_SIZE[0] * 0.60))
-    bx1 = int(round(COVER_SIZE[0] * 0.97))
-    by_top_ext = int(round(COVER_SIZE[1] * 0.306))
-    by0 = int(round(COVER_SIZE[1] * 0.368))
-    by1 = int(round(COVER_SIZE[1] * 0.637))
-    by_bot_ext = int(round(COVER_SIZE[1] * 0.699))
-    _draw_dashed_rect(d1, (bx_mid, by0, bx0, by1), outline=(225, 130, 40, 210), width=2, dash=12, gap=8)
-    _draw_dashed_rect(d1, (bx0, by_top_ext, bx1, by_bot_ext), outline=(175, 95, 225, 185), width=2, dash=10, gap=10)
-    # Highlight right golden transparent window with soft lilac wash + bold magenta/purple dashed frame
-    d1.rectangle((bx0, by0, bx1, by1), fill=(155, 65, 225, 34))
-    _draw_dashed_rect(d1, (bx0, by0, bx1, by1), outline=(145, 35, 210, 250), width=4, dash=18, gap=10)
-
-    d1.text((478, 130), "顶部安全留白区 (y=0~468, 占 36.6%)\n实机头像/昵称/祝福语位于 y=250~465\n【禁放人脸与花哨高光，保持净面衬白字】", font=f_title, fill=(140, 70, 0, 255), anchor="mm", align="center")
-    d1.text(((bx_mid + bx0) // 2, by0 + 92), "中部重橙+\n祝福语区\n65-93%遮罩", font=f_small, fill=(175, 85, 10, 255), anchor="mm", align="center")
-    d1.text(((bx0 + bx1) // 2, by0 + 132), "★ 气泡右侧黄金透出窗\nx=60%–97%, y=36.8%–63.7%\n仅 23-55% 橙罩·无字遮挡\n上下 y=30.6%–36.8% / 63.7%–69.9%\n为直裁延续破框接力带", font=load_font(18), fill=(115, 20, 185, 255), anchor="mm", align="center")
+    d1.text((478, 130), "顶部环境延伸区 (y=0~468, 占 36.6%)\n实机头像/昵称/祝福语位于 y=250~465\n【禁放人脸与花哨高光，保持净面衬白字】", font=f_title, fill=(140, 70, 0, 255), anchor="mm", align="center")
+    d1.text((478, 644), "主视觉中心 · 表情与动作清楚", font=f_title, fill=(15, 110, 55, 255), anchor="mm")
     d1.text((478, 888), "主视觉黄金全露出区\n(y=468~1088, 占 37%~85%)\n独立装饰图案收进 x=76~881，底纹铺满四边", font=f_title, fill=(15, 110, 55, 255), anchor="mm", align="center")
     d1.text((478, 1225), "2026实机“開”按钮圆心\n(y=1258 / 98.4%, r=149px)\n借位圆环/旋钮严格对齐此处", font=f_small, fill=(100, 45, 5, 255), anchor="mm", align="center")
 
@@ -3812,9 +3890,9 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
     # 2. Cover Pendant Guide (1053 x 1746) — includes top-corner anti-gap & outer non-clipping boundary!
     g2 = Image.new("RGBA", COVER_PENDANT_SIZE, (210, 236, 255, 160))
     d2 = ImageDraw.Draw(g2)
-    d2.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.box, radius=32, outline=(210, 60, 60, 230), width=4)
-    d2.rectangle(COVER_IN_PENDANT_RECT.box, outline=(60, 120, 200, 180), width=2)
-    d2.rectangle(COVER_PENDANT_FORBIDDEN_RECT.box, fill=(255, 150, 90, 210), outline=(200, 60, 10, 255), width=4)
+    d2.rounded_rectangle(REDPACKET_CARD_IN_PENDANT_RECT.draw_box, radius=32, outline=(210, 60, 60, 230), width=4)
+    d2.rectangle(COVER_IN_PENDANT_RECT.draw_box, outline=(60, 120, 200, 180), width=2)
+    d2.rectangle(COVER_PENDANT_FORBIDDEN_RECT.draw_box, fill=(255, 150, 90, 210), outline=(200, 60, 10, 255), width=4)
     # Outer non-clipping safe boundary (x=12..1041, y=10..1734)
     d2.rectangle(
         (
@@ -3856,7 +3934,7 @@ def generate_alignment_guides(out_dir: Path = GUIDES_DIR) -> list[str]:
         outline=(20, 155, 95, 230),
         width=2,
     )
-    d3.rectangle(BUBBLE_PENDANT_FORBIDDEN_RECT.box, fill=(255, 165, 95, 225), outline=(200, 70, 10, 255), width=3)
+    d3.rectangle(BUBBLE_PENDANT_FORBIDDEN_RECT.draw_box, fill=(255, 165, 95, 225), outline=(200, 70, 10, 255), width=3)
     d3.text((240, 26), "气泡顶部挂件区 (y=4~96, 跨气泡顶边y=60)", font=f_b15, fill=(10, 80, 150, 255), anchor="mm")
     d3.text((240, 46), "收在绿框 x=14..466 防切边 | 对应 750x384 气泡 x=258..738", font=f_b13, fill=(20, 110, 75, 255), anchor="mm")
     d3.text((240, 204), "【不可编辑禁区 y=96~312 (216px)】\n必须 100% 透明 (Alpha=0)\n建议用 `hb.py bubble-link-guide` 对位主封面顺势破框", font=f_b15, fill=(135, 35, 0, 255), anchor="mm", align="center")
@@ -3930,17 +4008,16 @@ PROMPT_STYLE_CHOICES = (
 
 PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
     "standard": {
-        "label": "标准喜庆安全区",
+        "label": "经典构图",
         "default_colors": "朱砂红、流光暖金与柔和米白点缀",
         "cover_extra": (
-            "1. 主体放置在画面黄金全露出区（纵向 38%~82% 高度区间），神态生动讨喜；\n"
+            "1. 主体放置在画面黄金全露出区（纵向 38%~82% 高度区间），神态符合主题；\n"
             "2. 画面顶部上方 37% 区域保持干净柔和的纯色或微弱光晕渐变，不放复杂物体，方便衬托浅色昵称与祝福语；\n"
             "3. 画面下方 85%~100% 区域自然延续背景纹理直达画布最底边（系统底部弧线与圆形按钮中心位于 98.4% 处，勿在此处放人脸）；"
         ),
         "pendant_extra": (
             "跨坐在红包顶沿中段的立体破框主体（如角色探头与耳朵/帽饰），不画切过左右顶角的裸露孤立弧门，底部与矩形顶边自然贴合"
         ),
-        "bubble_extra": "角色双手扒在一条隐形水平线边缘俏皮探出小脑袋和耳朵，旁边点缀一朵迷你祥云或小星星",
         "video_extra": (
             "固定机位，画面充满生机与节日爆发力：主角开心眨眼、欢快挥手招财，背景中漫天 3D 立体金箔与暖金光斑由远及近扑面飞扬闪烁，"
             "一道柔和的流金光波划过主体，首尾动作衔接自然形成无缝循环。"
@@ -3957,7 +4034,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "与主图同源工笔烫金风格的东方祥云顶冠、对称折枝花鸟或云纹 L 形转角与独立侧边卷草小单元（可用 assemble-pendant 1:1 无畸变拼装，或 split-shaped 与主图连体跨界接力）"
         ),
-        "bubble_extra": "一枝清雅烫金折梅/祥云纹或东方瑞兽迷你角饰，线条干净温润，在深浅聊天气泡均极具东方高级感",
         "video_extra": (
             "固定机位，古法流金细粉沿工笔衣袂与花枝缓缓升腾飘浮，暖润宣纸微光流转闪烁，主角神态端庄微动，首尾丝滑无缝循环。"
         ),
@@ -3973,7 +4049,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "极度克制的哑光金属微雕角饰、极简流线祥云眉饰或轻盈细枝挂件（若追求极致纯净，也可在蓝图中直接关闭挂件以保留素雅轮廓）"
         ),
-        "bubble_extra": "一枚极简克制的细金线徽章或小巧压印纹样（轮廓利落、负空间充足），静谧高级且不显杂乱",
         "video_extra": (
             "固定机位，一道柔和克制的哑光香槟金呼吸光晕缓缓拂过纸墨肌理，极少许细微金尘如呼吸般明灭，整体沉静稳重、首尾无缝循环。"
         ),
@@ -3989,7 +4064,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "高对比霓虹光环顶冠、对称赛博激光羽翼或程序化三面霓虹烟花（纯黑底方便 `--bg-mode black` 无灰边抠出发光渐变），两顶角饱满包覆零露方角"
         ),
-        "bubble_extra": "高饱和电光霓虹小图标/发光脉冲徽章（纯黑底抠图保留流光边缘），在微信深浅模式聊天气泡同样炸裂醒目",
         "video_extra": (
             "固定机位，高能赛博霓虹轮廓光随节拍脉冲流转，激光束与霓虹光粒由深处朝前景高速律动穿行，主体动感稳固不糊脸，首尾无缝循环。"
         ),
@@ -4005,7 +4079,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "软萌可爱的顶部跨坐小爪/小花环/毛绒云朵挂件（轮廓圆润闭合、四周留白充足，压住顶边 y=114 不留黑缝）"
         ),
-        "bubble_extra": "探出半个圆滚滚萌宠小脑袋配两只软萌小爪子或一颗小草莓/星星，造型简洁饱满，在聊天小气泡上治愈感满满",
         "video_extra": (
             "固定机位，温暖细碎的小星光与柔美奶油光斑轻轻漂浮，主体轻柔呼吸眨眼，氛围温馨治愈、首尾丝滑无缝循环。"
         ),
@@ -4022,7 +4095,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "从包装袋顶部开口大幅拔地而起、冲破顶沿的唯一巨型高立体感核心主体（如厚实酥脆的立体零食主角 + 放射状脆薯条，或从扭蛋顶盖蹦出的萌宠），造型饱满立体、跨坐顶边中段绝不裸露奇怪方角"
         ),
-        "bubble_extra": "迷你包装袋口探出半个俏皮立体主角小脑袋/脆薯，造型紧凑高反差、边缘干净利落",
         "video_extra": (
             "固定机位，包装袋在棚拍强光下掠过耀眼的流金高光，漫天细碎的 3D 金箔与香脆金星由画面深处朝镜头飞溅旋转，主体弹性微动、活力十足，首尾无缝循环。"
         ),
@@ -4038,7 +4110,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "【反露方角全包覆结构】：沿矩形三面（顶部 + 左右两侧翼）展开的 3D 液态鎏金与冰蓝晶钻华丽外框，必须在左右两个顶角位置设计厚实饱满的鎏金云翼/羽饰实体转角，彻底包覆微信卡片两个硬方角（严禁做成露出两个空白方角的单薄圆拱！），中央保持 100% 透明留空"
         ),
-        "bubble_extra": "一枚高质感 3D 鎏金立体小冠冕/冰蓝晶钻光翼挂饰，自带细腻金属高光与星芒点缀，深浅聊天背景均极醒目",
         "video_extra": (
             "固定机位，强反差液态黄金光束斜劈掠过 3D 雕塑表面，大量璀璨 3D 金箔与冰蓝碎晶从主体背后向镜头扑面喷涌旋转，神圣体积光射线缓缓转动，奢华震撼、首尾无缝循环。"
         ),
@@ -4055,7 +4126,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "超萌 3D 毛绒主角两只小爪子水平扒在红包顶沿（跨坐顶边中段），俏皮探出半个毛绒圆脑袋与耳朵，两侧点缀闪耀暖金小星星，轮廓干净无杂边"
         ),
-        "bubble_extra": "超萌 Q 版角色双爪扒在隐形边框上探出半张小脸和耳朵，轮廓概括清晰，缩小在聊天气泡上依然一眼认出",
         "video_extra": (
             "固定机位，画面中立体金箔与治愈星光粒子欢快向镜头飘散旋转，糖果机身表面掠过精致棚拍扫光，主体弹性律动、活力满满，首尾无缝循环。"
         ),
@@ -4073,7 +4143,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
             "`uv run scripts/hb.py animate-pendant none build/my_pendant_seq.zip --motion firework_burst --static-out build/my_cover_pendant.png`\n"
             "一条命令直出「顶部满宽+两顶角全覆盖+左右双侧烟花瀑布」的 24fps 真拉丝动态序列帧 ZIP 与配套静态回退挂件 PNG（零露角、零底图抖动、零视频费）"
         ),
-        "bubble_extra": "一簇高反差绚丽流光小烟花搭配发光迷你角色徽章（纯黑底方便 `prep-pendant --type bubble --bg-mode black` 零灰边抠图），在深浅模式聊天气泡上都极其出挑",
         "video_extra": (
             "固定机位（底图主体严格稳固不颤动、不缩放），深蓝夜空中多层超大立体拉丝烟花接连满屏绽放并化作万千连续发光流丝垂落，每次绽放仅柔和点亮主角表面反光，首尾无缝循环。"
         ),
@@ -4089,7 +4158,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "【双翼全包两角 · 专为扇动动画设计的对称神圣大天使金翅】：一对极其宏大、高饱和金光闪闪、根根立体发光羽毛分明的西方大天使展开双翼（左右严格对称），翅膀宽厚饱满的羽肩从顶部两侧优雅垂落并**严丝合缝完全包覆微信卡片左上角与右上角两个硬方角（绝不留空白方角！）**，外翼沿左右边框霸气舒展并向上高高扬起，顶中点缀一枚精致悬浮神圣金光环，中央超大矩形区域 100% 纯透明/纯黑留空，绝不画任何人物头像"
         ),
-        "bubble_extra": "一对高饱和金光闪闪的迷你立体西方天使翅膀托起一枚璀璨金星光环，羽片锐利耀眼，在浅色与深色微信聊天气泡上均极震撼",
         "video_extra": (
             "固定机位，宏大炫目的高饱和金色圣光体积光柱从画面中心向外旋转辐射，漫天发光金羽与璀璨 3D 金箔光粒朝镜头扑面飞舞，神圣耀斑呼吸闪烁，史诗感拉满、首尾无缝循环。"
         ),
@@ -4113,7 +4181,6 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "同源材质的高精 3D 琉璃玉釉/鎏金顶部破框小主件（如盘云跃顶的琉璃金鲤或跨坐顶边萌宠），跨坐红包顶边中段、轮廓圆润饱满、四边留白充足不触边"
         ),
-        "bubble_extra": "与顶部挂件同源的 3D 迷你探头头像/琉璃小饰件（1:1 正方画幅、四周留白 ≥20%、轮廓厚实高反差，缩到聊天小气泡上依然清晰可爱）",
         "video_extra": (
             "整机或核心 3D 主体在梦幻云海前欢快悬浮弹性扭摆、Q 弹挤压拉伸，流金光纱与温柔星尘粒子缓缓升腾旋转，首尾完美无缝循环。"
         ),
@@ -4137,15 +4204,31 @@ PROMPT_STYLE_PRESETS: dict[str, dict[str, str]] = {
         "pendant_extra": (
             "同源 Octane 3D 材质的顶部破框立体小主件/角饰（跨坐顶边中段或全包两顶角），轮廓立体饱满、高光锐利、四边留白充足不触边"
         ),
-        "bubble_extra": "同源 3D 材质的迷你探头头像/立体徽章（1:1 正方画幅、四周留白 ≥20%、强边缘高光，缩到聊天小气泡上依然一眼认出）",
         "video_extra": (
             "固定机位，棚拍主光束与高光流金扫光斜掠过 3D 立体表面，细腻轮廓光呼吸闪烁、主体微微弹性律动，景深光斑缓缓浮动，首尾无缝循环。"
         ),
     },
 }
 
+# Each medium carries the same emotional beat through a different visible action.
+_IMPACT_BY_STYLE = {
+    "standard": "选择最能传情的关键一刻，前景大弧线托起主角，远处小形呼应。",
+    "guofeng": "以笔势和浓淡拉开远近，主形沿一条清晰曲线展开，次要线条收向焦点。",
+    "minimal_elegant": "让一条有方向的线和一处精确的明暗反差引导视线，用留白烘托主体。",
+    "cyber_edm": "抓住全场同拍跃起的瞬间，舞台光束从背后扇形打开，近景节拍斜冲向观者。",
+    "cute_healing": "用姿态的倾斜和柔软细节的起伏传递情绪，让圆润的前景从画里探出来。",
+    "packaging": "抓住造型展开的一刻，翻开的两侧形成导线，近大远小的礼物向前涌出。",
+    "obsidian_gold": "深暗舞台里，一束暖金沿上升轮廓迸亮，大小错落的金色弧面突出强烈的明暗反差。",
+    "peek_interact": "定格突然探身打招呼的瞬间，身体斜倾，近处伸出的动作和身后弹起的小物反向呼应。",
+    "night_firework": "光花在主形背后错层绽放，暖光反照主体，最亮的轮廓围住关键动作。",
+    "angel_wings": "抓住两翼带起主角向上腾飞的一拍，两侧羽片由密到疏，前后错位打开。",
+    "dreamy_3d": "借低机位表现主形轻快腾空，近景圆弧前探，后方层叠形体沿跃起轨迹散开。",
+    "studio_3d": "用近大远小的透视让招牌动作伸向镜头，柔亮轮廓勾出腾跃姿势，背后造型跟着弹起。",
+}
+
+
 _AESTHETIC_PROMPT_HINTS: dict[str, str] = {
-    "guofeng": "东方国风韵味、宋韵雅致构图与传统瑞意纹样（祥云/花枝/灯笼点缀），顶区沉静稳重衬托白字",
+    "guofeng": "东方构图，借虚实与线条节奏传情，顶部对比柔和",
     "minimal_elegant": "极简素雅高定气质，大面积克制留白与高级纸墨肌理，构图干净克制不堆砌",
     "cyber_edm": "潮流电音派对与赛博霓虹狂欢氛围，强烈冷暖霓虹轮廓光、能量光环与高反差舞台纵深",
     "cute_healing": "软萌治愈系温暖氛围，圆润可爱的角色神态、柔和暖光与治愈细节",
@@ -4164,7 +4247,8 @@ _CRAFT_PROMPT_HINTS: dict[str, str] = {
 }
 
 _COMPOSITION_PROMPT_HINTS: dict[str, str] = {
-    "golden_window": "单一统一透视大全身/半身构图，主角面部与核心动作安排进气泡右侧黄金窗 x=56%–95%, y=37%–64%，底部延伸直达底沿",
+    "hero": "视觉重心自然平衡，主体和环境之间有明确的动作或视线联系",
+    "golden_window": "指定右窗联动时可自然偏右，保持主角醒目和动作完整",
     "open_button_interact": "底部纵向 86%–100%（圆心 y=98.4%）预留浅金环槽/封口贴/旋钮造型以借位承载微信原生「開」字按钮（切勿自绘「開」字）",
     "minimal_zen": "强化负空间与极简视觉呼吸感，顶部 37% 完全纯净，主体克制居中偏下呈现",
     "calligraphy_hero": "主图有机融入保风格手写/烫金艺术字祝愿（避开顶部 y=250..465 与底部弧线），保留字形笔画清晰与内孔干净",
@@ -4180,15 +4264,6 @@ _PENDANT_LAYOUT_HINTS: dict[str, str] = {
     "none": "本次设计选择纯净普通封面（不做封面挂件），可跳过封面挂件生图步骤",
 }
 
-_BUBBLE_LAYOUT_HINTS: dict[str, str] = {
-    "breakout_dual": "优先采用同源直裁延续双破框（`hb.py bubble-breakout`），从对齐主前景按 2x 坐标投影并可选叠加全有机 `--bottom-overlay`",
-    "link_guide": "采用导图生长联动（`hb.py bubble-link-guide` + `--layout bubble_linked`），严禁顶部再画重复缩小的第二主角",
-    "top_badge": "采用 1:1 独立顶部迷你徽章（`prep-pendant --layout bubble_top`），紧贴跨骑 y=60 顶边",
-    "through": "采用 1:1/4:5 立式单图上下贯通破框（`prep-pendant --layout bubble_through`），自动清零 y=96..312",
-    "wrap_pair": "采用上下双元件成对破框（`prep-pendant --layout bubble_wrap --bottom ...`）",
-    "none": "本次设计不做气泡挂件，可跳过气泡挂件生图步骤",
-}
-
 _STORY_MODE_HINTS: dict[str, str] = {
     "dual_scene_video": "以已定型的 A1 主视觉图为参考图，串行生成 3:5 双幕五段式故事图并转视频（支持有声卡点）",
     "dual_scene_image": "以已定型的 A1 主视觉图为参考图，串行生成 3:5 双幕五段式高清静态故事图（≤300KB）",
@@ -4200,10 +4275,15 @@ _STORY_MODE_HINTS: dict[str, str] = {
 
 def build_gpt_layered_prompts(
     mascot_desc: str,
-    theme_desc: str = "新春招财喜庆国潮",
+    theme_desc: str = "主题创作",
     color_palette: Optional[str] = None,
-    style: str = "standard",
+    style: Optional[str] = None,
     *,
+    detail: str = "",
+    story_beat: str = "",
+    scene: str = "",
+    movement: str = "",
+    extension: str = "",
     aesthetic: Optional[str] = None,
     craft: Optional[str] = None,
     composition: Optional[str] = None,
@@ -4211,13 +4291,31 @@ def build_gpt_layered_prompts(
     bubble_layout: Optional[str] = None,
     story_mode: Optional[str] = None,
     has_reference: bool = False,
+    emotion: str = "",
+    style_brief: str = "",
 ) -> dict[str, str]:
     """Generate anti-UI-pollution, anti-corner-gap, safe-zone-compliant prompts for full-suite cover creation."""
+    from .art_direction import bubble_prompt, compose_prompts, story_prompt
+    if style in (None, "open") or style_brief.strip():
+        direction = style_brief.strip() or "。".join(filter(None, (
+            _AESTHETIC_PROMPT_HINTS.get(aesthetic or ""), _CRAFT_PROMPT_HINTS.get(craft or ""))))
+        prompts = compose_prompts(mascot_desc, theme_desc, color_palette,
+                               style_brief=direction, emotion=emotion, scene=scene,
+                               movement=movement, extension=extension, has_reference=has_reference,
+                               bubble_layout=bubble_layout, detail=detail, story_beat=story_beat)
+        if pendant_layout == "three_sided_modular":
+            prompts["2_封面挂件"] += (
+                "分别输出三个完整透明元件，四周留透明余量。pendant_top.png 为顶部主件，"
+                "pendant_corner.png 为左上转角，pendant_side.png 为可沿侧边延展的独立竖向单元。"
+                "拼装后顶部、左侧、右侧都要越过卡片边缘，侧件向下延伸，不能只做两个顶角。"
+            )
+        return prompts
     preset = PROMPT_STYLE_PRESETS.get(style)
     if preset is None:
         raise ValueError(f"未知风格预设: {style}，可选: {', '.join(PROMPT_STYLE_PRESETS.keys())}")
 
-    palette = color_palette or preset["default_colors"]
+    intent = emotion.strip() or "从主题、动作和参考图提炼一种明确情绪"
+    palette = color_palette or ("按表达意图和参考图决定配色" if emotion or has_reference else preset["default_colors"])
     style_tag = f"（风格范式：{preset['label']}）" if style != "standard" else ""
 
     axis_notes: list[str] = []
@@ -4235,18 +4333,13 @@ def build_gpt_layered_prompts(
             axis_notes.append(f"- 主图构图（{composition}）：{hint}")
     if has_reference:
         axis_notes.append(
-            "- 【参考图锁风与 A1 定妆锚点】：必须将用户提供的参考图直接作为视觉参考传入生图工具，先出 1 张主视觉定妆图 A1 让用户确认满意，再串行生成其余关联图层！"
+            "- 【参考图锁风与 A1 定妆锚点】：必须将用户提供的参考图直接作为视觉参考传入生图工具，先验收完整 A1，再串行生成其余关联图层！"
         )
 
-    axis_block = ("\n【2.1 双轴正交与构图指令】：\n" + "\n".join(axis_notes)) if axis_notes else ""
+    axis_block = ("\n【画风与构图】：\n" + "\n".join(axis_notes)) if axis_notes else ""
     pendant_mode_note = (
         f"\n【指定封面挂件方案（{pendant_layout}）】：{_PENDANT_LAYOUT_HINTS[pendant_layout]}"
         if pendant_layout and pendant_layout in _PENDANT_LAYOUT_HINTS
-        else ""
-    )
-    bubble_mode_note = (
-        f"\n【指定气泡挂件方案（{bubble_layout}）】：{_BUBBLE_LAYOUT_HINTS[bubble_layout]}"
-        if bubble_layout and bubble_layout in _BUBBLE_LAYOUT_HINTS
         else ""
     )
     story_mode_note = (
@@ -4257,12 +4350,11 @@ def build_gpt_layered_prompts(
 
     prompts = {
         "1_普通/视频底图_AI提示词 (支持附参考图)": (
-            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 竖版全画幅节庆插画原画{style_tag}（非手机界面、非卡片mockup）。\n"
+            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 竖版全画幅主题原画{style_tag}（非手机界面、非卡片mockup）。\n"
             f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。{axis_block}\n"
             f"【严格构图与留白约束（已校准 2026 官方像素坐标）】：\n"
             f"{preset['cover_extra']}\n"
-            f"4. 【聊天气泡右侧黄金透出窗法则（2026 双端一图通吃）】：微信实机气泡底色仅在最右侧 `x=60%~97%, y=36.8%~63.7%` 仅剩 23%~55% 极薄橙罩且无祝福语文字遮挡（中央 `x=35%~60%` 仍有 65%~93% 橙罩+白字！）。强烈建议将主角面部/花冠/核心道具（或右偏面朝左向左侧伸手/抛物的主角重心）布局在 `x=56%~95%, y=37%~64%`——头冠贴近 `y=37%`、底座/道具贴近 `y=64%`，上下 `y=30.6%~36.8%` 与 `63.7%~69.9%` 作为气泡挂件直接延续破框的接力带。\n"
-            f"5. 【左右零裁切完整构图铁律】：底色氛围自然铺满画布四边，但所有独立前景图案（角色肢体/耳朵/祥云/花枝/两侧装饰）必须完整收束在左右 ≥8% 安全留白以内，严禁贴左右边缘画半朵云、半只角或被画布切平的装饰！\n"
+            f"4. 【左右零裁切完整构图铁律】：底色氛围自然铺满画布四边，但所有独立前景图案（角色肢体/耳朵/祥云/花枝/两侧装饰）必须完整收束在左右 ≥8% 安全留白以内，严禁贴左右边缘画半朵云、半只角或被画布切平的装饰！\n"
             f"【绝对禁止】：禁止出现任何文字、字母、水印、圆角边框、内嵌画框、底部弧线分割、圆形按钮、“开”字、手机界面、二维码、商品实物直拍硬广、促销价格、小程序码、条形码、微信号/联系方式、截屏状态栏、鼠标手/光标、播放按钮或指引箭头，画面必须无边框铺满四边。"
         ),
         "2_异形封面挂件组件_AI提示词 (透明底PNG，用于合成破框效果)": (
@@ -4277,20 +4369,10 @@ def build_gpt_layered_prompts(
             f"3. 严禁与主封面重复画两个一模一样的主角大头（遵循“一体破框”或“叙事分工”原则）；\n"
             f"4. 背景 100% 纯净无脏边，禁止包含任何文字、矩形外框或手机按钮。"
         ),
-        "3_异形气泡挂件小图标_AI提示词 (透明底PNG，480x384聊天框小挂饰)": (
-            f"【推荐做法（按无缝一体效果排序）】：{bubble_mode_note}\n"
-            f"- 路线 A（【推荐首选 · 直裁延续破框 `bubble-breakout`】）：当主封面前景已按右侧黄金窗（`x=60%~97%, y=37%~64%`）构图、且顶部有帽冠/道具探近 `y=30.6%~36.8%` 或底部有底座/道具延伸至 `y=63.7%~69.9%` 时，直接把对齐的主前景（`957×1278` 或 `split-shaped --save-master-fg` 导出的 `1053×1746` 前景母版）交给：\n"
-            f"  `uv run scripts/hb.py bubble-breakout <主前景> build/my_bubble_pendant.png --cover <主封面> --top-overlay <可选迷你顶标/气泡装饰> --bottom-overlay <可选底部散钱/饰件>`\n"
-            f"  脚本会在 2× 像素空间精准对齐微信实机气泡位置，锁死 `y=60`/`y=324` 接缝余弦渐隐，只提取顶/底延续元素破框并生成 750×384 校验图。\n"
-            f"- 路线 B（`bubble_linked` 导图生长）：先运行 `hb.py bubble-link-guide <主封面> --out-dir build` 导出 `<prefix>_bubble_link_canvas_480x384.png`，沿气泡右透窗方向绘制顶部 `y=0..96` / 底部 `y=312..384` 延展（严禁在顶边另画缩小版重复主角！），再用 `hb.py prep-pendant ... --type bubble --layout bubble_linked --cover <主封面>`。\n"
-            f"- 路线 C（顶部迷你/上下贯通）：独立 1:1 / 4:5 主体用 `prep-pendant --type bubble --layout bubble_through`（双破框）或 `bubble_top`（单顶饰）。\n"
-            f"如需单独生图，请使用【1:1 正方画幅】（或严格保持 5:4 联动底版坐标，禁止 3:1 超宽横幅）在纯白/纯黑单色孤立背景上生成高反差气泡破框元素{style_tag}：\n"
-            f"【画面内容】：{preset['bubble_extra']}（主体设定：{mascot_desc}；{theme_desc}风格；配色：{palette}）。\n"
-            f"【防残缺铁律】：顶部单饰排版后跨骑气泡顶边 `y=60`（下缘 `y=66..92`）；上下贯通/延续破框主体则在顶区 `y=4..95` 与底区 `y=312..380` 保持饱满延伸，外边距收在 `x=14..466` 防切边、无细扁平直横条、无灰边、无文字。"
-        ),
+        "3_气泡挂件": bubble_prompt(bubble_layout, palette),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
             f"请保持已锁定 A1 主视觉参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感双幕插画{style_tag}。\n"
-            f"【画面内容】：{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。{story_mode_note}\n"
+            f"【画面内容】：延续主图情绪（{intent}），{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。{story_mode_note}\n"
             f"【双幕五段式无黑框全屏黄金构图（已校准 2026 折叠态 + 下拉展开态）】：\n"
             f"1. **0%–19.7%（顶部 20% 下拉顶幕彩蛋区）**：绘制绚丽天空、飞檐、祥云、彩虹或飘散彩蛋——微信未下拉时此区自动隐藏在屏外，用户下拉全屏后完整丝滑揭示（实机顶部全屏展开，无黑框遮挡）；\n"
             f"2. **19.7%–28.0%（未下拉顶部柔和留白带）**：保持轻盈通透的背景延伸（天空/云海/渐层），**推荐主角头顶从 26%–30%（y=325..375）开始**，避免未下拉时主角顶边贴死屏幕最上沿；\n"
@@ -4300,18 +4382,53 @@ def build_gpt_layered_prompts(
         ),
         "5_即梦Seedance_可灵Kling_3秒无缝循环视频提示词 (首帧=尾帧=定稿封面图)": (
             f"固定机位，镜头主体位置稳定不偏移裁切（locked static camera framing）。"
-            f"{preset['video_extra']}画面保持纯艺术动态，严禁出现播放按钮、进度条、鼠标光标、指引箭头、手机录屏边框或水印。"
+            f"{style_tag}情绪与动作意图：{intent}。按定稿设计一次可辨的主体动作，从起势、关键姿态到自然回环，环境延迟跟随，保持主体造型、边界与接缝稳定。画面保持纯艺术动态，严禁出现播放按钮、进度条、鼠标光标、指引箭头、手机录屏边框或水印。"
         ),
-        "6_默认全配本地动静与有声工作流指令": (
-            "未另行指定精简项时，默认一键交付全套高冲击动静有声合规套件（或按 `hb.py blueprint` 生成的专属流水线执行）：\n"
-            "1. 主封面+三面破框挂件：`uv run scripts/hb.py split-shaped --bg <底图> --fg <前景> --out-dir build --prefix my --save-master-fg`\n"
-            "2. 右侧黄金窗直裁延续气泡破框：`uv run scripts/hb.py bubble-breakout build/my_fg_master_1053x1746.png build/my_bubble_pendant.png --cover build/my_cover.jpg`\n"
-            "3. 同频动态封面(MP4) + 24fps动态挂件(ZIP)：`uv run scripts/hb.py sync-motion --cover build/my_cover.jpg --pendant build/my_cover_pendant.png --cover-video-out build/my_cover_video.mp4 --pendant-zip-out build/my_pendant_seq.zip --cover-preset gold_sweep --pendant-motion ribbon_wave --duration 2.0`\n"
-            "4. 双幕故事 + 零版权卡点音效：`uv run scripts/hb.py export-story <故事图> build/my_story.jpg && uv run scripts/hb.py quick-video build/my_story.jpg build/my_story_video.mp4 --mode story --preset gold_sweep --duration 3.0 && uv run scripts/hb.py story-audio build/my_story_video.mp4 build/my_story_video.mp4 --style guofeng_lucky --auto-cues`\n"
-            "5. 1:1 实机看板 + 全流程真机视频 + Gate 2 体检 + 纯净打包：\n"
-            "   `uv run scripts/hb.py preview --cover build/my_cover.jpg --cover-pendant build/my_cover_pendant.png --bubble-pendant build/my_bubble_pendant.png --story build/my_story.jpg --out preview/suite_board.png && uv run scripts/hb.py preview-flow --source-dir build --out preview/full_flow_phone.mp4 && uv run scripts/hb.py validate build/ --short-name <简称> && uv run scripts/hb.py package --source-dir build/ --out-dir dist/ --account <简称> --prefer dynamic`"
+        "6_按蓝图制作与验收": (
+            "只制作蓝图选定的模块。分层时严格复现 A1 的表情、动势、比例和空间。"
+            "主体运动需干净背景 cover_bg.png 和独立透明主体 subject.png（3D 用 subject_3d.png）。"
+            "连体边框固定在底层。动态先播放预览，核对主体动作、循环与首帧，静态只核对定稿。"
         ),
     }
+
+    # A complete composition for approval, even when production uses separate 3D layers.
+    framing = _COMPOSITION_PROMPT_HINTS.get(composition or "hero", "")
+    scale = ""
+    if composition in (None, "hero"):
+        scale = "用轮廓、方向和明暗形成一个焦点，主体尺度服从表达意图。"
+    medium = _CRAFT_PROMPT_HINTS.get(craft or "", preset["label"])
+    mood = _AESTHETIC_PROMPT_HINTS.get(aesthetic or "", theme_desc) if not has_reference else "延续参考图"
+    if has_reference:
+        medium = "以所附参考图的造型、配色和媒介为准"
+    elif craft == "physical_craft":
+        medium = "层叠剪纸，以镂空花纹、清晰切边、纸层间真实投影表现体积" if aesthetic == "guofeng" else medium
+    elif craft == "render_3d" and aesthetic == "cute_healing":
+        medium = "收藏级毛绒玩偶，细密卷毛、透亮眼神、暖金轮廓光，哑光绒面与亮面细节形成反差"
+    elif craft == "illustration_2d" and aesthetic == "cute_healing":
+        medium = "手绘水粉绘本，大块明暗塑形，保留干刷飞白、纸纹和柔软暖色腮红"
+    impact = _IMPACT_BY_STYLE[style]
+    if has_reference or composition == "minimal_zen":
+        impact = ("保留原有造型，沿动作方向放大近景、拉开节奏，用轮廓传达情绪。"
+                  if has_reference else _IMPACT_BY_STYLE["minimal_elegant"])
+    lettering = "仅保留指定书法字样" if composition == "calligraphy_hero" else "无文字"
+    prompts = {"A1_主封面完整效果图": (
+        f"3:4 竖版满幅原画，{theme_desc}，{mascot_desc}。{medium}。{mood}。"
+        f"{palette + '。' if not has_reference or style_brief else ''}{framing}。{scale}"
+        f"表达意图：{intent}。定格最有张力的一拍。{impact}"
+        "有角色时让视线、表情与肢体重心共同传情；纯物象用方向、疏密与明暗传情。动作幅度服从情绪。"
+        "场景、道具、背景和主角统一媒介。节日只提供场景语境，装饰依据已选画风和用户要求，"
+        "背景靠材质与空间延续动作，避免重复纹样抢走焦点。"
+        "一处强焦点，近景引导视线，中景动作最清晰，远景顺势展开并减弱对比，缩小仍有冲击力。"
+        "顶部约37%保留低对比的环境层次，中央衬白字，两侧以同源形状承接动势，避免空白断层。"
+        "关键表情和动作放在画高38%至82%，独立图案左右各留8%，底部自然延伸。"
+        f"{lettering}，无按钮、边框、水印或界面。"
+    ), **prompts}
+
+    if detail.strip():
+        prompts["A1_主封面完整效果图"] += f"缩小后仍须看清{detail.strip()}。"
+    if story_beat.strip() and story_mode != "none":
+        story_key = next(key for key in prompts if key.startswith("4_"))
+        prompts[story_key] = story_prompt(style_tag, palette, story_beat)
 
     subject_guide = preset.get("subject_extra")
     if not subject_guide and craft == "render_3d":
@@ -4319,7 +4436,7 @@ def build_gpt_layered_prompts(
 
     if subject_guide:
         prompts["1b_独立3D主体_纯色幕棚拍提示词 (配合 living-cover 3D光效与整机动效)"] = (
-            f"请保持与底幕一致的视觉风格与配色（{palette}），绘制独立 3D 主体：{mascot_desc}（主题：{theme_desc}）。\n"
+            f"严格复现定稿 A1 的表情、姿态、透视与动作张力，保持与底幕一致的视觉风格与配色（{palette}），绘制独立 3D 主体：{mascot_desc}（主题：{theme_desc}）。\n"
             f"{subject_guide}\n"
             f"【生成后一步合成为带 3D 轮廓光/扫光/景深视差的动态封面】：\n"
             f"`uv run scripts/hb.py living-cover --bg <1_纯底幕图> --subject <1b_纯色幕3D主体> --out build/my_cover_video.mp4 --static-out build/my_cover.jpg --motion wiggle_bounce --lighting studio_rim`"

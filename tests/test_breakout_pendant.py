@@ -94,7 +94,7 @@ class BreakoutPendantTests(unittest.TestCase):
         with Image.open(out_cup) as cup_im:
             # Lower cupcake cup must still be visible inside y=66..92 (not chopped off at mid-height)
             cup_arr = cup_im.convert("RGBA")
-            self.assertGreater(cup_arr.getchannel("A").crop((200, 74, 400, 92)).getextrema()[1], 200)
+            self.assertGreater(cup_arr.getchannel("A").crop((380, 74, 466, 92)).getextrema()[1], 200)
 
     def test_very_thin_cover_ornament_can_be_nudged_down(self) -> None:
         ornament = Image.new("RGBA", (900, 53))
@@ -465,7 +465,10 @@ class BreakoutPendantTests(unittest.TestCase):
         self.assertTrue(res["passed"], res)
         self.assertTrue(res["dual_breakout"], res)
 
-        val = validate_asset(out, "bubble_pendant")
+        with self.assertRaisesRegex(ValueError, "完整底饰"):
+            prepare_pendant_from_raw(self.root / "wrap_top.png", self.root / "bad.png",
+                                      pendant_type="bubble", bg_mode="keep", layout="bubble_wrap")
+        val = validate_asset(out, "bubble_pendant", require_bubble_pair=True)
         self.assertTrue(val["passed"], val)
         self.assertEqual(val["errors"], [], val["errors"])
         self.assertFalse(any("悬空" in w for w in val["warnings"]), val["warnings"])

@@ -1,6 +1,6 @@
 """
-Genuine 2026 WeChat Official UI Multi-Scene Preview Compositor:
-1. Open-Packet Scene (`拆红包页`, 1242x2688): Official PSD UI + optional 1053x1746 Cover Pendant
+Local simulation of WeChat red packet views:
+1. Open-Packet Scene (`拆红包页`, 1242x2688): Procedural UI + optional 1053x1746 Cover Pendant
 2. Chat Bubble Scene (`聊天消息气泡页`, 1242x2688): Light or Dark mode + optional 480x384 Bubble Pendant
 3. Cover Story Scene (`红包详情封面故事页`, 1242x2688)
 4. Suite Overview Board (`四景合一设计看板`, high-res presentation sheet)
@@ -37,7 +37,7 @@ from .flow_preview import (
     discover_bundle_assets,
     render_full_flow_preview_mp4,
 )
-from .image_ops import load_font, load_rgba
+from .image_ops import bubble_visibility, load_font, load_rgba
 from .specs import (
     BUBBLE_PENDANT_SIZE,
     COVER_PENDANT_SIZE,
@@ -98,6 +98,92 @@ def _compose_open_packet_card(
         sub.alpha_composite(pend, dest=(0, 0))
 
     return sub
+
+
+def _bubble_messages(greeting: str) -> tuple[str, str]:
+    """Stress-test short and long text while retaining the commission's preview copy."""
+    text = greeting.strip() or "恭喜发财，大吉大利"
+    return ("送给你", text) if len(text) > 5 else (text, "愿你每天都有好心情")
+
+
+def render_bubble_check(cover: Path, pendant: Path, output: Path, short_name: str = "",
+                        pair: bool = False, greeting: str = "") -> dict:
+    """Compare the same final crop with and without each independent ornament."""
+    art, layer = load_rgba(cover), load_rgba(pendant)
+    if layer.size != BUBBLE_PENDANT_SIZE:
+        raise ValueError("需要 480×384 的气泡挂件")
+    a = np.asarray(layer.getchannel("A")) >= 64
+    if not a[:60].any() or not a[60:96].any() or (pair and (not a[312:324].any() or not a[324:].any())):
+        raise ValueError("挂件未跨过指定边缘，请检查独立顶饰和所选底饰")
+    board = Image.new("RGB", (1350, 560), "#f4f3ef")
+    draw = ImageDraw.Draw(board)
+    for col, title in enumerate(("原气泡", "仅挂件", "合成效果")):
+        draw.text((225 + col*450, 24), title, font=load_font(20), fill="#422b24", anchor="mm")
+    for row, message in enumerate(_bubble_messages(greeting)):
+        base = build_bubble_composite_canvas(art, greeting=message, short_name=short_name, dark=bool(row))
+        visibility = bubble_visibility(layer, base)
+        if not visibility["passed"]:
+            raise ValueError(visibility["error"])
+        isolated = Image.new("RGBA", base.size)
+        isolated.alpha_composite(layer, dest=BUBBLE_PENDANT_POS)
+        for col, scene in enumerate((base, isolated, Image.alpha_composite(base, isolated))):
+            bg = Image.new("RGBA", base.size, "#202020" if row else "#e3e2df")
+            bg.alpha_composite(scene)
+            board.paste(bg.resize((440, 225), Image.Resampling.LANCZOS), (5 + col*450, 50 + row*250))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    board.save(output)
+    return {"board": str(output), "visual_review_required": True,
+            "check": "单层是否完整，靠右合成后有无细缝、同色隐没、错接或遮挡。若失败仅重做挂件。"}
+
+
+def render_candidate_board(
+    covers: list[Path], output: Path, short_name: str = "",
+    bubble_pendant: Optional[Path] = None,
+    cover_pendant: Optional[Path] = None,
+    *, main_only: bool = False, greeting: str = "",
+) -> list[str]:
+    """Compare the same artwork under the opening UI and two chat text lengths."""
+    if not 1 <= len(covers) <= 4:
+        raise ValueError("每张对照板支持 1 至 4 个方案")
+    board = Image.new("RGB", (360 * len(covers), 590 if main_only else 938), "#f2f1ee")
+    draw = ImageDraw.Draw(board)
+    pendant = load_rgba(bubble_pendant) if bubble_pendant else None
+    if pendant and pendant.size != BUBBLE_PENDANT_SIZE:
+        raise ValueError("请使用 480×384 气泡挂件")
+    topper = load_rgba(cover_pendant) if cover_pendant else None
+    if topper and topper.size != COVER_PENDANT_SIZE:
+        raise ValueError("请使用 1053×1746 封面挂件")
+    # Use the actual simulated glyphs, not the brightness of the entire upper third.
+    ui = build_open_packet_ui_layer(sender_name=short_name or "好友", greeting=greeting)
+    warnings = []
+    for i, path in enumerate(covers):
+        cover = load_rgba(path)
+        fitted = ImageOps.fit(cover, COVER_SIZE, method=Image.Resampling.LANCZOS).convert("L")
+        for label, y0, y1 in (("发送者", 320, 414), ("系统文字", 450, 558)):
+            box = (48, y0, 48 + COVER_SIZE[0], y1)
+            region = np.asarray(ui.crop(box))
+            letters = (region[:, :, 3] > 220) & (region[:, :, :3].min(axis=2) > 205)
+            backdrop = np.asarray(fitted.crop((0, y0-114, COVER_SIZE[0], y1-114)))
+            if letters.any() and (backdrop[letters] > 170).mean() > 0.20:
+                warnings.append(f"方案 {i+1} 的{label}下方偏亮，复核白字可读性，优先调整局部明暗")
+            if topper and np.any(letters & (np.asarray(topper.crop(box).getchannel("A")) > 64)):
+                warnings.append(f"方案 {i+1} 的挂件与{label}重叠，检查遮挡")
+        x = 360 * i
+        draw.text((x + 180, 30), f"方案 {i + 1}", font=load_font(20), fill="#422b24", anchor="mm")
+        card = _compose_open_packet_card(cover, topper, sender_name=short_name or "好友", greeting=greeting)
+        card = card.resize((330, 547), Image.Resampling.LANCZOS)
+        board.paste(card, (x + 15, 42), card)
+        if main_only:
+            continue
+        for j, message in enumerate(_bubble_messages(greeting)):
+            bubble = build_bubble_composite_canvas(cover, greeting=message, short_name=short_name)
+            if pendant:
+                bubble.alpha_composite(pendant, dest=BUBBLE_PENDANT_POS)
+            bubble = bubble.resize((316, 162), Image.Resampling.LANCZOS)
+            board.paste(bubble, (x + 22, 594 + 164 * j), bubble)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    board.save(output)
+    return warnings
 
 
 def render_open_packet_scene(
@@ -458,6 +544,24 @@ def _build_silver_phone_with_screen(screen_img: Image.Image, outer_w: int = 566,
     return comp
 
 
+def _story_video_still(path: Path | str) -> Image.Image:
+    """Use the opening frame of the actual story, including externally supplied videos."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise ValueError("预览故事视频需要 ffmpeg")
+    if not Path(path).is_file():
+        raise ValueError(f"找不到故事视频：{path}")
+    w, h = STORY_IMAGE_SIZE
+    result = subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:V:0", "-frames:v", "1",
+         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+         "-pix_fmt", "rgba", "-f", "rawvideo", "-"], capture_output=True,
+    )
+    if result.returncode or len(result.stdout) != w * h * 4:
+        raise ValueError(f"无法读取故事视频首帧：{path}")
+    return Image.frombytes("RGBA", (w, h), result.stdout)
+
+
 def generate_suite_preview_board(
     cover_path: Path | str,
     out_board_path: Path | str,
@@ -469,18 +573,16 @@ def generate_suite_preview_board(
     short_name: Optional[str] = None,
     chat_theme: Literal["light", "dark", "both"] = "both",
     bubble_crop_y_ratio: float = BUBBLE_COVER_DEFAULT_CROP_Y,
+    story_video_path: Optional[Path | str] = None,
 ) -> dict:
-    """
-    Generate commercial pure-white 3-in-1 hero presentation board (1680x1740):
-    - Left: Large breakout Open-Packet Card (main cover + cover pendant + 1:1 UI)
-    - Top-Right: Floating Chat Bubble (with top/bottom breakout pendant)
-    - Bottom-Right: Sleek bezel-less metallic silver smartphone (1:1 no-Dynamic-Island Cover Story)
-    Plus all individual scene PNGs (open / light & dark chat / story / story fold compare).
-    """
+    """Show the opening and chat views, plus a story only when supplied."""
     cover_im = load_rgba(cover_path)
-    cp_im = load_rgba(cover_pendant_path) if cover_pendant_path and Path(cover_pendant_path).exists() else None
-    bp_im = load_rgba(bubble_pendant_path) if bubble_pendant_path and Path(bubble_pendant_path).exists() else None
-    st_im = load_rgba(story_path) if story_path and Path(story_path).exists() else cover_im
+    cp_im = load_rgba(cover_pendant_path) if cover_pendant_path else None
+    bp_im = load_rgba(bubble_pendant_path) if bubble_pendant_path else None
+    if story_video_path:
+        st_im = _story_video_still(story_video_path)
+    else:
+        st_im = load_rgba(story_path) if story_path else None
 
     s_open = render_open_packet_scene(cover_im, cp_im, sender_name=sender_name, greeting=greeting)
     s_chat_light = render_chat_bubble_scene(
@@ -499,19 +601,6 @@ def generate_suite_preview_board(
         dark_mode=True,
         greeting=greeting,
     )
-    s_story = render_story_scene(
-        st_im,
-        short_name=short_name,
-        sender_name=sender_name,
-        greeting=greeting,
-    )
-    s_story_compare = render_story_fold_compare_scene(
-        st_im,
-        sender_name=sender_name,
-        greeting=greeting,
-        short_name=short_name,
-    )
-
     out_board = Path(out_board_path)
     out_board.parent.mkdir(parents=True, exist_ok=True)
     stem = out_board.stem
@@ -526,8 +615,12 @@ def generate_suite_preview_board(
     s_chat_light.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_file, optimize=True)
     if chat_theme in ("dark", "both"):
         s_chat_dark.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_dark_file, optimize=True)
-    s_story.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(story_file, optimize=True)
-    s_story_compare.convert("RGB").save(story_compare_file, optimize=True)
+    phone_scene = s_chat_light if chat_theme == "light" else s_chat_dark
+    if st_im is not None:
+        phone_scene = render_story_scene(st_im, short_name=short_name, sender_name=sender_name, greeting=greeting)
+        phone_scene.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(story_file, optimize=True)
+        compare = render_story_fold_compare_scene(st_im, sender_name=sender_name, greeting=greeting, short_name=short_name)
+        compare.convert("RGB").save(story_compare_file, optimize=True)
 
     # --- Hero 3-in-1 Pure-White Commercial Poster (1680 x 1740) ---
     board_w, board_h = 1680, 1740
@@ -563,7 +656,7 @@ def generate_suite_preview_board(
     board.alpha_composite(bub_scaled, dest=(1030, 102))
 
     # 3. Bottom-Right Sleek Silver Full-Screen Phone (566x1208 at (1054, 448), bottom-aligned y=1656)
-    phone_comp = _build_silver_phone_with_screen(s_story, outer_w=566, outer_h=1208)
+    phone_comp = _build_silver_phone_with_screen(phone_scene, outer_w=566, outer_h=1208)
     board.alpha_composite(phone_comp, dest=(1054 - 24, 448 - 24))
 
     board.convert("RGB").save(out_board, format="PNG", optimize=True)
@@ -571,9 +664,11 @@ def generate_suite_preview_board(
         "board": str(out_board),
         "open_scene": str(open_file),
         "chat_scene_light": str(chat_file),
-        "story_scene": str(story_file),
-        "story_fold_compare": str(story_compare_file),
     }
+    if st_im is not None:
+        res["story_scene"] = str(story_file)
+        res["story_fold_compare"] = str(story_compare_file)
+        res["story_source"] = str(story_video_path or story_path)
     if chat_theme in ("dark", "both"):
         res["chat_scene_dark"] = str(chat_dark_file)
     return res
@@ -593,7 +688,11 @@ def _load_dynamic_sources(
     cover_frames: list[Image.Image] = []
     pendant_frames: list[Image.Image] = []
 
-    if cover_video_path and Path(cover_video_path).exists() and ffmpeg_bin:
+    if cover_video_path:
+        if not Path(cover_video_path).is_file():
+            raise ValueError("找不到主封面视频，不能以静帧代替动态预览。")
+        if not ffmpeg_bin:
+            raise ValueError("动态主封面预览需要 ffmpeg。")
         v_dir = tmp / "vframes"
         v_dir.mkdir(exist_ok=True)
         subprocess.run(
@@ -612,19 +711,75 @@ def _load_dynamic_sources(
             check=True,
         )
         cover_frames = [load_rgba(p) for p in sorted(v_dir.glob("*.png"))]
+        if len(cover_frames) < 2:
+            raise ValueError("主封面视频未解出足够帧，无法核验动态。")
     elif cover_path and Path(cover_path).exists():
         cover_frames = [load_rgba(cover_path)]
     else:
         raise ValueError("必须提供 cover_path 或 cover_video_path 之一。")
 
-    if pendant_zip_path and Path(pendant_zip_path).exists():
+    if pendant_zip_path:
+        if not Path(pendant_zip_path).is_file():
+            raise ValueError("缺少动态封面挂件 ZIP，不能省略挂件预览。")
         p_dir = tmp / "pframes"
         extracted_pngs = safe_extract_zip(pendant_zip_path, p_dir, allowed_suffixes=(".png",))
+        if len(extracted_pngs) < 2:
+            raise ValueError("动态封面挂件缺少序列帧")
         pendant_frames = [load_rgba(p) for p in extracted_pngs[:max_frames]]
     elif static_pendant_path and Path(static_pendant_path).exists():
         pendant_frames = [load_rgba(static_pendant_path)]
 
     return cover_frames, pendant_frames
+
+
+def render_continuity(original: Path, still: Path, output: Path, video: Optional[Path] = None) -> dict:
+    """Compare actual cover media without hanging ornaments or bubble crops."""
+    panels = [("原画", load_rgba(original)), ("交付静帧", load_rgba(still))]
+    alerts = []
+
+    def sample(im):
+        return np.asarray(ImageOps.fit(im.convert("RGB"), (120, 160)), dtype=np.float32)
+
+    def changed(a, b):
+        # Ignore compression noise. Large differences call for inspection, not rejection.
+        return float(np.mean(np.max(np.abs(a - b), axis=2) > 32))
+
+    first = sample(panels[1][1])
+    if video:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ValueError("核对实际主图视频需要 ffmpeg")
+        # Preserve native timestamps/order and include the last frame up to 3s at 30fps.
+        data = subprocess.check_output([
+            ffmpeg, "-v", "error", "-i", str(video), "-an", "-vf", "scale=360:480",
+            "-vsync", "0", "-frames:v", "91", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+        ])
+        frames = np.frombuffer(data, np.uint8).reshape(-1, 480, 360, 3)
+        if not 2 <= len(frames) <= 90:
+            raise ValueError("请核对视频时长与帧率后重新导出")
+        first = sample(Image.fromarray(frames[0]))
+        if changed(first, sample(panels[1][1])) > 0.03:
+            alerts.append("视频首帧与交付静帧差异明显，复核气泡与开场衔接")
+        differences = [np.abs(sample(Image.fromarray(frame)) - first).mean() for frame in frames]
+        if max(differences) < 0.5:
+            alerts.append("主图视频变化很小，核对动作是否可见，挂件变化不计入主图")
+        peak = int(np.argmax(differences))
+        for label, idx in [("视频首帧", 0), ("变化最大", peak), ("末帧", len(frames)-1)]:
+            panels.append((f"{label} · {idx+1}", Image.fromarray(frames[idx])))
+    if changed(sample(panels[0][1]), first) > 0.12:
+        alerts.append("原画与成片差异明显，复核主体位置、比例、光色和环境保留情况")
+
+    board = Image.new("RGB", (300 * len(panels), 930), "#f2f1ee")
+    draw = ImageDraw.Draw(board)
+    for i, (label, im) in enumerate(panels):
+        x = i * 300
+        draw.text((x + 150, 24), label, font=load_font(18), anchor="mm", fill="#422b24")
+        board.paste(ImageOps.fit(im.convert("RGB"), (276, 368)), (x + 12, 48))
+        card = _compose_open_packet_card(im).resize((294, 488), Image.Resampling.LANCZOS)
+        board.paste(card, (x + 3, 426), card)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    board.save(output)
+    return {"board": str(output), "warnings": alerts, "visual_review_required": True}
 
 
 def render_animated_open_preview_gif(
@@ -635,7 +790,7 @@ def render_animated_open_preview_gif(
     static_pendant_path: Optional[Path | str] = None,
     sender_name: Optional[str] = None,
     greeting: Optional[str] = None,
-    max_frames: int = 48,
+    max_frames: int = 72,
 ) -> dict:
     """Generate an animated GIF preview showing dynamic video cover + 24fps pendant in genuine WeChat UI."""
     out_gif = Path(out_gif_path)

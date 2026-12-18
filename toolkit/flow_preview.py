@@ -1103,6 +1103,11 @@ def render_full_flow_preview_mp4(
         story_path = story_path or discovered.get("story")
         story_video_path = story_video_path or discovered.get("story_video")
 
+    for source in (cover_path, cover_video_path, cover_pendant_path, pendant_zip_path,
+                   bubble_pendant_path, story_video_path or story_path):
+        if source and not Path(source).is_file():
+            raise ValueError(f"找不到预览素材：{source}")
+
     if not cover_path and not cover_video_path:
         raise ValueError("必须至少提供 cover_path、cover_video_path 或包含有效素材的 source_dir。")
 
@@ -1242,10 +1247,8 @@ def render_full_flow_preview_mp4(
         elif has_story_image:
             st_full = load_rgba(story_path)  # type: ignore[arg-type]
             story_frames = [ImageOps.fit(st_full, (story_w, story_h_full), method=Image.Resampling.LANCZOS)]
-        else:
-            story_frames = [
-                ImageOps.fit(cover_static_full, (story_w, story_h_full), method=Image.Resampling.LANCZOS)
-            ]
+        if has_story and not story_frames:
+            raise ValueError("无法读取故事画面")
 
         has_audio = story_audio_arr is not None and len(story_audio_arr) > 0
 
@@ -1354,6 +1357,10 @@ def render_full_flow_preview_mp4(
         gold_rim_rgb = np.array([232.0, 200.0, 140.0], dtype=np.float32)
 
         def compose_detail_screen(t_global: float) -> tuple[Image.Image, bool]:
+            if not has_story:
+                page = Image.new("RGBA", (scr_w, scr_h), "white")
+                page.alpha_composite(detail_lower_scaled, dest=(0, int(scr_h * 0.18)))
+                return page, True
             t_story = max(0.0, t_global - t3_split_end)
             if t_global <= t4_hold_end:
                 expand_p = 0.0

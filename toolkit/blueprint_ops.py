@@ -1,5 +1,5 @@
 """
-v2.1.0 Interactive Creation Blueprint Engine & Anti-Tear Compatibility Matrix.
+Interactive Creation Blueprint Engine & Anti-Tear Compatibility Matrix.
 
 Provides the orthogonal 2-axis visual taxonomy (Aesthetic Temperament x Visual Craft),
 plus motion/audio/layout choices, cross-agent wizard catalog export, deterministic
@@ -9,7 +9,11 @@ anti-tear & compliance guardrails, and runnable CLI pipeline synthesis.
 from __future__ import annotations
 
 import shlex
+
 from typing import Any, Optional
+
+from . import __version__
+from .art_direction import cover_extension
 
 from .audio_ops import AUDIO_STYLE_CHOICES
 from .motion_ops import (
@@ -58,6 +62,8 @@ AUDIO_MODE_CHOICES: tuple[str, ...] = (
 )
 
 COVER_COMPOSITION_CHOICES: tuple[str, ...] = (
+    "open",
+    "hero",
     "golden_window",
     "open_button_interact",
     "minimal_zen",
@@ -92,6 +98,7 @@ STORY_MODE_CHOICES: tuple[str, ...] = (
 )
 
 ENTITY_TYPE_CHOICES: tuple[str, ...] = (
+    "individual_business",
     "personal",
     "enterprise",
 )
@@ -193,7 +200,7 @@ CRAFT_CATALOG: dict[str, dict[str, str]] = {
 
 MOTION_TIER_CATALOG: dict[str, dict[str, str]] = {
     "full_dynamic": {
-        "label": "全动态高冲击",
+        "label": "主体动态",
         "summary": "动态主封面 MP4 + 24fps 动态破框挂件 ZIP + 有声故事视频（最高吸睛度）",
     },
     "light_dynamic": {
@@ -226,9 +233,14 @@ AUDIO_MODE_CATALOG: dict[str, dict[str, str]] = {
 }
 
 COMPOSITION_CATALOG: dict[str, dict[str, str]] = {
+    "open": {"label": "自由构图", "summary": "依本次场景组织画面"},
+    "hero": {
+        "label": "主角近景",
+        "summary": "先验收静帧的情绪表达、动势与层次，再看聊天气泡",
+    },
     "golden_window": {
-        "label": "双端满幅黄金窗构图（推荐）",
-        "summary": "单一统一透视满幅呈现，把头脸与动作重心铺进聊天气泡右侧黄金窗 x=60%–97%, y=36.8%–63.7%",
+        "label": "右窗联动（仅指定时）",
+        "summary": "保留主图动势，仅让自然延伸的细节进入右侧透窗",
     },
     "open_button_interact": {
         "label": "借位「開」按钮机关构图",
@@ -258,8 +270,8 @@ PENDANT_LAYOUT_CATALOG: dict[str, dict[str, str]] = {
         "summary": "祥云/羽翼/花蔓同时跨过顶部与左右侧接力主封面，在红盖 y=1202 上方优雅收束",
     },
     "top_center": {
-        "label": "顶部跨坐扒边挂件（prep-pendant top_center）",
-        "summary": "萌宠/小物件独立跨坐卡片顶边中段，向上探出 y=114 达 40–90px",
+        "label": "顶部挂件（prep-pendant top_center）",
+        "summary": "独立元素跨过卡片顶边中段，向上探出 y=114 达 40–90px",
     },
     "wings_wrap": {
         "label": "对称双翼包角（prep-pendant wings_wrap）",
@@ -285,8 +297,8 @@ BUBBLE_LAYOUT_CATALOG: dict[str, dict[str, str]] = {
         "summary": "先反推 480x384 对齐底版，再顺着气泡右侧透出窗向上下生长一体装饰",
     },
     "top_badge": {
-        "label": "顶部迷你独立徽章（bubble_top）",
-        "summary": "1:1 紧凑角饰/萌态小徽章稳跨气泡顶边 y=60，清爽百搭不抢戏",
+        "label": "顶部气泡挂件（bubble_top）",
+        "summary": "独立装饰跨顶边，不能依赖底图补全",
     },
     "through": {
         "label": "单图上下贯通破框（bubble_through）",
@@ -294,7 +306,7 @@ BUBBLE_LAYOUT_CATALOG: dict[str, dict[str, str]] = {
     },
     "wrap_pair": {
         "label": "上下双配件成对破框（bubble_wrap）",
-        "summary": "顶部小饰件 + 底部小底座成对呼应气泡上下边沿",
+        "summary": "上下两件各自完整，移除底图后仍然成立",
     },
     "none": {
         "label": "不做气泡挂件",
@@ -326,6 +338,10 @@ STORY_MODE_CATALOG: dict[str, dict[str, str]] = {
 }
 
 ENTITY_TYPE_CATALOG: dict[str, dict[str, str]] = {
+    "individual_business": {
+        "label": "个体户",
+        "summary": "名称请与所用公众号或视频号的平台名称保持一致。",
+    },
     "personal": {
         "label": "个人创作者主体",
         "summary": "需公众号/视频号有效粉 >=100 或绑定表情下载 >=200；故事跳转受限，严禁画假按钮/二维码",
@@ -341,11 +357,11 @@ ENTITY_TYPE_CATALOG: dict[str, dict[str, str]] = {
 # ============================================================================
 
 _ANTI_TEAR_MOTION_MATRIX: dict[str, tuple[str, ...]] = {
-    "top_relay": ("ribbon_wave", "halo_breath", "sparkle_breathe", "firework_burst", "gold_explosion"),
+    "top_relay": ("plain_wave", "ribbon_wave", "halo_breath", "sparkle_breathe", "firework_burst", "gold_explosion"),
     "full_wrap_relay": ("halo_breath", "sparkle_breathe", "firework_burst", "gold_explosion"),
     "firework_burst": ("firework_burst",),
     "wings_wrap": ("wing_flap", "halo_breath", "sparkle_breathe", "gold_explosion"),
-    "three_sided_modular": ("ribbon_wave", "halo_breath", "sparkle_breathe", "gold_explosion", "float_sparkle"),
+    "three_sided_modular": ("plain_wave", "ribbon_wave", "halo_breath", "sparkle_breathe", "gold_explosion", "float_sparkle"),
     "top_center": (
         "bounce_peek",
         "float_sparkle",
@@ -380,8 +396,8 @@ def get_allowed_pendant_motions(pendant_layout: str) -> tuple[str, ...]:
 def infer_prompt_style(
     aesthetic: str,
     craft: str,
-    composition: str = "golden_window",
-    pendant_layout: str = "top_relay",
+    composition: str = "open",
+    pendant_layout: str = "three_sided_modular",
 ) -> str:
     """Map orthogonal (aesthetic x craft) + structural choices to the best prompts preset."""
     if aesthetic not in AESTHETIC_CHOICES:
@@ -429,7 +445,7 @@ def infer_default_audio_style(aesthetic: str, craft: str) -> str:
         return "cinematic_chime"
     if aesthetic == "playful_creative":
         return "festive_pop"
-    return "guofeng_lucky"
+    return "cinematic_chime"
 
 
 def _infer_default_cover_preset(
@@ -442,6 +458,8 @@ def _infer_default_cover_preset(
         return "firework_blast"
     if pendant_layout == "wings_wrap":
         return "angel_radiance"
+    if aesthetic == "open":
+        return "ambient_light"
     if aesthetic == "cyber_edm":
         return "firework_blast" if motion_tier == "full_dynamic" else "firework_glow"
     if craft == "render_3d":
@@ -464,7 +482,7 @@ def _infer_default_living_params(aesthetic: str, craft: str) -> tuple[str, str]:
         return "float_breath", "warm_gold"
     if aesthetic in ("cute_healing", "playful_creative"):
         return "wiggle_bounce", "studio_rim"
-    return "wiggle_bounce", "studio_rim" if craft == "render_3d" else "warm_gold"
+    return "float_breath", "none"
 
 
 def _infer_default_pendant_motion(pendant_layout: str, aesthetic: str, motion_tier: str) -> str:
@@ -478,34 +496,32 @@ def _infer_default_pendant_motion(pendant_layout: str, aesthetic: str, motion_ti
     if pendant_layout == "top_center":
         if aesthetic in ("cute_healing", "playful_creative"):
             return "bounce_peek"
-        return "float_sparkle"
+        return "float" if aesthetic == "open" else "float_sparkle"
     if pendant_layout == "three_sided_modular":
-        return "halo_breath" if motion_tier == "light_dynamic" else "ribbon_wave"
+        return "plain_wave"
     if pendant_layout == "top_relay":
-        return "halo_breath" if motion_tier == "light_dynamic" else "ribbon_wave"
+        return "plain_wave"
     if pendant_layout == "full_wrap_relay":
         return "halo_breath" if motion_tier == "light_dynamic" else "sparkle_breathe"
     return allowed[0]
 
 
 def get_wizard_options_catalog() -> dict[str, Any]:
-    """Return the complete structured option tree for Step 0..3 interactive wizards."""
+    """Developer catalog for legacy integrations. Use dialog for user prompts."""
     return {
-        "version": "2.1.0",
+        "version": __version__,
         "orthogonal_axes": {
             "axis_a_aesthetic": AESTHETIC_CATALOG,
             "axis_b_craft": CRAFT_CATALOG,
         },
         "step_0_context": {
-            "entity_type": ENTITY_TYPE_CATALOG,
+            "entity_type": {"individual_business": ENTITY_TYPE_CATALOG["individual_business"]},
             "required_inputs": [
-                "mascot (主体/角色与动作描述)",
-                "theme (节日或品牌主题)",
-                "short_name (封面简称 <= 8 字)",
-                "greeting (红包祝福语)",
+                "theme (主题或参考图，已有则跳过)",
             ],
+            "before_submission": ["short_name (与所用公众号或视频号名称一致，最多8字)"],
             "optional_inputs": [
-                "reference_images (参考图/IP照/Logo路径，提供则锁定画风并启用 A1 视觉定妆锚点)",
+                "reference_images (参考图/IP照/Logo路径，按用户指定范围使用)",
                 "story_desc (封面故事描述 <= 40 字)",
             ],
         },
@@ -532,7 +548,6 @@ def get_wizard_options_catalog() -> dict[str, Any]:
             "cover_video_presets": list(QUICK_VIDEO_PRESET_CHOICES),
             "living_motions": list(LIVING_MOTION_CHOICES),
             "living_lightings": list(LIVING_LIGHTING_CHOICES),
-            "audio_styles": list(AUDIO_STYLE_CHOICES),
         },
     }
 
@@ -555,34 +570,33 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
 
     eff = bp["effective"]
     meta = bp["meta"]
-    prompt_style = bp["prompt_style"]
-    has_ref = bool(meta["reference_images"])
 
+    ui = f" --greeting {_q(meta['greeting'])}"
+    if meta["short_name"]:
+        ui += f" --short-name {_q(meta['short_name'])}"
     commands: list[dict[str, str]] = [
         {
             "step": "Stage 2.1",
             "title": "导出 2026 官方安全区对齐垫图（可选）",
             "command": f"uv run scripts/hb.py guides --out-dir {_q(work_dir + '/guides')}",
-            "note": "含主封面气泡右透窗与双幕五段式故事参考线。",
+            "note": "含主封面安全区与故事参考线。",
         },
         {
-            "step": "Stage 2.2",
-            "title": "生成 2.1 双轴定制防 UI 污染分层提示词",
+            "step": "Main",
+            "title": "独立验收主图，先不显示气泡",
+            "command": (f"uv run scripts/hb.py compare {_q(raw_dir + '/A1.png')} "
+                        f"--main-only{ui} --out {_q(preview_dir + '/main.png')}"),
+            "note": "先看实际成像。主图不成立时保留首稿，针对问题另出候选，并排选优后才进入气泡适配。",
+        },
+        {
+            "step": "Stage 2.3",
+            "title": "主图优先，同图检查短长两种文案",
             "command": (
-                f"uv run scripts/hb.py prompts "
-                f"--mascot {_q(meta['mascot'])} "
-                f"--theme {_q(meta['theme'])} "
-                f"--style {_q(prompt_style)} "
-                f"--aesthetic {_q(eff['aesthetic'])} "
-                f"--craft {_q(eff['craft'])} "
-                f"--composition {_q(eff['composition'])} "
-                f"--pendant-layout {_q(eff['pendant_layout'])} "
-                f"--bubble-layout {_q(eff['bubble_layout'])} "
-                f"--story-mode {_q(eff['story_mode'])}"
-                + (" --has-reference" if has_ref else "")
-                + f" --save {_q(work_dir + '/prompts.md')}"
+                f"uv run scripts/hb.py compare {_q(raw_dir + '/A1.png')} "
+                f"--out {_q(preview_dir + '/compare.png')}"
+                + ui
             ),
-            "note": "先出主视觉定妆图 A1（有参考图时附参考图）给用户确认定型，再串行出图。",
+            "note": "仅内部自检，不在此处弹窗。主图未达标先重做动作与层次。主图通过后只优化局部，气泡改善不能抵消主图退步。",
         },
     ]
 
@@ -607,7 +621,7 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                     f"--bg-mode auto --layout {relay_flag} "
                     f"--save-master-fg --out-dir {_q(build_dir)} --prefix my"
                 ),
-                "note": "同步输出对齐的 1053x1746 前景母版供气泡直裁延续破框使用。",
+                "note": "保留对齐前景母版，不改变定稿构图。",
             }
         )
     elif pendant_layout == "three_sided_modular":
@@ -674,57 +688,8 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
         )
 
     # Stage 3.2: Bubble Pendant
-    if bubble_layout == "breakout_dual":
-        fg_source = (
-            f"{build_dir}/my_fg_master_1053x1746.png"
-            if pendant_layout in ("top_relay", "full_wrap_relay")
-            else f"{raw_dir}/cover_fg.png"
-        )
-        commands.append(
-            {
-                "step": "Stage 3.2",
-                "title": "右侧黄金窗直裁延续气泡双破框（bubble-breakout）",
-                "command": (
-                    f"uv run scripts/hb.py bubble-breakout "
-                    f"{_q(fg_source)} {_q(build_dir + '/my_bubble_pendant.png')} "
-                    f"--bg-mode auto --cover {_q(build_dir + '/my_cover.jpg')} "
-                    f"--greeting {_q(meta['greeting'])} --short-name {_q(meta['short_name'])}"
-                ),
-                "note": "按 2x 实机坐标投影并锁死 y=60/y=324 余弦渐隐；如满幅全身需叠加底饰可追加 --bottom-overlay。",
-            }
-        )
-    elif bubble_layout == "link_guide":
-        commands.append(
-            {
-                "step": "Stage 3.2a",
-                "title": "生成 480x384 气泡联动对齐底版",
-                "command": (
-                    f"uv run scripts/hb.py bubble-link-guide "
-                    f"{_q(build_dir + '/my_cover.jpg')} --out-dir {_q(build_dir)} --prefix my "
-                    f"--greeting {_q(meta['greeting'])} --short-name {_q(meta['short_name'])}"
-                ),
-                "note": "沿底版右透窗顺势生长顶部与底部破框元素。",
-            }
-        )
-        commands.append(
-            {
-                "step": "Stage 3.2b",
-                "title": "导出气泡一体穿框联动挂件",
-                "command": (
-                    f"uv run scripts/hb.py prep-pendant "
-                    f"{_q(raw_dir + '/bubble_linked.png')} {_q(build_dir + '/my_bubble_pendant.png')} "
-                    f"--type bubble --bg-mode auto --layout bubble_linked --cover {_q(build_dir + '/my_cover.jpg')}"
-                ),
-                "note": "自动清零 y=96..312 气泡禁区并柔化接缝。",
-            }
-        )
-    elif bubble_layout in ("top_badge", "through", "wrap_pair"):
-        layout_map = {
-            "top_badge": "bubble_top",
-            "through": "bubble_through",
-            "wrap_pair": "bubble_wrap",
-        }
-        b_layout = layout_map[bubble_layout]
+    if bubble_layout in ("top_badge", "wrap_pair"):
+        b_layout = "bubble_wrap" if bubble_layout == "wrap_pair" else "bubble_top"
         extra = f" --bottom {_q(raw_dir + '/bubble_bottom.png')}" if bubble_layout == "wrap_pair" else ""
         commands.append(
             {
@@ -733,48 +698,15 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                 "command": (
                     f"uv run scripts/hb.py prep-pendant "
                     f"{_q(raw_dir + '/bubble_raw.png')} {_q(build_dir + '/my_bubble_pendant.png')} "
-                    f"--type bubble --bg-mode auto --layout {b_layout}{extra}"
+                    f"--type bubble --bg-mode auto --layout {b_layout}{extra} --cover {_q(build_dir + '/my_cover.jpg')}"
                 ),
                 "note": "自动拦截扁条裁切并确保浅/深聊天背景边缘干净。",
             }
         )
 
-    # Stage 3.3: Cover Story
-    if story_mode in ("dual_scene_video", "dual_scene_image", "gallery_images"):
-        commands.append(
-            {
-                "step": "Stage 3.3a",
-                "title": "导出无黑框双幕封面故事静图（750x1250 <=300KB）",
-                "command": f"uv run scripts/hb.py export-story {_q(raw_dir + '/story.png')} {_q(build_dir + '/my_story.jpg')} --fit-mode auto",
-                "note": "遵守 0–19.7% 下拉彩蛋、26–30% 头顶与 32–48% 眼嘴避让 ⌄ 胶囊规范。",
-            }
-        )
-    if story_mode in ("dual_scene_video", "brand_story_video"):
-        if story_mode == "brand_story_video":
-            commands.append(
-                {
-                    "step": "Stage 3.3b",
-                    "title": "转码品牌/IP 封面故事视频为微信合规 MP4",
-                    "command": f"uv run scripts/hb.py transcode-video {_q(raw_dir + '/story_raw.mp4')} {_q(build_dir + '/my_story_video.mp4')} --mode story --fit-mode auto",
-                    "note": "严禁截屏、鼠标手、播放键、进度条、指引箭头及假按钮。",
-                }
-            )
-        else:
-            commands.append(
-                {
-                    "step": "Stage 3.3b",
-                    "title": "生成封面故事动态视频 MP4（或转码可灵/即梦故事视频）",
-                    "command": (
-                        f"uv run scripts/hb.py quick-video {_q(build_dir + '/my_story.jpg')} {_q(build_dir + '/my_story_video.mp4')} "
-                        f"--mode story --preset {_q(eff['cover_preset'] or 'gold_sweep')} --duration 3.0"
-                    ),
-                    "note": "若有外部 AI 生成的 3:5 故事视频，可改用 `transcode-video <原视频.mp4> ... --mode story`。",
-                }
-            )
-
     # Stage 3.4: Motion Engine
     if motion_tier != "static_pure":
-        if pendant_layout == "firework_burst":
+        if pendant_layout == "firework_burst" and cover_engine != "living_cover":
             commands.append(
                 {
                     "step": "Stage 3.4a",
@@ -795,20 +727,35 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                 }
             )
         elif cover_engine == "living_cover":
+            relay = pendant_layout in ("top_relay", "full_wrap_relay")
+            bg = build_dir + "/my_cover.jpg" if relay else raw_dir + "/cover_bg.png"
+            subject = raw_dir + ("/subject_3d.png" if eff["craft"] == "render_3d" else "/subject.png")
+            flags = " --no-ribbons --no-stardust" if eff["living_lighting"] == "none" else ""
+            if relay:
+                flags += " --no-parallax"
+            flags += " --aligned"
             commands.append(
                 {
                     "step": "Stage 3.4a",
-                    "title": "3D 双层分离光学抠图 + 轮廓光 + 整机弹性动效 MP4",
+                    "title": "主封面分层主体运动 MP4",
                     "command": (
                         f"uv run scripts/hb.py living-cover "
-                        f"--bg {_q(raw_dir + '/cover_bg.png')} --subject {_q(raw_dir + '/subject_3d.png')} "
+                        f"--bg {_q(bg)} --subject {_q(subject)} "
                         f"--out {_q(build_dir + '/my_cover_video.mp4')} --static-out {_q(build_dir + '/my_cover.jpg')} "
-                        f"--motion {_q(eff['living_motion'])} --lighting {_q(eff['living_lighting'])} --duration 3.0"
+                        f"--motion {_q(eff['living_motion'])} --lighting {_q(eff['living_lighting'])} --duration 2.0{flags}"
                     ),
-                    "note": "第 0 帧严格端正居中并同步导出静态封面。",
+                    "note": "用定稿拆出干净背景和独立主体，接缝装饰留在底层。整层运动不等同于表情动作，复杂动作需用原生视频。",
                 }
             )
-            if pendant_layout != "none":
+            if pendant_layout == "firework_burst":
+                commands.append({
+                    "step": "Stage 3.4b",
+                    "title": "独立烟花挂件",
+                    "command": (f"uv run scripts/hb.py animate-pendant none {_q(build_dir + '/my_pendant_seq.zip')} "
+                                f"--motion firework_burst --frames 48 --static-out {_q(build_dir + '/my_cover_pendant.png')}"),
+                    "note": "烟花只负责挂件。",
+                })
+            elif pendant_layout != "none":
                 commands.append(
                     {
                         "step": "Stage 3.4b",
@@ -849,12 +796,105 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                 }
             )
 
+    if cover_engine == "living_cover":
+        # The first video frame supplies the still. Generate it before bubble projection.
+        commands = [c for c in commands if "hb.py export-cover " not in c["command"]]
+        video_step = next(c for c in commands if "hb.py living-cover " in c["command"])
+        commands.remove(video_step)
+        idx = next(i for i, c in enumerate(commands) if c["step"] == "Stage 2.3") + 1
+        if pendant_layout in ("top_relay", "full_wrap_relay"):
+            idx += 1
+        commands.insert(idx, video_step)
+
+    dynamic = motion_tier != "static_pure"
+    proof = ["uv run scripts/hb.py compare", _q(build_dir + "/my_cover.jpg")]
+    required_assets = ["cover_video" if dynamic else "cover"]
+    video_story = story_mode in ("dual_scene_video", "brand_story_video")
+    if story_mode != "none":
+        required_assets.append("story_video" if video_story else "story_image")
+    sides = pendant_layout in ("three_sided_modular", "full_wrap_relay", "wings_wrap", "firework_burst")
+    side_flag = " --require-three-sides" if sides else ""
+    if sides:
+        proof.append("--require-three-sides")
+    if dynamic:
+        proof.extend(["--video", _q(build_dir + "/my_cover_video.mp4")])
+    if pendant_layout != "none":
+        proof.extend(["--cover-pendant", _q(build_dir + "/my_cover_pendant.png")])
+        if dynamic:
+            proof.extend(["--pendant-zip", _q(build_dir + "/my_pendant_seq.zip")])
+        required_assets.append("cover_pendant_seq" if dynamic else "cover_pendant")
+    if bubble_layout != "none":
+        proof.extend(["--bubble-pendant", _q(build_dir + "/my_bubble_pendant.png")])
+        required_assets.append("bubble_pendant")
+        if bubble_layout == "wrap_pair":
+            proof.append("--require-bubble-pair")
+    proof.append(ui.strip())
+    proof.extend(["--out", _q(preview_dir + "/review.png")])
+    if bubble_layout != "none":
+        commands.append({
+            "step": "BubbleCheck",
+            "title": "独立看气泡挂件，再检查合成",
+            "command": (f"uv run scripts/hb.py bubble-check {_q(build_dir + '/my_cover.jpg')} "
+                        f"{_q(build_dir + '/my_bubble_pendant.png')} --out {_q(preview_dir + '/bubble_check.png')}"
+                        + (" --pair" if bubble_layout == "wrap_pair" else "")
+                        + ui),
+            "note": "必须打开看图。单层需独立完整，叠加不能出现重复部位或错接。有问题只重做气泡装饰。",
+        })
+    commands.append({
+        "step": "Continuity",
+        "title": "核对原画、交付静帧及实际视频",
+        "command": (f"uv run scripts/hb.py continuity {_q(raw_dir + '/A1.png')} "
+                    f"{_q(build_dir + '/my_cover.jpg')} --out {_q(preview_dir + '/continuity.png')}"
+                    + (f" --video {_q(build_dir + '/my_cover_video.mp4')}" if dynamic else "")),
+        "note": "查看原图和模拟界面。处理差异提醒，播放核对设计动作。变化最大帧可能只是光效。",
+    })
+    commands.append({
+        "step": "Review",
+        "title": "第二轮确认：展示全部已选挂件的合成效果",
+        "command": " ".join(proof),
+        "note": ("先播放 review.gif，再展示 review.png。" if dynamic else "展示 review.png。")
+                + "确认所有已选挂件可见后弹窗，用户满意后再做故事和打包。",
+    })
+
+    # Stage 3.3: Cover Story
+    if story_mode in ("dual_scene_video", "dual_scene_image", "gallery_images"):
+        commands.append(
+            {
+                "step": "Stage 3.3a",
+                "title": "导出无黑框双幕封面故事静图（750x1250 <=300KB）",
+                "command": f"uv run scripts/hb.py export-story {_q(raw_dir + '/story.png')} {_q(build_dir + '/my_story.jpg')} --fit-mode auto",
+                "note": "遵守 0–19.7% 下拉彩蛋、26–30% 头顶与 32–48% 眼嘴避让 ⌄ 胶囊规范。",
+            }
+        )
+    if story_mode in ("dual_scene_video", "brand_story_video"):
+        if story_mode == "brand_story_video":
+            commands.append(
+                {
+                    "step": "Stage 3.3b",
+                    "title": "转码品牌/IP 封面故事视频为微信合规 MP4",
+                    "command": f"uv run scripts/hb.py transcode-video {_q(raw_dir + '/story_raw.mp4')} {_q(build_dir + '/my_story_video.mp4')} --mode story --fit-mode auto" + (" --mute" if audio_mode == "silent" else ""),
+                    "note": "严禁截屏、鼠标手、播放键、进度条、指引箭头及假按钮。",
+                }
+            )
+        else:
+            commands.append(
+                {
+                    "step": "Stage 3.3b",
+                    "title": "生成封面故事动态视频 MP4（或转码可灵/即梦故事视频）",
+                    "command": (
+                        f"uv run scripts/hb.py quick-video {_q(build_dir + '/my_story.jpg')} {_q(build_dir + '/my_story_video.mp4')} "
+                        f"--mode story --preset {_q(eff['cover_preset'] or 'ambient_light')} --duration 3.0"
+                    ),
+                    "note": "若有外部 AI 生成的 3:5 故事视频，可改用 `transcode-video <原视频.mp4> ... --mode story`。",
+                }
+            )
+
     # Stage 3.5: Story Audio
     if audio_mode == "auto_synth" and story_mode in ("dual_scene_video", "brand_story_video"):
         commands.append(
             {
                 "step": "Stage 3.5",
-                "title": f"合成零版权原创配乐 + 自动卡点并混入故事 MP4（{eff['audio_style']}）",
+                "title": f"合成故事配乐 + 自动卡点并混入故事 MP4（{eff['audio_style']}）",
                 "command": (
                     f"uv run scripts/hb.py story-audio "
                     f"{_q(build_dir + '/my_story_video.mp4')} {_q(build_dir + '/my_story_video.mp4')} "
@@ -890,10 +930,11 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
         preview_parts.append(f"--cover-pendant {_q(build_dir + '/my_cover_pendant.png')}")
     if bubble_layout != "none":
         preview_parts.append(f"--bubble-pendant {_q(build_dir + '/my_bubble_pendant.png')}")
-    if story_mode in ("dual_scene_video", "dual_scene_image", "gallery_images"):
+    if story_mode in ("dual_scene_image", "gallery_images"):
         preview_parts.append(f"--story {_q(build_dir + '/my_story.jpg')}")
     preview_parts.extend(
         [
+            f"--sender {_q(meta['short_name'] or '好友')}",
             f"--greeting {_q(meta['greeting'])}",
             f"--short-name {_q(meta['short_name'])}",
             "--chat-theme both",
@@ -913,37 +954,32 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
     commands.append(
         {
             "step": "Stage 3.6",
-            "title": "生成 1:1 iOS 实机预览看板与 8 项视觉验收素材",
+            "title": "按约定模块生成本地模拟预览",
             "command": " ".join(preview_parts),
-            "note": "必须亲自看图/抽帧验收顶部文字、「開」位、深浅气泡、挂件 PNG 与故事折叠对比图。",
+            "note": ("先展示 live_open.gif 或 live_open_1080p.mp4，播放核对主体动作、循环和气泡。"
+                     if motion_tier != "static_pure" else "检查拆红包页与气泡。"),
         }
     )
 
-    if motion_tier != "static_pure":
-        commands.append(
-            {
-                "step": "Stage 3.6b",
-                "title": "（可选）单独输出全流程 6 幕真机演示视频",
-                "command": (
-                    f"uv run scripts/hb.py preview-flow "
-                    f"--source-dir {_q(build_dir)} --out {_q(preview_dir + '/full_flow_phone.mp4')} "
-                    f"--short-name {_q(meta['short_name'])} --preset review --frame screen"
-                ),
-                "note": "仅存放于 preview/ 用于验收效果，绝不可误上传为封面故事。",
-            }
-        )
-
     # Stage 4: Gate 2 Validate
+    if not meta["short_name"] or bp["compliance_errors"]:
+        return commands
+    requirements = side_flag + " --exact-assets" + "".join(f" --require-asset {kind}" for kind in required_assets)
+    if bubble_layout == "wrap_pair":
+        requirements += " --require-bubble-pair"
+    if video_story:
+        requirements += " --story-audio " + ("silent" if audio_mode == "silent" else "required")
     val_cmd = (
         f"uv run scripts/hb.py validate {_q(build_dir)} "
         f"--short-name {_q(meta['short_name'])}"
         + (f" --story-desc {_q(meta['story_desc'])}" if meta["story_desc"] else "")
+        + requirements
         + f" --report-out {_q(preview_dir + '/preflight_report.md')}"
     )
     commands.append(
         {
             "step": "Stage 4",
-            "title": "Gate 2 提审前全量官方硬性体检",
+            "title": "提审前本地规格与文本检查",
             "command": val_cmd,
             "note": "all_passed 必须为 true，存在任意红灯项时阻断打包并按提示修复。",
         }
@@ -956,7 +992,9 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
         f"--source-dir {_q(build_dir)} --out-dir {_q(dist_dir)} "
         f"--account {_q(meta['short_name'])} --title {_q(meta['theme'])}"
         + (f" --story-desc {_q(meta['story_desc'])}" if meta["story_desc"] else "")
+        + requirements
         + f" --prefer {prefer_flag}"
+        + (" --require-cover-video" if dynamic else "")
     )
     commands.append(
         {
@@ -973,20 +1011,27 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
 def resolve_blueprint(
     *,
     mascot: str,
-    theme: str = "新春招财国潮喜庆",
-    short_name: str = "三看封面",
+    theme: str = "主题创作",
+    emotion: str = "",
+    style_brief: str = "",
+    short_name: str = "",
     greeting: str = "恭喜发财，大吉大利",
     story_desc: str = "",
-    entity_type: str = "personal",
-    aesthetic: str = "guofeng",
-    craft: str = "illustration_2d",
+    entity_type: str = "individual_business",
+    detail: str = "",
+    story_beat: str = "",
+    scene: str = "",
+    movement: str = "",
+    extension: str = "",
+    aesthetic: str = "open",
+    craft: str = "open",
     motion_tier: str = "full_dynamic",
     audio_mode: str = "auto_synth",
     audio_style: Optional[str] = None,
     custom_audio: Optional[str] = None,
-    composition: str = "golden_window",
-    pendant_layout: str = "top_relay",
-    bubble_layout: str = "breakout_dual",
+    composition: str = "open",
+    pendant_layout: str = "three_sided_modular",
+    bubble_layout: str = "top_badge",
     story_mode: str = "dual_scene_video",
     pendant_motion: Optional[str] = None,
     cover_preset: Optional[str] = None,
@@ -998,8 +1043,8 @@ def resolve_blueprint(
 ) -> dict[str, Any]:
     """Validate wizard selections, apply anti-tear & compliance guardrails, and emit a deterministic blueprint."""
     _validate_choice("entity_type", entity_type, ENTITY_TYPE_CHOICES)
-    _validate_choice("aesthetic", aesthetic, AESTHETIC_CHOICES)
-    _validate_choice("craft", craft, CRAFT_CHOICES)
+    _validate_choice("aesthetic", aesthetic, (*AESTHETIC_CHOICES, "open"))
+    _validate_choice("craft", craft, (*CRAFT_CHOICES, "open"))
     _validate_choice("motion_tier", motion_tier, MOTION_TIER_CHOICES)
     _validate_choice("audio_mode", audio_mode, AUDIO_MODE_CHOICES)
     _validate_choice("composition", composition, COVER_COMPOSITION_CHOICES)
@@ -1023,15 +1068,22 @@ def resolve_blueprint(
     synergy_notes: list[str] = []
 
     eff_story_mode = story_mode
-    eff_audio_mode = audio_mode
+    eff_audio_mode = "custom_audio" if custom_audio and audio_mode == "auto_synth" else audio_mode
     eff_pendant_motion: Optional[str] = pendant_motion
     eff_cover_preset: Optional[str] = cover_preset
     eff_living_motion: Optional[str] = None
     eff_living_lighting: Optional[str] = None
     eff_audio_style: Optional[str] = None
 
+    # An original direction supersedes inherited aesthetic presets, including auto effects.
+    input_aesthetic, input_craft = aesthetic, craft
+    if style_brief.strip():
+        aesthetic = craft = "open"
+
     # 1. Static mode guardrail
     if motion_tier == "static_pure":
+        if pendant_layout == "firework_burst":
+            raise ValueError("程序烟花仅支持动态模式。静态请用 three_sided_modular 三面挂件。")
         if eff_story_mode in ("dual_scene_video", "brand_story_video"):
             eff_story_mode = "dual_scene_image"
             auto_adjustments.append(
@@ -1056,6 +1108,7 @@ def resolve_blueprint(
                 "声音×故事页护栏：微信主封面拆红包页强制静音，声音仅在封面故事视频中播放；您关闭了封面故事（none），已自动将有效声音调整为静音（silent）。"
             )
         elif eff_audio_mode != "silent" and eff_story_mode in ("dual_scene_image", "gallery_images"):
+            eff_audio_mode = "silent"
             warnings.append(
                 "音频提示：当前封面故事选择的是静态图模式，静态图无法携带音轨；建议将故事升级为 dual_scene_video，或在 Stage 3.3 使用 `quick-video --mode story` / 外部视频生成故事 MP4 后再混流配乐。"
             )
@@ -1081,6 +1134,14 @@ def resolve_blueprint(
     # 4. Cover motion engine & living_3d x cross-boundary pendant conflict guardrail
     if motion_tier == "static_pure":
         cover_motion_engine = "none"
+    elif motion_tier == "full_dynamic":
+        if cover_preset:
+            auto_adjustments.append("主体动态保留运动层，环境光效不能代替主体动作，已忽略环境预设。")
+            eff_cover_preset = None
+        cover_motion_engine = "living_cover"
+        default_motion, default_light = _infer_default_living_params(aesthetic, craft)
+        eff_living_motion = living_motion or default_motion
+        eff_living_lighting = living_lighting or (default_light if craft == "render_3d" else "none")
     elif motion_tier == "living_3d":
         if craft not in ("render_3d", "reference_lock"):
             warnings.append(
@@ -1092,7 +1153,7 @@ def resolve_blueprint(
             msg = (
                 f"防撕裂冲突预警：3D 整机扭动（living_3d）会移动主封面主体，与跨界连体挂件「{pendant_layout}」"
                 "在 y=114/y=342/两侧接缝处必然发生错位撕裂！流水线已自动把主封面动效引擎回退为底图稳固的 quick-video；"
-                "若坚持要整机 Q 弹扭动，请把封面挂件改为独立的 top_center 或 none。"
+                "若坚持要整机 Q 弹扭动，请把封面挂件改为独立的 three_sided_modular。"
             )
             warnings.append(msg)
             auto_adjustments.append(
@@ -1113,16 +1174,15 @@ def resolve_blueprint(
     elif eff_audio_mode == "custom_audio":
         eff_audio_style = None
 
-    # 5. Bubble breakout x composition synergy
-    if bubble_layout == "breakout_dual":
-        if composition == "golden_window":
-            synergy_notes.append(
-                "双端一图通吃协同：主图按黄金窗（x=60%–97%, y=36.8%–63.7%）构图后，可由 `split-shaped --save-master-fg` 输出 1053x1746 母版直喂 `bubble-breakout`，顶部同源延续破框、底部按需用 `--bottom-overlay` 叠加有机浪潮。"
-            )
-        elif composition == "minimal_zen" and pendant_layout == "none":
-            warnings.append(
-                "气泡协同提示：当前主图为极简留白且无封面挂件，若主图偏小留白较大，bubble-breakout 可提取的顶底溢出像素较少；可改用顶部迷你徽章（top_badge）或不做气泡挂件（none）。"
-            )
+    # Geometry from the cover is never assumed to carry over to the chat crop.
+    requested_bubble = bubble_layout
+    requested_composition = composition
+    if bubble_layout in ("link_guide", "through", "breakout_dual"):
+        bubble_layout = "top_badge" if bubble_layout == "link_guide" else "wrap_pair"
+        auto_adjustments.append("气泡采用独立完整装饰，主图构图保持不变。")
+    if composition == "golden_window":
+        composition = "open"
+    extension = cover_extension(extension)
 
     # 6. Compliance preflight checks
     clean_short = short_name.strip()
@@ -1131,7 +1191,7 @@ def resolve_blueprint(
             f"封面简称「{clean_short}」共 {len(clean_short)} 字，超出微信官方上限 {BRAND_NAME_MAX_CHARS} 字，请精简至 <=8 字（限主体字号或注册商标）。"
         )
     if not clean_short:
-        compliance_errors.append("封面简称为空，提审时必须填写 <=8 字的合法主体简称。")
+        warnings.append("预览草稿，完成打包前请提供与公众号或视频号一致的名称。")
 
     clean_story_desc = story_desc.strip()
     if len(clean_story_desc) > STORY_DESC_MAX_CHARS:
@@ -1143,7 +1203,6 @@ def resolve_blueprint(
         ("主体/画面描述", mascot),
         ("主题名称", theme),
         ("封面简称", clean_short),
-        ("祝福语", greeting),
         ("封面故事描述", clean_story_desc),
     ):
         if value:
@@ -1164,11 +1223,15 @@ def resolve_blueprint(
 
     if refs:
         entity_notes.append(
-            f"已挂载 {len(refs)} 份参考素材：已强制开启「参考图锁风 + A1 效果图定妆确认闸门」，若参考图含第三方 IP/商标/真人肖像，提审前须备齐授权证明。"
+            f"已挂载 {len(refs)} 份参考素材：仅沿用用户指定特征，若参考图含第三方 IP/商标/真人肖像，提审前须备齐授权证明。"
         )
 
-    prompt_style = infer_prompt_style(aesthetic, craft, composition, pendant_layout)
-    resolved_colors = color_palette or AESTHETIC_CATALOG[aesthetic]["default_colors"]
+    free = "open" in (aesthetic, craft) or any(x.strip() for x in (style_brief, scene, movement, extension))
+    prompt_style = "open" if free else infer_prompt_style(aesthetic, craft, composition, pendant_layout)
+    resolved_colors = color_palette or (
+        "按主题和情绪决定色温、明暗与主色" if free or emotion.strip()
+        else AESTHETIC_CATALOG[aesthetic]["default_colors"]
+    )
     requires_ffmpeg = (
         (motion_tier != "static_pure")
         or (eff_story_mode in ("dual_scene_video", "brand_story_video"))
@@ -1176,11 +1239,18 @@ def resolve_blueprint(
     )
 
     blueprint: dict[str, Any] = {
-        "schema_version": "2.1.0",
+        "schema_version": __version__,
         "work_dir": work_dir,
         "meta": {
             "mascot": mascot,
             "theme": theme,
+            "emotion": emotion.strip(),
+            "style_brief": style_brief.strip(),
+            "detail": detail.strip(),
+            "story_beat": story_beat.strip() if eff_story_mode != "none" else "",
+            "scene": scene.strip(),
+            "movement": movement.strip(),
+            "extension": extension.strip(),
             "short_name": clean_short,
             "greeting": greeting,
             "story_desc": clean_story_desc,
@@ -1190,14 +1260,14 @@ def resolve_blueprint(
             "custom_audio": custom_audio,
         },
         "requested": {
-            "aesthetic": aesthetic,
-            "craft": craft,
+            "aesthetic": input_aesthetic,
+            "craft": input_craft,
             "motion_tier": motion_tier,
             "audio_mode": audio_mode,
             "audio_style": audio_style,
-            "composition": composition,
+            "composition": requested_composition,
             "pendant_layout": pendant_layout,
-            "bubble_layout": bubble_layout,
+            "bubble_layout": requested_bubble,
             "story_mode": story_mode,
             "pendant_motion": pendant_motion,
             "cover_preset": cover_preset,
@@ -1223,10 +1293,16 @@ def resolve_blueprint(
         },
         "prompt_style": prompt_style,
         "requires_ffmpeg": requires_ffmpeg,
+        "delivery": {
+            "preview": "suite_board.png" if motion_tier == "static_pure" else "live_open.gif",
+            "upload": "my_cover.jpg" if motion_tier == "static_pure" else "my_cover_video.mp4",
+            "motion_scope": {"none": "静态", "living_cover": "主体分层运动", "quick_video": "环境光效"}[cover_motion_engine],
+        },
         "a1_anchor_gate": {
             "required": True,
             "forced_by_reference": bool(refs),
-            "rule": "先出 1 张主视觉定妆图 A1 给用户确认定型，再作为视觉参考图串行生成故事/气泡底饰/分件，严禁并行盲生。",
+            "rule": "先独立看拆红包页的焦点与情绪，再核对同图气泡。只合成已选模块，动态先播放预览。按用户约定确认后继续。",
+            "detail": detail.strip(),
         },
         "auto_adjustments": auto_adjustments,
         "warnings": warnings,
@@ -1240,11 +1316,9 @@ def resolve_blueprint(
 
 
 def render_blueprint_markdown(bp: dict[str, Any]) -> str:
-    """Render a human-readable v2.1.0 Creation Blueprint Markdown document."""
+    """Render a human-readable Creation Blueprint Markdown document."""
     meta = bp["meta"]
     eff = bp["effective"]
-    aes_info = AESTHETIC_CATALOG[eff["aesthetic"]]
-    craft_info = CRAFT_CATALOG[eff["craft"]]
     motion_info = MOTION_TIER_CATALOG[eff["motion_tier"]]
     audio_info = AUDIO_MODE_CATALOG[eff["audio_mode"]]
     comp_info = COMPOSITION_CATALOG[eff["composition"]]
@@ -1254,25 +1328,28 @@ def render_blueprint_markdown(bp: dict[str, Any]) -> str:
     ent_info = ENTITY_TYPE_CATALOG[meta["entity_type"]]
 
     lines: list[str] = [
-        f"# 《{meta['theme']}》微信红包封面 v2.1.0 创作总蓝图",
+        f"# 《{meta['theme']}》微信红包封面 v{__version__} 创作总蓝图",
         "",
         "## 1. 核心定位与身份卡",
         "",
         "| 字段 | 确认值 | 说明 |",
         "| :--- | :--- | :--- |",
         f"| **主角 / 画面描述** | {meta['mascot']} | A1 定妆锚点核心描述 |",
+        f"| **选定画风** | {meta.get('style_brief') or '按本次意图设计'} | 用于主图与衍生素材 |",
+        f"| **表达意图** | {meta.get('emotion') or '依主题与参考推断'} | 静帧与动作保持一致 |",
         f"| **作品主题** | {meta['theme']} | 用作作品名称与场景基调 |",
-        f"| **封面简称** | {meta['short_name']} (`{len(meta['short_name'])}/8` 字) | 限主体字号或注册商标 |",
-        f"| **预览祝福语** | {meta['greeting']} | 拆红包与气泡白字预览文案 |",
+        f"| **封面简称** | {meta['short_name']} (`{len(meta['short_name'])}/8` 字) | 与平台名称核对 |",
         f"| **主体类型** | {ent_info['label']} (`{meta['entity_type']}`) | {ent_info['summary']} |",
-        f"| **参考素材** | {', '.join(meta['reference_images']) if meta['reference_images'] else '无（纯创意共创）'} | {'已启用参考图锁风' if meta['reference_images'] else '先出 A1 定妆图再串行延展'} |",
+        f"| **参考素材** | {', '.join(meta['reference_images']) if meta['reference_images'] else '无（纯创意共创）'} | {'按用户指定范围使用' if meta['reference_images'] else '先出 A1 定妆图再串行延展'} |",
         "",
-        "## 2. 正交双轴视觉风格配方",
+        "## 2. 本次创作设计",
         "",
-        f"- **轴 A｜审美气质**：{aes_info['label']}（`{eff['aesthetic']}`）— {aes_info['summary']}",
-        f"- **轴 B｜画面工艺**：{craft_info['label']}（`{eff['craft']}`）— {craft_info['summary']}",
-        f"- **色彩策略**：{meta['color_palette']}",
-        f"- **映射提示词内核**：`--style {bp['prompt_style']}`（组合 `--aesthetic {eff['aesthetic']} --craft {eff['craft']}`）",
+        f"- 场景与构图　{meta.get('scene') or '依据本次主体与环境关系设计'}",
+        *([f"- 主图需保留　{meta['detail']}"] if meta.get("detail") else []),
+        *([f"- 动作分工　{meta.get('movement') or '按表达意图决定'}"] if eff["motion_tier"] != "static_pure" else []),
+        *([f"- 故事新画面　{meta['story_beat']}"] if meta.get("story_beat") else []),
+        f"- 封面挂件　{meta.get('extension') or '按实际模块设计'}",
+        f"- 配色　{meta['color_palette']}",
         "",
         "## 3. 模块结构与破框摆放方案",
         "",
@@ -1287,7 +1364,7 @@ def render_blueprint_markdown(bp: dict[str, Any]) -> str:
         f"- **主封面动态引擎**：`{eff['cover_motion_engine']}`"
         + (f"（预设 `{eff['cover_preset']}`）" if eff["cover_preset"] else "")
         + (
-            f"（3D 弹性 `{eff['living_motion']}` + 光效 `{eff['living_lighting']}`）"
+            f"（分层运动 `{eff['living_motion']}` + 光效 `{eff['living_lighting']}`）"
             if eff["cover_motion_engine"] == "living_cover"
             else ""
         ),
@@ -1349,8 +1426,11 @@ def render_blueprint_markdown(bp: dict[str, Any]) -> str:
         [
             "## 8. 交付前硬闸门",
             "",
-            "1. **视觉验收 8 项闸门**：逐项打开 `preview/suite_board.png`、浅/深气泡页、`*_封面故事_折叠对比.png` 与独立透明挂件 PNG 核验不压脸、不露方角、无水平一刀切、无双主角重复、无诱导元素。",
-            "2. **Gate 2 物理规格与文本红线硬体检**：确保 `validate` 返回 `all_passed: true` 后再输出纯净 `dist/` 上传包与外置《提审操作清单.md`（画面内二维码/OCR/假按钮等仍须完成上一步 8 项人工目检）。",
+            "1. 查看本次返回的看板、拆红包页与深浅气泡。先描述实际看见的细节，再核对设计意图。",
+            *(["- 核对挂件轮廓和遮挡，确认没有重复、错接或硬切。"] if eff["pendant_layout"] != "none" or eff["bubble_layout"] != "none" else []),
+            *(["- 播放视频，核对关键动作和回环。"] if eff["motion_tier"] != "static_pure" else []),
+            *(["- 查看故事折叠与展开对照，确认展开后有新内容。"] if eff["story_mode"] != "none" else []),
+            "2. 提审时核对授权与画面内容，确保 validate 返回 all_passed 为 true 后再打包。",
             "",
         ]
     )

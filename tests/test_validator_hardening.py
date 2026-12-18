@@ -36,6 +36,41 @@ def _make_clean_cover(path: Path) -> Path:
 
 
 class ValidatorHardeningTests(unittest.TestCase):
+    def test_delivery_requires_exact_modules(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src"
+            src.mkdir()
+            _make_clean_cover(src / "my_cover.jpg")
+            for asset in ("story_video", "story_image", "cover_video", "bubble_pendant", "cover_pendant_seq"):
+                self.assertFalse(validate_directory(src, exact_assets=["cover", asset])["all_passed"])
+            with self.assertRaises(ValueError):
+                package_submission_kit(src, Path(td)/"out", "测试", required_assets=["cover", "story_image"], exact_assets=True)
+            Image.new("RGB", STORY_IMAGE_SIZE, "white").save(src / "my_story.jpg")
+            self.assertTrue(validate_directory(src, exact_assets=["cover", "story_image"])["all_passed"])
+            package_submission_kit(src, Path(td)/"out", "测试", required_assets=["cover"], exact_assets=True)
+            self.assertEqual(len(list((Path(td)/"out").iterdir())), 1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "video tools required")
+    def test_delivery_motion_and_audio(self):
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td)
+            def make(kind, source, audio):
+                cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", source]
+                if audio:
+                    cmd.extend(["-f", "lavfi", "-i", "sine=d=1:r=44100", "-c:a", "aac"])
+                subprocess.run(cmd + ["-c:v", "libx264", "-pix_fmt", "yuv420p",
+                                      str(src / f"my_{kind}_video.mp4")], check=True)
+            make("cover", "color=s=720x960:r=24:d=1", False)
+            self.assertIn("未检测到主封面画面变化", str(validate_directory(src, exact_assets=["cover_video"])))
+            make("cover", "testsrc2=s=720x960:r=24:d=1", True)
+            self.assertIn("必须移除音轨", str(validate_directory(src, exact_assets=["cover_video"])))
+            make("cover", "testsrc2=s=720x960:r=24:d=1", False)
+            for audio in (False, True):
+                make("story", "color=s=750x1250:r=24:d=1", audio)
+                for choice in ("required", "silent"):
+                    result = validate_directory(src, exact_assets=["cover_video", "story_video"], story_audio=choice)
+                    self.assertEqual(result["all_passed"], audio == (choice=="required"), result)
+
     def test_sensitive_keywords_hard_block_all_categories(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
