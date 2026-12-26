@@ -256,7 +256,7 @@ def _extract_video_frames_scaled(
     tw, th = target_size
     tw = max(2, tw - (tw % 2))
     th = max(2, th - (th % 2))
-    vf = f"fps={fps},scale={tw}:{th}:force_original_aspect_ratio=increase,crop={tw}:{th}"
+    vf = f"fps={fps},scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase,crop={tw}:{th}"
     subprocess.run(
         [
             ffmpeg_bin,
@@ -1339,7 +1339,7 @@ def render_full_flow_preview_mp4(
         n_pend = len(pendant_frames_card)
 
         def compose_upper_card(t_open: float) -> Image.Image:
-            c_idx = int(round(t_open * 24)) % n_cov if n_cov > 1 else 0
+            c_idx = int(round(t_open * fps)) % n_cov if n_cov > 1 else 0
             card_top = Image.new("RGBA", (card_w, card_h), (0, 0, 0, 0))
             card_top.alpha_composite(cover_frames_card[c_idx], dest=(cov_in_card_x, cov_in_card_y))
             card_top.alpha_composite(open_text_scaled, dest=(0, 0))
@@ -1392,7 +1392,7 @@ def render_full_flow_preview_mp4(
                 if has_story_image and expand_p > 0.01:
                     zoom = 1.0 + 0.03 * math.sin(min(1.0, t_story / 5.0) * math.pi)
                     zw, zh = int(round(story_w * zoom)), int(round(story_h_full * zoom))
-                    z_im = sf_im.resize((zw, zh), Image.Resampling.BILINEAR)
+                    z_im = sf_im.resize((zw, zh), Image.Resampling.LANCZOS)
                     ox = (zw - story_w) // 2
                     oy = (zh - story_h_full) // 2
                     sf_im = z_im.crop((ox, oy, ox + story_w, oy + story_h_full))
@@ -1485,7 +1485,7 @@ def render_full_flow_preview_mp4(
             "-preset",
             "medium",
             "-crf",
-            "18",
+            "13",
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -1534,7 +1534,7 @@ def render_full_flow_preview_mp4(
                     )
                     sw = max(4, int(round(card_w * sc)))
                     sh = max(4, int(round(card_h * sc)))
-                    pop_card = card_full.resize((sw, sh), Image.Resampling.BILINEAR)
+                    pop_card = card_full.resize((sw, sh), Image.Resampling.LANCZOS)
                     dx = card_x + (card_w - sw) // 2
                     dy = card_y + (card_h - sh) // 2
                     _composite_with_alpha(scr_frame, pop_card, dest=(dx, dy), alpha=alpha_card)
@@ -1562,7 +1562,7 @@ def render_full_flow_preview_mp4(
                     cos_v = math.cos(theta)
                     coin_face = front_coin_scaled if cos_v >= 0 else back_coin_scaled
                     cw = max(max(6, int(round(10 * scale_xy))), int(round(coin_px * abs(cos_v))))
-                    spun_coin = coin_face.resize((cw, coin_px), Image.Resampling.BILINEAR)
+                    spun_coin = coin_face.resize((cw, coin_px), Image.Resampling.LANCZOS)
                     # Subtle specular glint as coin catches light during spin
                     glint = 1.0 + 0.10 * (1.0 - abs(cos_v))
                     if glint > 1.02:

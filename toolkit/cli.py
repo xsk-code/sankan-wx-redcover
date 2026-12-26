@@ -14,6 +14,7 @@ from .interaction import DIRECTION, dialog
 from .audio_ops import (
     AUDIO_STYLE_CHOICES,
     generate_story_audio,
+    get_music_spec_schema,
     mux_audio_to_story_video,
     parse_cues_spec,
 )
@@ -169,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     p_bp.add_argument("--motion-tier", choices=list(MOTION_TIER_CHOICES), default="full_dynamic", help="动静形态")
     p_bp.add_argument("--audio-mode", choices=list(AUDIO_MODE_CHOICES), default="auto_synth", help="声音方案")
     p_bp.add_argument("--audio-style", choices=list(AUDIO_STYLE_CHOICES), default=None, help="可选：显式指定原创配乐曲风")
-    p_bp.add_argument("--custom-audio", default=None, help="可选：外部无版权音频路径")
+    p_bp.add_argument("--custom-audio", default=None, help="可选：已授权的外部音频路径")
     p_bp.add_argument("--composition", choices=list(COVER_COMPOSITION_CHOICES), default="open", help="主图构图样式")
     p_bp.add_argument("--top-only", action="store_true", help="仅用户明确要求只做顶饰时使用")
     p_bp.add_argument("--pendant-layout", choices=list(PENDANT_LAYOUT_CHOICES), default="three_sided_modular", help="整套默认顶部及左右三面破框")
@@ -438,7 +439,7 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="比例适配模式：auto(默认，横向裁切 >6%% 时自动柔焦延展防切边) | crop(中心裁切) | extend(强制无裁切延展)",
     )
-    p_vid.add_argument("--fps", type=float, help="可选：目标帧率（默认保留合规源帧率 <=30fps，超 30fps 时压至 30fps）")
+    p_vid.add_argument("--fps", type=float, help="可选：目标帧率（主视频默认 30fps，故事保留源帧率至多 30fps）")
     p_vid.add_argument(
         "--loop-mode",
         choices=["cut", "crossfade", "pingpong", "auto"],
@@ -457,7 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         "--mode",
         choices=["cover", "story"],
         default="cover",
-        help="输出模式：cover(默认 1080x1440 主封面 1~3s) | story(750x1250 3:5 故事视频 1~15s，低码率预留音轨空间)",
+        help="输出模式：cover(默认 1440x1920 主封面 1~3s) | story(750x1250 3:5 故事视频 1~15s，低码率预留音轨空间)",
     )
     p_qvid.add_argument(
         "--preset",
@@ -466,13 +467,13 @@ def main(argv: list[str] | None = None) -> int:
         help="动效预设：gold_bokeh|gold_sweep|firework_glow|breathing_rim | burst_gold(3D扑面金箔大爆发) | firework_blast(物理拉丝烟花+受光照明) | angel_radiance(高饱和神圣光翼射线) | studio_3d_sweep(通用3D单图棚拍扫光)",
     )
     p_qvid.add_argument("--duration", type=float, default=2.5, help="时长秒数 (cover: 1.0~3.0, story: 1.0~15.0，默认 2.5)")
-    p_qvid.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+    p_qvid.add_argument("--fps", type=int, default=None, help="帧率 (12~30，主封面默认 30，故事 24)")
     p_qvid.add_argument("--no-protect-top-text", action="store_true", help="关闭顶部微信白字安全区特效柔化保护")
 
     # 11a. sync-motion
     p_sync = sub.add_parser(
         "sync-motion",
-        help="【主封面+破框联动】以同一 24fps 相位与帧数同步导出主封面动态 MP4 与 24fps 动态破框挂件 ZIP",
+        help="【主封面+破框联动】以同一周期输出主封面 MP4（默认 30fps）与 24fps 挂件 ZIP",
     )
     p_sync.add_argument("--cover", required=True, help="输入静态主封面图路径")
     p_sync.add_argument("--pendant", required=True, help="输入 1053x1746 真破框透明封面挂件 PNG 路径")
@@ -490,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
         default="plain_wave",
         help="破框挂件动效模式（默认 plain_wave）",
     )
-    p_sync.add_argument("--duration", type=float, default=2.0, help="联动循环时长秒数（1.0~3.0，默认 2.0 = 48帧 @ 24fps）")
+    p_sync.add_argument("--duration", type=float, default=2.0, help="联动循环时长秒数（1.0~3.0，默认 2.0，主视频 60 帧，挂件 48 帧）")
     p_sync.add_argument("--amp", type=float, default=8.0, help="挂件振幅像素（默认 8.0）")
     p_sync.add_argument("--swing-deg", type=float, default=2.2, help="挂件摆角（默认 2.2）")
     p_sync.add_argument("--no-protect-top-text", action="store_true", help="关闭主封面顶部白字安全区特效柔化保护")
@@ -520,8 +521,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_living.add_argument("--aligned", action="store_true", help="保留透明整幅图层的原始位置和比例，关闭视差，忽略 scale 与 center-y")
     p_living.add_argument("--no-parallax", action="store_true", help="关闭背景 2.5D 景深视差微移")
+    for video_parser in (p_vid, p_qvid, p_sync, p_living):
+        quality = video_parser.add_mutually_exclusive_group()
+        quality.add_argument("--legacy", dest="hd", action="store_false", default=None, help="沿用旧版主视频规格")
+        quality.add_argument("--hd", action="store_true", default=None,
+                                  help="高清主封面 1440×1920，30fps，目标 2900kbps，静音，自动校验降码率")
     p_living.add_argument("--duration", type=float, default=3.0, help="时长秒数 (1.0~3.0，默认 3.0)")
-    p_living.add_argument("--fps", type=int, default=24, help="帧率 (12~30，默认 24)")
+    p_living.add_argument("--fps", type=int, default=None, help="帧率 (12~30，主封面默认 30，故事 24)")
     p_living.add_argument("--scale", type=float, default=0.72, help="主体占画宽比例（默认 0.72）")
     p_living.add_argument("--center-y", type=float, default=0.61, help="主体纵向中心比例（默认 0.61，避开顶字与底按钮）")
     p_living.add_argument("--no-ribbons", action="store_true", help="关闭背景流动金纱飘带")
@@ -529,15 +535,30 @@ def main(argv: list[str] | None = None) -> int:
     p_living.add_argument("--static-out", help="可选：同步导出第 0 帧端正对齐的 957x1278 静态主封面 JPG")
 
     # 11c. story-audio
-    p_saud = sub.add_parser("story-audio", help="【更新点二】零版权原创封面故事轻快配乐 + 帧级卡点音效合成（可选自动混流至故事 MP4）")
+    p_saud = sub.add_parser("story-audio", help="按本次设计定制开放式多轨配乐规格（--spec）合成原创故事音频并混流（兼容旧 --style）")
     p_saud.add_argument("input", nargs="?", default="none", help="故事视频 MP4 路径；填 `none` 则直接导出独立音频 (.wav/.m4a)")
-    p_saud.add_argument("output", help="输出路径（带音轨的 .mp4，或独立 .wav/.m4a）")
+    p_saud.add_argument("output", nargs="?", default=None, help="输出路径（带音轨的 .mp4，或独立 .wav/.m4a）")
+    p_saud.add_argument(
+        "--spec",
+        default=None,
+        help="推荐：传入为本次主题与画面专门编写的配乐规格 JSON 文件路径或内联 JSON 字符串（详见 references/audio-spec.md）",
+    )
+    p_saud.add_argument(
+        "--dump-spec-schema",
+        action="store_true",
+        help="输出开放式配乐规格（Music Spec）完整字段 Schema 与可用音色/节奏清单",
+    )
     p_saud.add_argument(
         "--style",
-        choices=list(AUDIO_STYLE_CHOICES),
-        default="cinematic_chime",
-        help="配乐风格：guofeng_lucky(轻快国风古筝+玉磬) | festive_pop(欢快节庆拨弦) | cinematic_chime(梦幻空灵仙铃) | sweet_musicbox(F大调清甜八音盒) | guochao_drum(A小调国潮大鼓古筝) | cyber_groove(C小调赛博电子律动)",
+        choices=[*AUDIO_STYLE_CHOICES, "auto"],
+        default="auto",
+        help="兼容旧版预设名（未传 --spec 时生效）",
     )
+    p_saud.add_argument("--theme", default="", help="可选：未传 --spec 时的主题描述")
+    p_saud.add_argument("--emotion", default="", help="可选：未传 --spec 时的情绪描述")
+    p_saud.add_argument("--style-brief", default="", help="可选：未传 --spec 时的表现手法描述")
+    p_saud.add_argument("--movement", default="", help="可选：未传 --spec 时的动作描述")
+    p_saud.add_argument("--seed", type=int, default=None, help="可选：作曲变奏种子")
     p_saud.add_argument("--duration", type=float, default=12.0, help="独立导出时的时长秒数 (1.0~15.0，传视频时自动按视频时长对齐)")
     p_saud.add_argument("--bpm", type=float, help="可选：指定节拍速度 BPM")
     p_saud.add_argument("--fps", type=int, default=24, help="配合 --beats-every-frames 使用的帧率（默认 24）")
@@ -714,11 +735,12 @@ def main(argv: list[str] | None = None) -> int:
         help="可选：提审操作清单.md 输出路径（默认生成在 out-dir 的父目录，不占用 dist/）",
     )
     for command in (p_val, p_pkg):
+        command.add_argument("--hd", action="store_true", help="按高清交付规格复测，目录必须含高清主视频")
         command.add_argument("--require-asset", action="append", choices=DELIVERY_TYPES, help="蓝图要求的交付素材，可重复")
         command.add_argument("--exact-assets", action="store_true", help="按蓝图核对交付模块与格式")
         command.add_argument("--story-audio", choices=("required", "silent"), help="核对蓝图指定的故事音轨")
     p_pkg.add_argument("--require-cover-video", action="store_true", help="动态任务缺少主封面 MP4 时阻断打包")
-    p_pkg.add_argument("--force", action="store_true", help="忽略红灯强行打包（不推荐）")
+    p_pkg.add_argument("--force", action="store_true", help="旧版兼容开关，不能跳过硬校验")
 
     for command in (compare, p_val, p_pkg):
         command.add_argument("--require-bubble-pair", action="store_true", help="校验上下两个气泡挂件均跨边")
@@ -886,6 +908,12 @@ def main(argv: list[str] | None = None) -> int:
             prompts_out.parent.mkdir(parents=True, exist_ok=True)
             prompts_out.write_text(_format_prompts_markdown(args.theme, bp["prompt_style"], prompts), encoding="utf-8")
             files["prompts_md"] = str(prompts_out)
+        if args.work_dir and bp.get("music_spec_template") is not None:
+            spec_out = Path(args.work_dir) / "build" / "story_music_spec.json"
+            if not spec_out.exists():
+                spec_out.parent.mkdir(parents=True, exist_ok=True)
+                spec_out.write_text(json.dumps(bp["music_spec_template"], ensure_ascii=False, indent=2), encoding="utf-8")
+            files["music_spec_json"] = str(spec_out)
 
         _print_json(
             {
@@ -1060,6 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
                 fit_mode=args.fit_mode,
                 fps=args.fps,
                 loop_mode=args.loop_mode,
+                hd=args.hd,
             )
         )
     elif args.cmd == "quick-video":
@@ -1072,6 +1101,7 @@ def main(argv: list[str] | None = None) -> int:
                 preset=args.preset,
                 protect_top_text=not args.no_protect_top_text,
                 mode=args.mode,
+                hd=args.hd,
             )
         )
     elif args.cmd == "sync-motion":
@@ -1087,6 +1117,7 @@ def main(argv: list[str] | None = None) -> int:
                 amplitude_px=args.amp,
                 swing_deg=args.swing_deg,
                 protect_top_text=not args.no_protect_top_text,
+                hd=args.hd,
             )
         )
     elif args.cmd == "living-cover":
@@ -1106,15 +1137,21 @@ def main(argv: list[str] | None = None) -> int:
                 with_ribbons=not args.no_ribbons,
                 with_stardust=not args.no_stardust,
                 static_out_path=args.static_out,
+                hd=args.hd,
             )
         )
     elif args.cmd == "story-audio":
+        if args.dump_spec_schema:
+            _print_json(get_music_spec_schema())
+            return 0
+        if not args.output:
+            raise ValueError("story-audio 需要提供输出路径 output（或使用 --dump-spec-schema 查看配乐规格）。")
         parsed_cues = parse_cues_spec(args.cues) if args.cues else None
         _print_json(
             generate_story_audio(
                 input_video=args.input,
                 output_path=args.output,
-                style=args.style,
+                style=None if args.style == "auto" else args.style,
                 duration_sec=args.duration,
                 bpm=args.bpm,
                 fps=args.fps,
@@ -1124,6 +1161,12 @@ def main(argv: list[str] | None = None) -> int:
                 pop_at=args.pop_at,
                 audio_bitrate_kbps=args.bitrate,
                 audio_preview_out=args.audio_out,
+                spec=args.spec,
+                theme=args.theme,
+                emotion=args.emotion,
+                style_brief=args.style_brief,
+                movement=args.movement,
+                seed=args.seed,
                 cues=parsed_cues,
                 auto_cues=args.auto_cues,
                 normalize_loudness=not args.no_loudnorm,
@@ -1225,7 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "validate":
         target = Path(args.target)
         if target.is_dir():
-            res = validate_directory(target, short_name=args.short_name, story_desc=args.story_desc,
+            res = validate_directory(target, require_hd=args.hd, short_name=args.short_name, story_desc=args.story_desc,
                                      require_three_sides=args.require_three_sides,
                                      require_bubble_pair=args.require_bubble_pair,
                                      exact_assets=(args.require_asset or []) if args.exact_assets else None,
@@ -1238,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["all_passed"] else 1
         if not args.type:
             sys.exit("检测单个文件时请附加 --type 指定素材类型（例如 --type cover_pendant）")
-        res = validate_asset(target, args.type, require_three_sides=args.require_three_sides,
+        res = validate_asset(target, args.type, require_hd=args.hd, require_three_sides=args.require_three_sides,
                              require_bubble_pair=args.require_bubble_pair)
         _print_json(res)
         return 0 if res["passed"] else 1
@@ -1249,7 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
                 out_dir=args.out_dir,
                 account_name=args.account,
                 work_title=args.title,
-                force=args.force,
+                force=args.force, require_hd=args.hd,
                 require_cover_video=args.require_cover_video,
                 required_assets=args.require_asset, require_three_sides=args.require_three_sides,
                 require_bubble_pair=args.require_bubble_pair,

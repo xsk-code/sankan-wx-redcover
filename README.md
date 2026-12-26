@@ -4,7 +4,7 @@
 
 **说说这次想把红包送给谁、想表达什么。只有一个主题也能开始。**
 
-[![Release](https://img.shields.io/badge/Release-v2.1.1-f59e0b?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v2.6.0-f59e0b?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3b82f6?style=flat-square)](requirements.txt)
 [![License](https://img.shields.io/badge/License-MIT-10b981?style=flat-square)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/xsk-code/sankan-wx-redcover/ci.yml?style=flat-square&label=CI)](https://github.com/xsk-code/sankan-wx-redcover/actions/workflows/ci.yml)
@@ -108,7 +108,7 @@
 brew install uv ffmpeg
 winget install astral-sh.uv Gyan.FFmpeg
 
-git clone --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
+git clone --branch v2.6.0 --depth 1 https://github.com/xsk-code/sankan-wx-redcover.git
 cd sankan-wx-redcover
 
 # 查看命令与开发参数目录
@@ -133,9 +133,13 @@ uv run scripts/hb.py preview --cover build/cover.jpg --cover-pendant build/cover
 
 ---
 
+## 高清动态主封面
+
+默认保留 3:4、长边至少 3840 的工作母稿，主视频输出 1440×1920、30fps 的静音 MP4。静态、故事、透明挂件与预览见[高清制作与上传限制](references/production.md#默认高清制作)。旧视频规格用 `--legacy`。
+
 ## 详细文档
 
-- [SKILL.md](SKILL.md) — v2.1.1 入口与任务选择
+- [SKILL.md](SKILL.md) — v2.6.0 入口与任务选择
 - [制作手册](references/production.md) — 蓝图参数、现有素材处理与交付命令
 - [创作流程](references/creation-wizard.md) — 看图确认与主图、气泡验收
 - [references/wechat-spec.md](references/wechat-spec.md) — 微信红包封面各尺寸、禁区与像素规范

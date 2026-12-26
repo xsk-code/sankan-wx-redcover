@@ -120,13 +120,13 @@ class MotionVideoSyncTest(_ExportTestCase):
 
         normal = self.root / "normal.zip"
         initial = motion_ops.pack_external_sequence_frames(source, normal)
-        self.assertEqual(initial["quantize_colors"], 224)
+        self.assertEqual(initial["quantize_colors"], 0)
         self.assert_valid(normal, "cover_pendant_seq")
         limit = int(initial["zip_bytes"] * 0.97)
         reduced_path = self.root / "reduced.zip"
         with patch.object(motion_ops, "COVER_PENDANT_SEQ_MAX_ZIP_BYTES", limit):
             reduced = motion_ops.pack_external_sequence_frames(source, reduced_path)
-        self.assertIn(reduced["quantize_colors"], (192, 128, 96, 64))
+        self.assertIn(reduced["quantize_colors"], (256, 192, 128, 96, 64))
         self.assertLessEqual(reduced_path.stat().st_size, limit)
         self.assert_valid(reduced_path, "cover_pendant_seq")
         with zipfile.ZipFile(reduced_path) as archive:
@@ -179,7 +179,7 @@ class VideoExportTest(_ExportTestCase):
     def test_auto_selects_cut_crossfade_or_pingpong_and_supports_fps_override(self) -> None:
         for label, count, source_fps, flat, requested_fps, effective_fps, expected_mode, expected_frames in (
             ("flat", 120, "30", True, 25, 25.0, "cut", 75),
-            ("long", 120, "30000/1001", False, None, 30000 / 1001, "crossfade", 89),
+            ("long", 120, "30000/1001", False, None, 30.0, "crossfade", 90),
             ("short", 30, "60", False, None, 30.0, "pingpong", 90),
         ):
             with self.subTest(label=label):
@@ -211,7 +211,7 @@ class VideoExportTest(_ExportTestCase):
                 self.assertLess(float(np.abs(with_mask[lower] - without_mask[lower]).mean()), 2.0)
                 self.assert_valid(protected, "cover_video")
 
-    def test_synced_cover_and_pendant_share_exact_frame_count_and_period(self) -> None:
+    def test_synced_cover_and_pendant_share_period_at_distinct_frame_rates(self) -> None:
         cover = self.root / "cover.png"
         Image.new("RGB", (96, 128), (96, 45, 36)).save(cover)
         pendant = self.root / "pendant.png"
@@ -229,10 +229,10 @@ class VideoExportTest(_ExportTestCase):
         )
         stream = json.loads(probe.stdout)["streams"][0]
         frames = result["frames"]
-        self.assertEqual(frames, 29)
-        self.assertEqual(frames, int(stream["nb_frames"]))
+        self.assertEqual(frames, 28)
+        self.assertEqual(35, int(stream["nb_frames"]))
         self.assertEqual(frames, zip_meta["frame_count"])
-        self.assertEqual(Fraction(stream["r_frame_rate"]), result["fps"])
+        self.assertEqual(Fraction(stream["r_frame_rate"]), result["cover_fps"])
         self.assertEqual(int(stream["duration_ts"]) * Fraction(stream["time_base"]), Fraction(frames, SEQ_FPS))
         self.assertEqual(result["duration_sec"], frames / SEQ_FPS)
         self.assertFalse(video_meta["has_audio"])

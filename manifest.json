@@ -1,10 +1,10 @@
 {
   "code": "sankan-wx-redcover",
-  "version": "2.1.1",
+  "version": "2.6.0",
   "type": "skill",
   "displayName": "三看·微信红包封面助手",
   "description": "把送红包的心意设计成微信红包封面。支持主题创作、参考图定制、局部修改、本地预览、素材检查和提审打包。",
-  "changelog": "统一位置参考线和禁区检查，核对文件实际编码。自定义画风优先，默认动效不添加金光或闪点。",
+  "changelog": "默认高清母稿、主视频与故事分档编码、透明挂件无损优先、提审副本复检。",
   "examplePrompts": [],
   "itCanHelpYou": [
     "根据本次需求构思画面和情绪表达",

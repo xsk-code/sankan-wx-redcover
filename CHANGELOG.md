@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-26
+
+- 默认从高清工作母图制作静态、动态与故事。保留旧档参数。
+- 挂件和序列优先无损，预览按真实帧率同步，增加候选文件复检。
+- 故事支持按蓝图定制配乐和混音，复核混流后的音视频总码率。
+
 ## [2.1.1] - 2026-12-18
 
 - 简化新作流程。默认用一次弹窗补齐创作方向，展示实际预览后再确认。已有信息不重复询问，提审名称延后填写，故事配乐自动选择。

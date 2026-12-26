@@ -11,6 +11,38 @@
 - 仅做气泡挂件时可以先制作独立装饰，已有主图再合成。缺少底图时标明未验证遮挡。仅打包已有合格套件时按实有约定列清单，用 `package --help` 核对参数，不新增模块。
 - 只要创意或提示词时直接给约定的内容。只需原画提示词就取 A1 段，不把文件名、工程说明或尚未执行的验收写成成果。
 
+## 默认高清制作
+
+新作把原始 A1 和分层原件放在 raw/，交付版放在 build/，模拟与原尺寸局部放在 preview/，最终候选只放在独立的空 dist/。保留更高原稿。3:4 主图优先 2880×3840 以上，3:5 故事优先 2304×3840 以上。记录原生尺寸、生成或修改来源、授权和工作尺寸。低清输入自动本地 Lanczos 插值，不能恢复原细节。重建会改变画面，须另行获得授权并保留重建前后两版，不主动发送原稿给外部服务。
+
+| 入口 | 画质与复核 |
+| --- | --- |
+| dialog、guides、prompts、blueprint | 参考线使用目标坐标。提示词和蓝图按高清原画制作，交付尺寸仅供对位 |
+| export-cover、export-story | 工作母图等比裁切或延展后 Lanczos 缩至固定规格。JPEG 从质量 100 递减，保留 4:4:4。PNG 先无损再尝试调色板 |
+| export-pendant、prep-pendant、assemble-pendant、split-shaped、bubble-breakout | 尽量提供至少 2 倍大小的透明元件。整幅等比对位层与独立图案分开处理。优先无损 RGBA 或精确索引色，再尝试保留完整 alpha 的压缩。最终回读检查透明禁区和接边。连体方案保留 relay_master.png 合成稿 |
+| bubble-link-guide、diagnose-pendant、bubble-check | 按微信目标坐标检查气泡、透明边和安全区，亮暗背景均看一次 |
+| animate-pendant、pack-sequence | 优先无损，返回 quantize_colors=0 表示未减色。超限按色数重试。逐帧清空挂件禁区并在打包时检查，24 帧每秒 |
+| quick-video、living-cover、sync-motion、transcode-video | 从原图、图层或源视频直接生成。程序动效先合成再缩小，转码从原视频直接缩放。主视频和故事分开编码 |
+| story-audio、mux-audio | 给音轨留出空间，混流复制视频流并复测总码率，超限降音频码率重试。故事视频默认 750×1250，目标 1400 kbit/s，超预算按 1300、1150、950 重试。含封装上限 1580 kbit/s |
+| compare、continuity、preview、preview-flow | 看板和单页 PNG 检查构图。拆红包和流程 MP4 默认 30fps、长边 1920、CRF 13，挂件按 24fps 时钟取帧。展示尺寸受模拟界面限制，另看母稿、提审文件原尺寸及同相位局部 |
+| validate、package | 所有类型使用十进制安全预算，复查候选副本后再交付。保留蓝图 exact-assets 和挂件约束。证明材料最多 10 件，每件 99 MB、合计 297 MB 以内。Logo 和证明由用户提供，超限拦截，不改原件。不可用 force 跳过硬校验 |
+
+
+主视频默认高清。动态蓝图自动在校验与打包时加 `--hd`，手工命令可用它强制验证主视频档位。优先直接使用最终定稿原画或分层源文件。放大低像素图片无法恢复缺失的细节。所有预览、对比图和中间文件留在提审目录外。
+
+```bash
+uv run scripts/hb.py quick-video raw/A1.png hd/build/my_cover_video.mp4 --preset firework_glow --duration 1.5 --hd
+uv run scripts/hb.py validate hd/build --hd --exact-assets --require-asset cover_video
+uv run scripts/hb.py package --source-dir hd/build --out-dir hd/dist --account "<封面简称>" --hd --exact-assets --require-asset cover_video
+uv run scripts/hb.py validate hd/dist --hd --exact-assets --require-asset cover_video
+```
+
+上例只交付主封面。整套保留蓝图全部素材和验收参数。高清模式要求 ffmpeg、ffprobe，主视频为 1440×1920、30fps、静音 H.264 yuv420p，目标 2900 kbit/s。支持 `quick-video`、`living-cover`、`sync-motion` 和 `transcode-video --mode cover`。不适用于故事、保留音轨或自定义其他帧率。转码低帧率源会补重复帧。联动时挂件维持 24fps，时长就近对齐至 1/6 秒的整数倍，使两轨循环周期相同。单独指定 `preview --mp4-height` 或 `preview-flow --height` 只影响预览。
+
+按[微信开放平台制作规范](https://cover.weixin.qq.com/#/doc?page=design#%E5%88%B6%E4%BD%9C%E8%A7%84%E8%8C%83)（2026-12-26 核对），主封面视频为 MP4、H.264/AVC、YUV 420，建议 3:4，低于 2160×3840，1–3 秒，最多 30fps、3000 kbit/s、20 MB。高清模式内部保守限制为 19,000,000 字节和含封装 2950 kbit/s。每次编码后实测文件字节和媒体流，超预算时从原始帧或源视频依次按 2600、2200、1800 kbit/s 重试，仍失败则报错并保留原输出。其余素材按类型复检并留余量，超限须重做相应模块。高清打包禁止 `--force`。本地校验不代表官网实传或审核通过。
+
+主视频生成用 `--legacy` 可回到 1080×1440、24fps，旧档转码保留合规帧率。显式指定其他帧率或保留主封面音轨时沿用旧尺寸。静态、故事和旧档交付校验省略 `--hd`。
+
 ## 1. 记录本次设计
 
 按已选范围传参，省略无关项。只填写实际设计决定。默认自由构图，旧工程的画风参数仅供明确复用时调用。客户指定表现手法时使用 --style-brief，不再补选相近的预设。配色、纹样、装饰和光效仅按当次意图选择。默认三面挂件柔波不增添闪点。没有明确要求时不要为扩充效果额外叠加滤镜。
@@ -25,7 +57,7 @@ uv run scripts/hb.py blueprint --work-dir "<工作目录>" \
 ```
 
 - 有指定参考时传 `--reference` 并实际附给绘图工具。整套使用默认 three_sided_modular，另配气泡挂件与故事。仅用户明确只要顶部挂件时用 --top-only。无需让用户选择布局。
-- 旧版 CLI 省略动静参数时默认主体动态。新作按创意显式传参，静态用 `--motion-tier static_pure`，主体动态用 `--motion-tier full_dynamic`，明确只要环境微动才用 `light_dynamic`。仅主图追加 `--pendant-layout none --bubble-layout none --story-mode none`。部分模块按需关闭。静态整套含图片故事，不需要音频。视频故事自动配乐，明确静音时用 `--audio-mode silent`，有指定配乐时用 `--custom-audio`。
+- 旧版 CLI 省略动静参数时默认主体动态。新作按创意显式传参，静态用 `--motion-tier static_pure`，主体动态用 `--motion-tier full_dynamic`，明确只要环境微动才用 `light_dynamic`。仅主图追加 `--pendant-layout none --bubble-layout none --story-mode none`。部分模块按需关闭。静态整套含图片故事，不需要音频。视频故事按 [配乐规格](audio-spec.md) 为当次设计定制配乐，明确静音时用 `--audio-mode silent`，有指定外部音频时用 `--custom-audio`。
 - 已有提审名称传 `--short-name`。祝福语仅用于遮挡预览，可按场合用简短的 `--greeting`，不收集、不入画。
 - 读取 `blueprint.json` 的 pipeline_commands、警告和自动调整。先处理 compliance_errors，勿绕过阻断自行拼接打包命令。按步骤执行，不能整批越过确认。工具参数可用相应子命令的 `--help` 查询。无需把技术选项展示给用户。
 
@@ -44,7 +76,7 @@ uv run scripts/hb.py blueprint --work-dir "<工作目录>" \
 
 ## 3. 确认后
 
-按蓝图制作故事、配乐与最终预览。故事段使用定稿 A1 作造型参考。写 `--story-beat` 时描述故事此刻的完整画面，区分首屏所见和展开后新增的细节，`--style-brief` 只写跨画面不变的画法，避免把主图的状态复制进故事。看板优先解码实际故事 MP4 的首帧，另需播放全片。核对折叠及展开状态，试听混音。主封面静音。原稿放 raw/，制作素材放 build/，模拟界面与演示视频只进 preview/。
+按蓝图制作故事、配乐与最终预览。故事段使用定稿 A1 作造型参考。写 `--story-beat` 时描述故事此刻的完整画面，区分首屏所见和展开后新增的细节，`--style-brief` 只写跨画面不变的画法，避免把主图的状态复制进故事。制作有声故事时，依 [配乐规格](audio-spec.md) 结合本次表现手法、故事动作与实际视频时长编写 `build/story_music_spec.json`（定制调性音阶、四轨乐器、节奏鼓点网格与旋律乐句，不套固定曲目），用 `story-audio ... --spec "<工作目录>/build/story_music_spec.json" --auto-cues` 合成混流。看板优先解码实际故事 MP4 的首帧，另需播放全片。核对折叠及展开状态，试听律动与混音。主封面静音。原稿放 raw/，制作素材放 build/，模拟界面与演示视频只进 preview/。
 
 ## 4. 校验
 

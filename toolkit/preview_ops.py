@@ -554,7 +554,7 @@ def _story_video_still(path: Path | str) -> Image.Image:
     w, h = STORY_IMAGE_SIZE
     result = subprocess.run(
         [ffmpeg, "-v", "error", "-i", str(path), "-map", "0:V:0", "-frames:v", "1",
-         "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
+         "-vf", f"scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase,crop={w}:{h}",
          "-pix_fmt", "rgba", "-f", "rawvideo", "-"], capture_output=True,
     )
     if result.returncode or len(result.stdout) != w * h * 4:
@@ -611,14 +611,14 @@ def generate_suite_preview_board(
     story_file = out_board.parent / f"{stem}_封面故事页.png"
     story_compare_file = out_board.parent / f"{stem}_封面故事_折叠对比.png"
 
-    s_open.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(open_file, optimize=True)
-    s_chat_light.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_file, optimize=True)
+    s_open.convert("RGB").save(open_file, optimize=True)
+    s_chat_light.convert("RGB").save(chat_file, optimize=True)
     if chat_theme in ("dark", "both"):
-        s_chat_dark.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(chat_dark_file, optimize=True)
+        s_chat_dark.convert("RGB").save(chat_dark_file, optimize=True)
     phone_scene = s_chat_light if chat_theme == "light" else s_chat_dark
     if st_im is not None:
         phone_scene = render_story_scene(st_im, short_name=short_name, sender_name=sender_name, greeting=greeting)
-        phone_scene.resize((621, 1344), Image.Resampling.LANCZOS).convert("RGB").save(story_file, optimize=True)
+        phone_scene.convert("RGB").save(story_file, optimize=True)
         compare = render_story_fold_compare_scene(st_im, sender_name=sender_name, greeting=greeting, short_name=short_name)
         compare.convert("RGB").save(story_compare_file, optimize=True)
 
@@ -702,7 +702,7 @@ def _load_dynamic_sources(
                 "-i",
                 str(cover_video_path),
                 "-vf",
-                f"fps={fps},scale={COVER_SIZE[0]}:{COVER_SIZE[1]}:force_original_aspect_ratio=increase,crop={COVER_SIZE[0]}:{COVER_SIZE[1]}",
+                f"fps={fps},scale={COVER_SIZE[0]}:{COVER_SIZE[1]}:flags=lanczos:force_original_aspect_ratio=increase,crop={COVER_SIZE[0]}:{COVER_SIZE[1]}",
                 "-vframes",
                 str(max_frames),
                 str(v_dir / "%05d.png"),
@@ -843,9 +843,9 @@ def render_animated_open_preview_mp4(
     static_pendant_path: Optional[Path | str] = None,
     sender_name: Optional[str] = None,
     greeting: Optional[str] = None,
-    max_frames: int = 72,
+    max_frames: int = 90,
     loops: int = 2,
-    fps: int = 24,
+    fps: int = 30,
     height: int = 1920,
 ) -> dict:
     """
@@ -879,13 +879,13 @@ def render_animated_open_preview_mp4(
             fps=fps,
         )
 
-        n_cycle = min(max_frames, max(len(cover_frames), len(pendant_frames), 1))
+        n_cycle = min(max_frames, max(len(cover_frames), round(len(pendant_frames)*fps/24), 1))
         out_frames_dir = tmp / "mp4_frames"
         out_frames_dir.mkdir()
 
         for i in range(n_cycle):
             c_im = cover_frames[i % len(cover_frames)]
-            p_im = pendant_frames[i % len(pendant_frames)] if pendant_frames else None
+            p_im = pendant_frames[(i*24//fps) % len(pendant_frames)] if pendant_frames else None
             scene = render_open_packet_scene(c_im, p_im, sender_name=sender_name, greeting=greeting)
             cropped = scene.crop(crop_box)
             hd = cropped.resize((out_w, out_h), Image.Resampling.LANCZOS).convert("RGB")
@@ -905,7 +905,7 @@ def render_animated_open_preview_mp4(
             "-preset",
             "medium",
             "-crf",
-            "17",
+            "13",
             "-pix_fmt",
             "yuv420p",
             "-movflags",

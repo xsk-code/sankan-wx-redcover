@@ -35,6 +35,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from .image_ops import (
     _detect_raw_input_edge_clipping,
+    _fit_fullbleed_with_guard,
     clear_forbidden_rect,
     cutout_solid_background,
     load_rgba,
@@ -51,7 +52,7 @@ from .specs import (
     COVER_SAFE_BYTES,
     COVER_SEQ_MAX_ZIP_BYTES,
     COVER_SIZE,
-    COVER_VIDEO_SPEC,
+    COVER_VIDEO_SPEC, HD_COVER_SIZE, HD_COVER_FPS, HD_COVER_TARGET_KBPS, HD_SAFE_BYTES,
     SEQ_FPS,
     SEQ_MAX_FRAMES,
     SEQ_MIN_FRAMES,
@@ -216,12 +217,13 @@ def _render_transformed_pendant(
     a, b = cos_a / scale_x, -sin_a / scale_x
     d, e = sin_a / scale_y, cos_a / scale_y
     x, y = pivot_x + dx, pivot_y + dy
-    return base_img.transform(
-        base_img.size,
+    # Sample the affine warp on a 2x grid in premultiplied alpha.
+    return base_img.convert("RGBa").transform(
+        (2 * base_img.width, 2 * base_img.height),
         Image.Transform.AFFINE,
-        (a, b, pivot_x - a * x - b * y, d, e, pivot_y - d * x - e * y),
+        (a/2, b/2, pivot_x - a*x - b*y, d/2, e/2, pivot_y - d*x - e*y),
         resample=Image.Resampling.BICUBIC,
-    )
+    ).resize(base_img.size, Image.Resampling.LANCZOS).convert("RGBA")
 
 
 def _pendant_motion_limit(
@@ -914,14 +916,21 @@ def _pack_sequence_zip(
     forbidden_box = COVER_PENDANT_FORBIDDEN_RECT.box
     with tempfile.TemporaryDirectory(dir=out_zip.parent) as tmpdir:
         candidate = Path(tmpdir) / "sequence.zip"
-        for attempt, colors in enumerate(color_budgets):
+        for attempt, colors in enumerate((0, *color_budgets)):
             with zipfile.ZipFile(candidate, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
                 for i, frame in enumerate(render_frames(), start=1):
                     if pendant:
                         frame.paste((0, 0, 0, 0), forbidden_box)
+                    if not colors:
+                        data = BytesIO()
+                        frame.save(data, format="PNG", compress_level=6)
+                        archive.writestr(f"{i:05d}.png", data.getvalue())
+                        if archive.fp.tell() > max_bytes:
+                            break
+                        continue
                     quantized, _ = quantize_pil_rgba(
                         frame, max_colors=colors, min_quality=min_quality, max_quality=max_quality,
-                        dithering=0.5 if attempt == 0 else 0.0,
+                        dithering=0.5 if attempt == 1 else 0.0,
                     )
                     if preserve_alpha:
                         quantized = quantized.convert("RGBA")
@@ -949,8 +958,9 @@ def generate_animated_pendant_zip(
     motion: PendantMotion = "plain_wave",
     amplitude_px: float = 8.0,
     swing_deg: float = 2.5,
-    quantize_colors: int = 192,
+    quantize_colors: int = 256,
     static_out_path: Optional[Path | str] = None,
+    max_zip_bytes: Optional[int] = None,
 ) -> dict:
     """
     Render a 100% seamless loop of 24fps transparent PNG sequence frames (default 48 frames = 2.0s)
@@ -1071,10 +1081,8 @@ def generate_animated_pendant_zip(
                     _draw_sparkles(frame, t, sparkle_anchors, soft_halo=True)
             elif motion == "swing":
                 angle = eff_swing_deg * math.sin(theta)
-                frame = base_img.rotate(
-                    angle,
-                    resample=Image.Resampling.BICUBIC,
-                    center=(pivot_x, pivot_y),
+                frame = _render_transformed_pendant(
+                    base_img, angle_deg=angle, pivot_x=pivot_x, pivot_y=pivot_y,
                 )
             elif motion == "pulse":
                 scale = 1.0 + eff_scale_delta * (0.5 + 0.5 * math.sin(theta))
@@ -1196,10 +1204,13 @@ def generate_animated_pendant_zip(
 
     out_zip = Path(out_zip_path)
     budgets = (quantize_colors, *(colors for colors in (112, 64) if colors < quantize_colors))
+    limit = min(HD_SAFE_BYTES["cover_pendant_seq"], COVER_PENDANT_SEQ_MAX_ZIP_BYTES)
+    if max_zip_bytes is not None:
+        limit = min(limit, max_zip_bytes)
     zip_bytes, used_colors = _pack_sequence_zip(
-        render_frames, out_zip, COVER_PENDANT_SEQ_MAX_ZIP_BYTES, budgets,
+        render_frames, out_zip, limit, budgets,
         pendant=True, min_quality=45, max_quality=92,
-        preserve_alpha=motion in ("ribbon_wave", "plain_wave", "halo_breath"),
+        preserve_alpha=True,
     )
 
     res = {
@@ -1232,7 +1243,7 @@ def pack_external_sequence_frames(
     out_zip_path: Path | str,
     target_type: Literal["cover_pendant", "cover"] = "cover_pendant",
     fix_rive_1px: bool = False,
-    quantize_colors: int = 224,
+    quantize_colors: int = 256,
 ) -> dict:
     """Process PNG frames exported from Rive or After Effects into a compliant WeChat ZIP."""
     in_dir = Path(input_dir)
@@ -1249,8 +1260,9 @@ def pack_external_sequence_frames(
         )
 
     target_size = COVER_PENDANT_SIZE if target_type == "cover_pendant" else COVER_SIZE
-    max_zip_bytes = (
-        COVER_PENDANT_SEQ_MAX_ZIP_BYTES if target_type == "cover_pendant" else COVER_SEQ_MAX_ZIP_BYTES
+    max_zip_bytes = min(
+        COVER_PENDANT_SEQ_MAX_ZIP_BYTES if target_type == "cover_pendant" else COVER_SEQ_MAX_ZIP_BYTES,
+        HD_SAFE_BYTES["cover_pendant_seq" if target_type == "cover_pendant" else "cover_seq"]
     )
 
     out_zip = Path(out_zip_path)
@@ -1364,6 +1376,58 @@ def _build_loop_filter(loop_mode: VideoLoopMode, frames: int, fade_frames: int, 
     )
 
 
+def _hd_fps(mode: str, fps: Optional[float]) -> int:
+    if mode != "cover" or fps not in (None, HD_COVER_FPS):
+        raise ValueError("--hd 仅限主封面，帧率固定为 30fps。")
+    return HD_COVER_FPS
+
+
+def _encode_hd(cmd: list[str], output: Path) -> None:
+    """Retry from the original input, publishing only a verified MP4."""
+    from .validator import validate_asset
+
+    if output.suffix.lower() != ".mp4":
+        raise ValueError("高清动态主封面须输出为 .mp4")
+    with tempfile.TemporaryDirectory(dir=output.parent) as work:
+        candidate = Path(work) / "candidate.mp4"
+        for rate in (HD_COVER_TARGET_KBPS, 2600, 2200, 1800):
+            # Give the opening I-frame enough room for fine lines on a short loop.
+            attempt = [*cmd[:-1], "-preset", "slow", str(candidate)]
+            attempt[attempt.index("-x264-params") + 1] = "vbv-init=0.75"
+            for option, value in (("-b:v", rate), ("-maxrate", rate), ("-bufsize", rate)):
+                attempt[attempt.index(option) + 1] = f"{value}k"
+            result = subprocess.run(attempt, capture_output=True, text=True)
+            if result.returncode:
+                raise RuntimeError(f"高清编码失败：{result.stderr[-800:]}")
+            check = validate_asset(candidate, "cover_video", require_hd=True)
+            if check["passed"]:
+                candidate.replace(output)
+                return
+            if not check["meta"].get("over_budget"):
+                break
+        raise ValueError(f"高清主封面校验失败，未写入成品（最后目标 {rate}kbps）：" + "；".join(check["errors"]))
+
+
+def _encode_checked(cmd: list[str], output: Path, story: bool) -> None:
+    """Keep audio headroom for subsequent story muxing. Retry from source."""
+    from .validator import validate_asset
+    kind = "story_video" if story else "cover_video"
+    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+        candidate = Path(tmp) / "candidate.mp4"
+        for rate in ((1400, 1300, 1150, 950) if story else (2550, 2250, 1900)):
+            args = [*cmd[:-1], "-preset", "slow", str(candidate)]
+            for option in ("-b:v", "-maxrate", "-bufsize"):
+                args[args.index(option)+1] = f"{rate}k"
+            subprocess.run(args, capture_output=True, check=True)
+            check = validate_asset(candidate, kind, require_hd=story)
+            if check["passed"]:
+                candidate.replace(output)
+                return
+            if not check["meta"].get("over_budget"):
+                break
+        raise ValueError("视频未通过校验，未写入成品。" + "；".join(check["errors"]))
+
+
 def transcode_video_for_wechat(
     input_video_path: Path | str,
     out_mp4_path: Path | str,
@@ -1373,6 +1437,7 @@ def transcode_video_for_wechat(
     fit_mode: Literal["auto", "crop", "extend"] = "auto",
     fps: Optional[float] = None,
     loop_mode: VideoLoopMode = "cut",
+    hd: Optional[bool] = None,
 ) -> dict:
     """Transcode AI/AE video to WeChat specs with an optional frame-accurate loop."""
     ffmpeg_bin = shutil.which("ffmpeg")
@@ -1381,7 +1446,13 @@ def transcode_video_for_wechat(
 
     use_audio = (mode == "story") if keep_audio is None else bool(keep_audio)
     spec = COVER_VIDEO_SPEC if mode == "cover" else STORY_VIDEO_SPEC
-    tw, th = spec["recommended_size"]
+    if hd is None:
+        hd = mode == "cover" and not use_audio and fps in (None, 30)
+    if hd:
+        fps = _hd_fps(mode, fps)
+        if use_audio:
+            raise ValueError("--hd 不支持 --keep-audio，请使用静音主封面。")
+    tw, th = HD_COVER_SIZE if hd else spec["recommended_size"]
     max_dur = spec["max_duration"]
     clip_dur = min(duration_sec, max_dur) if duration_sec else max_dur
     if mode == "cover":
@@ -1438,14 +1509,14 @@ def transcode_video_for_wechat(
     if use_extend:
         vf = (
             f"split=2[bg][fg];"
-            f"[bg]scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
+            f"[bg]scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase:out_range=tv,"
             f"crop={tw}:{th},boxblur=20:2[bgb];"
-            f"[fg]scale={tw}:{th}:force_original_aspect_ratio=decrease:out_range=tv[fgb];"
+            f"[fg]scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=decrease:out_range=tv[fgb];"
             f"[bgb][fgb]overlay=(W-w)/2:(H-h)/2"
         )
     else:
         vf = (
-            f"scale={tw}:{th}:force_original_aspect_ratio=increase:out_range=tv,"
+            f"scale={tw}:{th}:flags=lanczos:force_original_aspect_ratio=increase:out_range=tv,"
             f"crop={tw}:{th}"
         )
     vf += f",fps={rate},setsar=1,format=yuv420p"
@@ -1487,9 +1558,10 @@ def transcode_video_for_wechat(
         cmd += ["-an"]
 
     cmd += ["-movflags", "+faststart", "-brand", "mp42", str(out_mp4)]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"FFmpeg 转码失败:\n{proc.stderr[-1000:]}")
+    if hd:
+        _encode_hd(cmd, out_mp4)
+    else:
+        _encode_checked(cmd, out_mp4, mode == "story")
 
     return {
         "path": str(out_mp4),
@@ -1531,9 +1603,11 @@ def _encode_cover_png_frames(
     output: Path,
     fps: int,
     *,
+    story: bool = False,
     bitrate_kbps: int = 2150,
     maxrate_kbps: int = 2500,
     bufsize_kbps: int = 650,
+    hd: bool = False,
 ) -> None:
     cmd = [
         ffmpeg_bin, "-y", "-framerate", str(fps), "-i", str(frames_dir / "%05d.png"),
@@ -1543,9 +1617,9 @@ def _encode_cover_png_frames(
         "-x264-params", "vbv-init=0.5", "-an", "-movflags", "+faststart",
         "-movie_timescale", str(int(fps * 1000)), "-brand", "mp42", str(output),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"FFmpeg 渲染失败:\n{proc.stderr[-800:]}")
+    if hd:
+        return _encode_hd(cmd, output)
+    _encode_checked(cmd, output, story)
 
 
 def _add_soft_dot(
@@ -1614,7 +1688,7 @@ def _micro_zoom_shake_base(base_img: Image.Image, scale: float, dx: int, dy: int
         return np.asarray(base_img, dtype=np.float32) / 255.0
     nw = max(tw, int(round(tw * scale)))
     nh = max(th, int(round(th * scale)))
-    scaled = base_img.resize((nw, nh), Image.Resampling.BILINEAR)
+    scaled = base_img.resize((nw, nh), Image.Resampling.LANCZOS)
     x0 = max(0, min(nw - tw, (nw - tw) // 2 + dx))
     y0 = max(0, min(nh - th, (nh - th) // 2 + dy))
     cropped = scaled.crop((x0, y0, x0 + tw, y0 + th))
@@ -1625,10 +1699,11 @@ def render_quick_loop_video_from_static(
     cover_image_path: Path | str,
     out_mp4_path: Path | str,
     duration_sec: float = 2.5,
-    fps: int = 24,
+    fps: Optional[int] = None,
     preset: QuickVideoPreset = "ambient_light",
     protect_top_text: bool = True,
     mode: Literal["cover", "story"] = "cover",
+    hd: Optional[bool] = None,
 ) -> dict:
     """
     Render a compliant seamless-loop MP4 from a static cover (3:4, 1080x1440, 1~3s)
@@ -1644,12 +1719,15 @@ def render_quick_loop_video_from_static(
         raise RuntimeError("未找到 ffmpeg，请先安装后再生成视频。")
     if preset not in QUICK_VIDEO_PRESET_CHOICES:
         raise ValueError(f"未知动态预设: {preset}，可选: {', '.join(QUICK_VIDEO_PRESET_CHOICES)}")
+    if hd is None:
+        hd = mode == "cover" and fps in (None, 30)
+    fps = _hd_fps(mode, fps) if hd else (24 if fps is None else fps)
     if mode not in ("cover", "story"):
         raise ValueError(f"未知 quick-video 模式: {mode}，可选: cover, story")
     if mode == "cover":
         if not (1.0 <= duration_sec <= 3.0):
             raise ValueError(f"微信动态封面时长需在 1.0~3.0 秒之间（当前: {duration_sec}s）。")
-        tw, th = COVER_VIDEO_SPEC["recommended_size"]
+        tw, th = HD_COVER_SIZE if hd else COVER_VIDEO_SPEC["recommended_size"]
         effective_protect_top = bool(protect_top_text)
         v_bitrate, v_maxrate, v_bufsize = 2150, 2500, 650
     else:
@@ -1662,12 +1740,20 @@ def render_quick_loop_video_from_static(
     if not (12 <= fps <= 30):
         raise ValueError(f"微信动态封面帧率需在 12~30fps 之间（当前: {fps}fps）。")
 
+    delivery = tw, th
+    src_rgba = load_rgba(cover_image_path)
+    source_size = src_rgba.size
+    if hd or mode == "story":
+        # Keep the source at working resolution until after compositing.
+        unit = 3
+        vertical = 4 if hd else 5
+        factor = max(math.ceil(3840 / vertical), math.ceil(src_rgba.height / vertical), math.ceil(src_rgba.width / unit))
+        tw, th = unit * factor, vertical * factor
     scale_w = tw / 1080.0
     scale_h = th / 1440.0
 
-    src_rgba = load_rgba(cover_image_path)
     if src_rgba.size != (tw, th):
-        src_rgba = src_rgba.resize((tw, th), Image.Resampling.LANCZOS)
+        src_rgba, _ = _fit_fullbleed_with_guard(src_rgba, (tw, th))
     base_rgb = src_rgba.convert("RGB")
     base_f = np.asarray(base_rgb, dtype=np.float32) / 255.0
     luma = 0.299 * base_f[:, :, 0] + 0.587 * base_f[:, :, 1] + 0.114 * base_f[:, :, 2]
@@ -2010,6 +2096,7 @@ def render_quick_loop_video_from_static(
                     alpha = np.asarray(foil_overlay.getchannel("A")) * text_gain
                     foil_overlay.putalpha(Image.fromarray(np.rint(alpha).astype(np.uint8)))
                 frame_pil = Image.alpha_composite(frame_pil.convert("RGBA"), foil_overlay).convert("RGB")
+            frame_pil = frame_pil.resize(delivery, Image.Resampling.LANCZOS)
             frame_pil.save(tmp_path / f"{i:05d}.png", compress_level=1)
 
         _encode_cover_png_frames(
@@ -2017,15 +2104,16 @@ def render_quick_loop_video_from_static(
             tmp_path,
             out_mp4,
             fps,
-            bitrate_kbps=v_bitrate,
+            story=mode == "story", bitrate_kbps=v_bitrate,
             maxrate_kbps=v_maxrate,
-            bufsize_kbps=v_bufsize,
+            bufsize_kbps=v_bufsize, hd=hd,
         )
 
     return {
         "path": str(out_mp4),
         "mode": mode,
-        "resolution": [tw, th],
+        "resolution": list(delivery), "working_size": [tw, th], "source_size": list(source_size),
+        "interpolation": source_size[1] < th,
         "preset": preset,
         "frames": total_frames,
         "fps": fps,
@@ -2047,13 +2135,19 @@ def generate_synced_cover_and_pendant(
     amplitude_px: float = 8.0,
     swing_deg: float = 2.2,
     protect_top_text: bool = True,
+    hd: Optional[bool] = None,
 ) -> dict:
-    """Render the cover and pendant against the same 24fps loop phase."""
+    """Render both layers on one period, keeping the pendant at 24fps."""
+    if hd is None:
+        hd = True
     if fps != SEQ_FPS:
         raise ValueError(f"动态挂件固定以 {SEQ_FPS}fps 播放，联动封面须使用同一帧率。")
     if not math.isfinite(duration_sec):
         raise ValueError("联动时长必须为有限数值。")
     frames = max(SEQ_MIN_FRAMES, min(SEQ_MAX_FRAMES, round(duration_sec * fps)))
+    if hd:
+        # 4 pendant frames and 5 HD frames share a 1/6 second period.
+        frames = 4 * round(min(3.0, max(1.0, duration_sec)) * 6)
     eff_duration = frames / float(fps)
     cover_video, pendant_zip = Path(out_cover_video), Path(out_pendant_zip)
     if cover_video.resolve() == pendant_zip.resolve():
@@ -2068,13 +2162,19 @@ def generate_synced_cover_and_pendant(
         staged_video = Path(cover_dir) / "cover.mp4"
         staged_zip = Path(pendant_dir) / "pendant.zip"
         render_quick_loop_video_from_static(
-            cover_path, staged_video, duration_sec=eff_duration, fps=SEQ_FPS,
+            cover_path, staged_video, duration_sec=eff_duration, fps=HD_COVER_FPS if hd else SEQ_FPS, hd=hd,
             preset=cover_preset, protect_top_text=protect_top_text,
         )
         generate_animated_pendant_zip(
             pendant_path, staged_zip, frames=frames, motion=pendant_motion,
             amplitude_px=amplitude_px, swing_deg=swing_deg,
+            max_zip_bytes=HD_SAFE_BYTES["cover_pendant_seq"] if hd else None,
         )
+        if hd:
+            from .validator import validate_asset
+            check = validate_asset(staged_zip, "cover_pendant_seq", require_hd=True)
+            if not check["passed"]:
+                raise ValueError("高清联动挂件校验失败：" + "；".join(check["errors"]))
         staged_video.replace(cover_video)
         staged_zip.replace(pendant_zip)
 
@@ -2085,6 +2185,7 @@ def generate_synced_cover_and_pendant(
         "cover_video": str(cover_video),
         "pendant_zip": str(pendant_zip),
         "phase_synced": True,
+        **({"cover_fps": HD_COVER_FPS, "cover_frames": frames * 5 // 4} if hd else {}),
     }
 
 
@@ -2355,13 +2456,14 @@ def render_living_subject_video(
     lighting: LivingLighting = "none",
     parallax: bool = True,
     duration_sec: float = 3.0,
-    fps: int = 24,
+    fps: Optional[int] = None,
     subject_scale: float = 0.72,
     center_y: float = 0.61,
     with_ribbons: bool = True,
     with_stardust: bool = True,
     static_out_path: Optional[Path | str] = None,
     aligned: bool = False,
+    hd: Optional[bool] = None,
 ) -> dict:
     """
     Universal 3D/layered living cover compositor:
@@ -2373,6 +2475,9 @@ def render_living_subject_video(
     ffmpeg_bin = shutil.which("ffmpeg")
     if not ffmpeg_bin:
         raise RuntimeError("未找到 ffmpeg，请先安装后再生成视频。")
+    if hd is None:
+        hd = fps in (None, 30)
+    fps = _hd_fps("cover", fps) if hd else (24 if fps is None else fps)
     if motion not in LIVING_MOTION_CHOICES:
         raise ValueError(f"未知整机动效模式: {motion}，可选: {', '.join(LIVING_MOTION_CHOICES)}")
     if lighting not in LIVING_LIGHTING_CHOICES:
@@ -2382,8 +2487,14 @@ def render_living_subject_video(
     if not (12 <= fps <= 30):
         raise ValueError(f"微信动态封面帧率需在 12~30fps 之间（当前: {fps}fps）。")
 
-    tw, th = COVER_VIDEO_SPEC["recommended_size"]  # 1080 x 1440
+    tw, th = HD_COVER_SIZE if hd else COVER_VIDEO_SPEC["recommended_size"]
     raw_bg_rgb = load_rgba(bg_path).convert("RGB")
+    delivery = tw, th
+    sub_raw = load_rgba(subject_path)
+    if hd:
+        factor = max(960, math.ceil(raw_bg_rgb.height / 4), math.ceil(raw_bg_rgb.width / 3),
+                     math.ceil(sub_raw.height / 4) if aligned else 0)
+        tw, th = 3 * factor, 4 * factor
     if aligned:
         parallax = False
     if parallax:
@@ -2395,7 +2506,6 @@ def render_living_subject_video(
         bg_overscan_f = np.asarray(ImageOps.fit(raw_bg_rgb, (tw, th), method=Image.Resampling.LANCZOS), dtype=np.float32)
         ow, oh, ox0, oy0 = tw, th, 0, 0
 
-    sub_raw = load_rgba(subject_path)
     if aligned:
         if any(abs(im.width / im.height - tw / th) > 0.01 for im in (sub_raw, raw_bg_rgb)):
             raise ValueError("--aligned 要求背景与主体都保留原画 3:4 画布")
@@ -2592,9 +2702,10 @@ def render_living_subject_video(
             if i == 0 and static_out_path:
                 static_cover = frame_rgb.resize(COVER_SIZE, Image.Resampling.LANCZOS)
                 static_info = save_jpeg_under_limit(static_cover, Path(static_out_path), max_bytes=COVER_SAFE_BYTES)
+            frame_rgb = frame_rgb.resize(delivery, Image.Resampling.LANCZOS)
             frame_rgb.save(tmp_path / f"{i + 1:05d}.png", compress_level=1)
 
-        _encode_cover_png_frames(ffmpeg_bin, tmp_path, out_mp4, fps)
+        _encode_cover_png_frames(ffmpeg_bin, tmp_path, out_mp4, fps, hd=hd)
 
     res = {
         "path": str(out_mp4),

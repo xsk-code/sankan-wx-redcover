@@ -174,7 +174,7 @@ def save_jpeg_under_limit(
 
     srgb_bytes = get_srgb_icc_bytes()
     best = None
-    for q in range(96, 19, -1):
+    for q in range(100, 19, -1):
         buf = BytesIO()
         rgb.save(
             buf,
@@ -182,7 +182,7 @@ def save_jpeg_under_limit(
             quality=q,
             optimize=True,
             progressive=True,
-            subsampling=0 if q >= 90 else 2,
+            subsampling=0,
             icc_profile=srgb_bytes,
         )
         if buf.tell() <= max_bytes:
@@ -233,7 +233,21 @@ def save_png_under_limit(
             "method": "lossless_png",
         }
 
-    # 2. Progressive quantization (keeps clean 8-bit alpha channel!)
+    # Repack indexed artwork without a second lossy quantization pass.
+    if preserve_alpha and img.getcolors(256) is not None:
+        # Exact RGBA palette, including translucent antialiasing ramps.
+        rgba = np.asarray(img)
+        colors, inverse = np.unique(rgba.view(np.uint32).ravel(), return_inverse=True)
+        indexed = Image.frombytes("P", img.size, inverse.astype(np.uint8).tobytes())
+        indexed.putpalette(colors.view(np.uint8).tobytes(), rawmode="RGBA")
+        if indexed.convert("RGBA").tobytes() == img.tobytes():
+            buf = BytesIO()
+            indexed.save(buf, format="PNG", optimize=True, icc_profile=srgb_bytes)
+            if buf.tell() <= max_bytes:
+                out_path.write_bytes(buf.getvalue())
+                return dict(path=str(out_path), width=img.width, height=img.height, bytes=buf.tell(),
+                            size_kb=round(buf.tell()/1024, 1), color_space="sRGB", method="lossless_palette")
+    # 2. Progressive quantization
     quality_steps = [
         (70, 98, 256),
         (55, 92, 256),
@@ -246,6 +260,21 @@ def save_png_under_limit(
     for q_min, q_max, n_colors in quality_steps:
         quantized, method_name = quantize_pil_rgba(img, max_colors=n_colors, min_quality=q_min, max_quality=q_max)
         buf = BytesIO()
+        if preserve_alpha:
+            # Preserve all 256 alpha levels whenever the file budget allows it.
+            exact = quantized.convert("RGBA")
+            exact.putalpha(img.getchannel("A"))
+            exact.save(buf, format="PNG", optimize=True, compress_level=9, icc_profile=srgb_bytes)
+            if buf.tell() <= max_bytes:
+                data = buf.getvalue()
+                out_path.write_bytes(data)
+                return dict(path=str(out_path), width=img.width, height=img.height, bytes=len(data),
+                            size_kb=round(len(data)/1024, 1), color_space="sRGB", method=method_name+"+alpha")
+            buf = BytesIO()
+            # Transparent holes must survive palette fallback.
+            if np.any((np.asarray(img.getchannel("A")) == 0) &
+                      (np.asarray(quantized.convert("RGBA").getchannel("A")) > 0)):
+                continue
         quantized.save(buf, format="PNG", optimize=True, compress_level=9, icc_profile=srgb_bytes)
         if buf.tell() <= max_bytes:
             data = buf.getvalue()
@@ -766,6 +795,14 @@ def diagnose_pendant_violations(
     }
 
 
+def _working_master(src: Image.Image):
+    minimum = 3840
+    scale = max(1, minimum / max(src.size))
+    if scale > 1:
+        return src.resize((round(src.width * scale), round(src.height * scale)), Image.Resampling.LANCZOS)
+    return src
+
+
 def export_static_cover(
     src_path: Path | str,
     out_path: Path | str,
@@ -775,13 +812,15 @@ def export_static_cover(
 ) -> dict:
     """Fit source image to 957x1278 sRGB (guarding against accidental side clipping) and export <=500KB cover."""
     src = load_rgba(src_path)
-    fitted, fit_meta = _fit_fullbleed_with_guard(src, COVER_SIZE, centering=centering, fit_mode=fit_mode)
+    master = _working_master(src)
+    fitted, fit_meta = _fit_fullbleed_with_guard(master, COVER_SIZE, centering=centering, fit_mode=fit_mode)
     out = Path(out_path)
     if as_png or out.suffix.lower() == ".png":
         info = save_png_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES, preserve_alpha=False)
     else:
         info = save_jpeg_under_limit(fitted, out, max_bytes=COVER_SAFE_BYTES)
     info.update(fit_meta)
+    info.update(source_size=list(src.size), working_size=list(master.size), interpolation=master is not src)
     info["edge_clipping_check"] = check_fullbleed_edge_clipping(fitted, asset_type="cover")
     return info
 
@@ -794,13 +833,15 @@ def export_story_image(
 ) -> dict:
     """Fit source image to 750x1250 sRGB (guarding against accidental side clipping) and export <=300KB story image."""
     src = load_rgba(src_path)
-    fitted, fit_meta = _fit_fullbleed_with_guard(src, STORY_IMAGE_SIZE, centering=centering, fit_mode=fit_mode)
+    master = _working_master(src)
+    fitted, fit_meta = _fit_fullbleed_with_guard(master, STORY_IMAGE_SIZE, centering=centering, fit_mode=fit_mode)
     out = Path(out_path)
     if out.suffix.lower() == ".png":
         info = save_png_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES, preserve_alpha=False)
     else:
         info = save_jpeg_under_limit(fitted, out, max_bytes=STORY_IMAGE_SAFE_BYTES)
     info.update(fit_meta)
+    info.update(source_size=list(src.size), working_size=list(master.size), interpolation=master is not src)
     info["edge_clipping_check"] = check_fullbleed_edge_clipping(fitted, asset_type="story_image")
     return info
 
@@ -2131,7 +2172,7 @@ def _place_bubble_through_subject(
                 ),
             },
         }
-    res_b = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+    res_b = _resize_layer(cropped, (nw, nh))
     ideal_x = 278 - nw // 2 + dx
     clamped_x = max(mx, min(BUBBLE_PENDANT_SIZE[0] - nw - mx, ideal_x))
     bubble_mid_y = BUBBLE_BODY_IN_CANVAS.y + BUBBLE_BODY_IN_CANVAS.height // 2
@@ -2238,7 +2279,7 @@ def _place_bubble_linked_subject(
             max_bh = ph - fy1 - mb
             bsc = min(max_bw / max(1.0, float(bot_crop.width)), max_bh / max(1.0, float(bot_crop.height)))
             b_nw, b_nh = max(2, int(round(bot_crop.width * bsc))), max(2, int(round(bot_crop.height * bsc)))
-            res_bot = bot_crop.resize((b_nw, b_nh), Image.Resampling.LANCZOS)
+            res_bot = _resize_layer(bot_crop, (b_nw, b_nh))
             bubble_bottom = BUBBLE_BODY_IN_CANVAS.bottom
             clamped_bx = max(mx, min(pw - b_nw - mx, top_cx - b_nw // 2 + dx))
             clamped_by = max(fy1, min(ph - mb - b_nh, bubble_bottom - round(b_nh * 0.25) + dy))
@@ -2251,7 +2292,7 @@ def _place_bubble_linked_subject(
         avail_h = ph - mt - mb
         sc = min(avail_w / max(1.0, float(cropped.width)), avail_h / max(1.0, float(cropped.height)))
         nw, nh = max(2, int(round(cropped.width * sc))), max(2, int(round(cropped.height * sc)))
-        res_b = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+        res_b = _resize_layer(cropped, (nw, nh))
         cx = (pw - nw) // 2 + dx
         cy = (ph - nh) // 2 + dy
         _safe_alpha_composite(canvas, res_b, cx, cy)
@@ -2890,7 +2931,7 @@ def prepare_pendant_from_raw(
                     max_bh = min(BUBBLE_PENDANT_SIZE[1] - BUBBLE_PENDANT_FORBIDDEN_RECT.bottom - mb, int(round(68.0 * scale)))
                     bsc = min(max_bw / max(1.0, float(bot_crop.width)), max_bh / max(1.0, float(bot_crop.height)))
                     b_nw, b_nh = max(2, int(round(bot_crop.width * bsc))), max(2, int(round(bot_crop.height * bsc)))
-                    res_bot = bot_crop.resize((b_nw, b_nh), Image.Resampling.LANCZOS)
+                    res_bot = _resize_layer(bot_crop, (b_nw, b_nh))
                     bubble_bottom = BUBBLE_BODY_IN_CANVAS.bottom
                     ideal_bx = top_cx - b_nw // 2
                     clamped_bx = max(mx, min(BUBBLE_PENDANT_SIZE[0] - b_nw - mx, ideal_bx))
@@ -2917,7 +2958,7 @@ def prepare_pendant_from_raw(
             sc = min(fit_w / cropped.width, fit_h / cropped.height)
             nw = min(max_tw, max(2, int(round(cropped.width * sc))))
             nh = min(max_th, max(2, int(round(cropped.height * sc))))
-            res_t = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+            res_t = _resize_layer(cropped, (nw, nh))
             px = max(mx, min(COVER_PENDANT_SIZE[0] - mx - nw, (COVER_PENDANT_SIZE[0] - nw) // 2 + dx))
             card_top = REDPACKET_CARD_IN_PENDANT_RECT.y
             thin = nh < 96
@@ -3115,12 +3156,22 @@ def _load_clean_component(
     return cropped, cutout_mode, clip_warn
 
 
+def _resize_layer(img: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Downsample artwork in premultiplied alpha, keeping exact-size pixels intact."""
+    if img.size == size:
+        return img
+    work = img.convert("RGBa")
+    if img.width < 2 * size[0] and img.height < 2 * size[1]:
+        work = work.resize((2*size[0], 2*size[1]), Image.Resampling.LANCZOS)
+    return work.resize(size, Image.Resampling.LANCZOS).convert("RGBA")
+
+
 def _resize_uniform(img: Image.Image, max_w: int, max_h: int) -> Image.Image:
     """Strictly uniform 1:1 aspect-preserving Lanczos resize fitting inside (max_w, max_h)."""
     sc = min(max_w / max(1.0, float(img.width)), max_h / max(1.0, float(img.height)))
     nw = max(2, int(round(img.width * sc)))
     nh = max(2, int(round(img.height * sc)))
-    return img.resize((nw, nh), Image.Resampling.LANCZOS)
+    return _resize_layer(img, (nw, nh))
 
 
 def assemble_modular_pendant(
@@ -3413,7 +3464,10 @@ def _export_pendant(
 ) -> dict:
     src = load_rgba(src_path)
     is_cover = pendant_type == "cover"
-    if src.size != (COVER_PENDANT_SIZE if is_cover else BUBBLE_PENDANT_SIZE):
+    target = COVER_PENDANT_SIZE if is_cover else BUBBLE_PENDANT_SIZE
+    if src.width > target[0] and src.width * target[1] == src.height * target[0]:
+        src = src.resize(target, Image.Resampling.LANCZOS)
+    if src.size != target:
         return prepare_pendant_from_raw(
             src_path, out_path, pendant_type=pendant_type, bg_mode="keep",
             layout="top_center" if is_cover else bubble_layout,
@@ -3796,6 +3850,9 @@ def split_layered_shaped_master(
     if save_master_fg:
         fg_master_out = out_dir / f"{prefix}_fg_master_1053x1746.png"
         master_fg.save(fg_master_out)
+        bg_master, _ = _fit_fullbleed_with_guard(bg_raw, (2880, 3840), fit_mode=fit_mode)
+        merged = Image.alpha_composite(bg_master.convert("RGBA"), fg_in_cover.resize(bg_master.size, Image.Resampling.LANCZOS))
+        merged.save(out_dir / f"{prefix}_relay_master.png")
         out_payload["fg_master_1053x1746"] = str(fg_master_out)
 
     if bubble_out is not None:
@@ -4333,7 +4390,7 @@ def build_gpt_layered_prompts(
             axis_notes.append(f"- 主图构图（{composition}）：{hint}")
     if has_reference:
         axis_notes.append(
-            "- 【参考图锁风与 A1 定妆锚点】：必须将用户提供的参考图直接作为视觉参考传入生图工具，先验收完整 A1，再串行生成其余关联图层！"
+            "- 【参考图锁风与 A1 定妆锚点】：仅在获得对应授权后将参考图传入生图工具，先验收完整 A1，再串行生成其余关联图层！"
         )
 
     axis_block = ("\n【画风与构图】：\n" + "\n".join(axis_notes)) if axis_notes else ""
@@ -4350,7 +4407,7 @@ def build_gpt_layered_prompts(
 
     prompts = {
         "1_普通/视频底图_AI提示词 (支持附参考图)": (
-            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 竖版全画幅主题原画{style_tag}（非手机界面、非卡片mockup）。\n"
+            f"请严格保持参考图中角色的五官、配色与造型特征一致，绘制一张原生 3:4 2880×3840 或更高分辨率竖版全画幅主题原画{style_tag}（非手机界面、非卡片mockup）。\n"
             f"【画面内容】：{mascot_desc}，整体氛围为「{theme_desc}」，主色调采用「{palette}」。{axis_block}\n"
             f"【严格构图与留白约束（已校准 2026 官方像素坐标）】：\n"
             f"{preset['cover_extra']}\n"
@@ -4371,7 +4428,7 @@ def build_gpt_layered_prompts(
         ),
         "3_气泡挂件": bubble_prompt(bubble_layout, palette),
         "4_封面故事竖屏插画_AI提示词 (3:5竖图，750x1250详情页展示)": (
-            f"请保持已锁定 A1 主视觉参考图中角色形象一致，绘制一张原生 3:5 竖版全景故事感双幕插画{style_tag}。\n"
+            f"请保持已锁定 A1 主视觉参考图中角色形象一致，绘制一张原生 3:5 2304×3840 或更高分辨率竖版全景故事感双幕插画{style_tag}。\n"
             f"【画面内容】：延续主图情绪（{intent}），{mascot_desc}置身于富有故事感与纵深感的「{theme_desc}」完整场景中，主色调呼应「{palette}」，光影层次丰富。{story_mode_note}\n"
             f"【双幕五段式无黑框全屏黄金构图（已校准 2026 折叠态 + 下拉展开态）】：\n"
             f"1. **0%–19.7%（顶部 20% 下拉顶幕彩蛋区）**：绘制绚丽天空、飞檐、祥云、彩虹或飘散彩蛋——微信未下拉时此区自动隐藏在屏外，用户下拉全屏后完整丝滑揭示（实机顶部全屏展开，无黑框遮挡）；\n"
@@ -4412,7 +4469,7 @@ def build_gpt_layered_prompts(
                   if has_reference else _IMPACT_BY_STYLE["minimal_elegant"])
     lettering = "仅保留指定书法字样" if composition == "calligraphy_hero" else "无文字"
     prompts = {"A1_主封面完整效果图": (
-        f"3:4 竖版满幅原画，{theme_desc}，{mascot_desc}。{medium}。{mood}。"
+        f"3:4 竖版满幅原画（至少 2880×3840），{theme_desc}，{mascot_desc}。{medium}。{mood}。"
         f"{palette + '。' if not has_reference or style_brief else ''}{framing}。{scale}"
         f"表达意图：{intent}。定格最有张力的一拍。{impact}"
         "有角色时让视线、表情与肢体重心共同传情；纯物象用方向、疏密与明暗传情。动作幅度服从情绪。"

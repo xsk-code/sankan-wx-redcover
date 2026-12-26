@@ -1,3 +1,5 @@
+import contextlib
+import io
 import itertools
 import json
 from pathlib import Path
@@ -14,12 +16,20 @@ import numpy as np
 
 from toolkit.audio_ops import (
     AUDIO_STYLE_CHOICES,
+    BASS_INSTRUMENTS,
+    DRUM_KITS,
+    HARMONY_INSTRUMENTS,
+    LEAD_INSTRUMENTS,
     detect_video_cues,
     generate_story_audio,
+    get_music_spec_schema,
     mux_audio_to_story_video,
     parse_cues_spec,
+    synthesize_from_music_spec,
     synthesize_story_soundtrack,
 )
+from toolkit.blueprint_ops import resolve_blueprint
+from toolkit.cli import main as cli_main
 from toolkit.validator import validate_asset
 
 
@@ -58,7 +68,7 @@ class AudioSynthesisTests(unittest.TestCase):
 
         for left, right in itertools.combinations(spectra, 2):
             with self.subTest(left=left, right=right):
-                self.assertGreater(np.linalg.norm(spectra[left] - spectra[right]), 0.10)
+                self.assertGreater(np.linalg.norm(spectra[left] - spectra[right]), 0.55)
 
     def test_parse_cues_spec(self) -> None:
         self.assertEqual(
@@ -107,6 +117,164 @@ class AudioSynthesisTests(unittest.TestCase):
             self.assertEqual(info["auto_cues_detected"], 0)
             self.assertIn("ffmpeg", info["warning"])
             self.assertEqual(read_wav(output)[0], (SAMPLE_RATE, 2, 2))
+
+    def test_open_music_spec_custom_orchestration_and_notation(self) -> None:
+        schema = get_music_spec_schema()
+        self.assertEqual(set(schema["fields"]["instruments"]["lead"]), set(LEAD_INSTRUMENTS))
+        self.assertEqual(set(schema["fields"]["instruments"]["harmony"]), set(HARMONY_INSTRUMENTS))
+        self.assertEqual(set(schema["fields"]["instruments"]["bass"]), set(BASS_INSTRUMENTS))
+        self.assertEqual(set(schema["fields"]["instruments"]["drums"]), set(DRUM_KITS))
+
+        # 4 completely custom per-commission Music Specs beyond any fixed 6 presets
+        custom_specs = {
+            "dimsum_jazz_swing": {
+                "title": "岭南早茶推车·复古爵士摇摆",
+                "key": "F",
+                "scale": "mixolydian",
+                "bpm": 118.0,
+                "meter": "4/4",
+                "swing": 0.22,
+                "instruments": {"lead": "rhodes", "harmony": "ukulele_strum", "bass": "funk_bass", "drums": "modern_pocket"},
+                "groove": {
+                    "harmony_mode": "offbeat_chop",
+                    "bass_mode": "walking",
+                    "drum_grid": {
+                        "kick":  "X.....x.X...x...",
+                        "snare": "....X.......X...",
+                        "hat":   "x..xx..xx..xx.ox",
+                        "perc":  "..x.......x.....",
+                    },
+                },
+                "mix": {"sidechain": 0.15, "reverb": 0.18, "room_size": 0.90},
+                "chords": [["F3", "A3", "C4", "Eb4"], ["Bb2", "D3", "F3", "A3"], ["G3", "Bb3", "D4", "F4"], ["C3", "E3", "G3", "Bb3"]],
+                "melody": ["C5:2", "D5:1", "F5:2", "G5^A5:2", "F5:1", "Eb5:2", "D5:2", "C5:2", "-:2"],
+                "counter": ["-:6", "A5:2", "-:6", "G5:2"],
+            },
+            "dunhuang_desert_war": {
+                "title": "大漠飞天·西域琵琶战鼓破阵",
+                "key": "D",
+                "scale": [0, 1, 4, 5, 7, 8, 10],  # Custom Phrygian-dominant exotic scale
+                "bpm": 128.0,
+                "meter": "4/4",
+                "instruments": {"lead": "guzheng", "harmony": "guzheng_arp", "bass": "sub_808", "drums": "taiko_war"},
+                "groove": {
+                    "harmony_mode": "arp_16",
+                    "bass_mode": "syncopated_pocket",
+                    "drum_grid": {
+                        "kick":  "X..x..x.X...x...",
+                        "snare": "....x.......x.xx",
+                        "hat":   "................",
+                        "perc":  "o.......x...x...",
+                    },
+                },
+                "mix": {"sidechain": 0.30, "reverb": 0.14, "room_size": 0.85},
+                "chords": [1, 2, 7, 1],
+                "melody": ["D5:1", "Eb5:1", "F#5^A5:2", "G5:1", "F#5:1", "Eb5:2", "D5:3", "-:1"],
+                "ending": "taiko_gong_hit",
+            },
+            "cyber_night_market": {
+                "title": "霓虹夜市·机械招财猫电音脉冲",
+                "key": "Bb",
+                "scale": "dorian",
+                "bpm": 126.0,
+                "meter": "4/4",
+                "instruments": {"lead": "pluck_synth", "harmony": "synth_arp", "bass": "acid_synth", "drums": "edm_909"},
+                "groove": {"harmony_mode": "arp_16", "bass_mode": "octave_pump", "drum_feel": "four_on_floor"},
+                "mix": {"sidechain": 0.65, "reverb": 0.16, "room_size": 0.95},
+                "chords": ["i", "VII", "IV", "VII"],
+                "melody": ["Bb5:2", "F5:1", "Ab5:2", "C6:1", "D6:2", "C6:1", "Bb5:2", "-:1"],
+                "ending": "edm_impact",
+            },
+            "deep_sea_jellyfish": {
+                "title": "深海发光水母·三拍子微光漂浮",
+                "key": "Ab",
+                "scale": "lydian",
+                "bpm": 102.0,
+                "meter": "3/4",
+                "instruments": {"lead": "celesta", "harmony": "strings_swell", "bass": "pizz_bass", "drums": "none"},
+                "groove": {"harmony_mode": "waltz_chord", "bass_mode": "pedal"},
+                "mix": {"reverb": 0.42, "room_size": 1.80},
+                "chords": [1, 2, 6, 5],
+                "melody": ["Eb6:2", "C6:1", "Ab5:2", "G5:1", "F5:3", "-:3"],
+                "ending": "warm_sustain",
+            },
+        }
+
+        spectra: dict[str, np.ndarray] = {}
+        with tempfile.TemporaryDirectory() as td:
+            for name, spec_obj in custom_specs.items():
+                wav_p = Path(td) / f"{name}.wav"
+                info = synthesize_from_music_spec(wav_p, spec_obj, duration_sec=3.6)
+                fmt, samples = read_wav(wav_p)
+                self.assertEqual(fmt, (SAMPLE_RATE, 2, 2))
+                self.assertTrue(np.isfinite(samples).all())
+                self.assertGreater(np.max(np.abs(samples)), 0.20)
+                self.assertLessEqual(np.max(np.abs(samples)), 0.96)
+                self.assertEqual(info["instruments"]["lead"], spec_obj["instruments"]["lead"])
+                mono = samples.mean(axis=1)
+                fft = np.abs(np.fft.rfft(mono * np.hanning(len(mono))))
+                spectra[name] = fft / np.linalg.norm(fft)
+
+        for left, right in itertools.combinations(spectra, 2):
+            with self.subTest(left=left, right=right):
+                self.assertGreater(float(np.linalg.norm(spectra[left] - spectra[right])), 0.45)
+
+    def test_blueprint_work_dir_emits_music_spec_and_cli_renders_it(self) -> None:
+        buf_schema = io.StringIO()
+        with contextlib.redirect_stdout(buf_schema):
+            rc_s = cli_main(["story-audio", "--dump-spec-schema"])
+        self.assertEqual(rc_s, 0)
+        self.assertIn("drum_grid", json.loads(buf_schema.getvalue())["fields"]["groove"])
+
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td) / "commission"
+            buf_bp = io.StringIO()
+            with contextlib.redirect_stdout(buf_bp):
+                rc_bp = cli_main([
+                    "blueprint",
+                    "--work-dir", str(work),
+                    "--theme", "夏日海风冲浪",
+                    "--mascot", "踩冲浪板的橘猫",
+                    "--style-brief", "明快复古丝网印刷",
+                    "--story-beat", "浪尖跃起甩出水珠",
+                ])
+            self.assertEqual(rc_bp, 0)
+            payload = json.loads(buf_bp.getvalue())
+            self.assertEqual(payload["blueprint"]["effective"]["audio_style"], "custom_spec")
+            spec_path = Path(payload["files"]["music_spec_json"])
+            self.assertTrue(spec_path.is_file())
+            stage35 = next(c["command"] for c in payload["blueprint"]["pipeline_commands"] if c["step"] == "Stage 3.5")
+            self.assertIn("--spec", stage35)
+            self.assertIn("story_music_spec.json", stage35)
+
+            # Simulate the AI agent customizing story_music_spec.json for this specific surf design
+            authored_spec = json.loads(spec_path.read_text(encoding="utf-8"))
+            authored_spec.update({
+                "title": "夏日海风冲浪橘猫 — 明快铜管与尤克里里切分浪花律动",
+                "key": "A",
+                "scale": "mixolydian",
+                "bpm": 124.0,
+                "instruments": {"lead": "brass_lead", "harmony": "ukulele_strum", "bass": "funk_bass", "drums": "pop_acoustic"},
+                "melody": ["E5:1", "F#5:1", "A5^B5:2", "C#6:2", "B5:1", "A5:2", "-:1"],
+                "cues": [{"time": 1.1, "effect": "sparkle"}],
+            })
+            spec_path.write_text(json.dumps(authored_spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            out_wav = work / "surf_story.wav"
+            buf_aud = io.StringIO()
+            with contextlib.redirect_stdout(buf_aud):
+                rc_aud = cli_main([
+                    "story-audio", "none", str(out_wav),
+                    "--spec", str(spec_path),
+                    "--duration", "3.0", "--no-loudnorm",
+                ])
+            self.assertEqual(rc_aud, 0)
+            aud_res = json.loads(buf_aud.getvalue())
+            self.assertEqual(aud_res["style"], "custom_spec")
+            self.assertEqual(aud_res["musical_key"], "A_mixolydian")
+            self.assertEqual(aud_res["instruments"]["lead"], "brass_lead")
+            self.assertEqual(aud_res["cues_applied"], 1)
+            self.assertEqual(read_wav(out_wav)[0], (SAMPLE_RATE, 2, 2))
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe required")

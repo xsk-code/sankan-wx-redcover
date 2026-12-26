@@ -7,11 +7,14 @@ from __future__ import annotations
 
 from io import BytesIO
 import json
+from fractions import Fraction
+import math
 from pathlib import Path
 import shutil
 import subprocess
 from typing import Literal, Optional
 import zipfile
+import tempfile
 
 import numpy as np
 from PIL import Image, ImageCms
@@ -37,7 +40,7 @@ from .specs import (
     COVER_PENDANT_SIZE,
     COVER_SEQ_MAX_ZIP_BYTES,
     COVER_SIZE,
-    COVER_VIDEO_SPEC,
+    COVER_VIDEO_SPEC, HD_COVER_FPS, HD_COVER_SIZE, HD_COVER_SAFE_BPS, HD_SAFE_BYTES,
     LOGO_MAX_BYTES,
     LOGO_MAX_SIZE,
     SEQ_MAX_FRAMES,
@@ -292,10 +295,10 @@ def _check_compliance_text_warnings(text: str, field_label: str) -> list[str]:
     return errors + warnings
 
 
-def _count_forbidden_violations(img: Image.Image, rect: Rect) -> int:
+def _count_forbidden_violations(img: Image.Image, rect: Rect, tolerance: int = 1) -> int:
     arr = np.array(img.convert("RGBA"), dtype=np.uint8)
     alpha_sub = arr[rect.y : rect.bottom, rect.x : rect.right, 3]
-    return int(np.count_nonzero(alpha_sub > 1))
+    return int(np.count_nonzero(alpha_sub > tolerance))
 
 
 def _check_srgb(im: Image.Image) -> tuple[bool, str]:
@@ -323,17 +326,17 @@ def missing_pendant_sides(im: Image.Image) -> list[str]:
 
 
 def validate_asset(file_path: Path | str, asset_type: AssetType, *, require_three_sides: bool = False,
-                   require_bubble_pair: bool = False) -> dict:
+                   require_bubble_pair: bool = False, require_hd: bool = False) -> dict:
     try:
         return _validate_asset(file_path, asset_type, require_three_sides=require_three_sides,
-                               require_bubble_pair=require_bubble_pair)
-    except (OSError, ValueError, zipfile.BadZipFile, Image.DecompressionBombError, SyntaxError) as exc:
+                               require_bubble_pair=require_bubble_pair, require_hd=require_hd)
+    except (OSError, ValueError, ZeroDivisionError, zipfile.BadZipFile, Image.DecompressionBombError, SyntaxError) as exc:
         return {"passed": False, "errors": [f"素材无法解码或文件损坏：{exc}"], "warnings": [],
                 "meta": {"file": str(file_path), "asset_type": asset_type}}
 
 
 def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
-                    require_three_sides: bool, require_bubble_pair: bool) -> dict:
+                    require_three_sides: bool, require_bubble_pair: bool, require_hd: bool) -> dict:
     """
     Validate a single upload file for deterministic physical specs, transparent forbidden rects,
     audio/video stream parameters, and proof headers. Visual content (in-image QR codes, OCR text,
@@ -348,6 +351,9 @@ def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
         return {"passed": False, "errors": [f"文件不存在: {p}"], "warnings": [], "meta": meta}
 
     fsize = p.stat().st_size
+    if asset_type in HD_SAFE_BYTES and fsize > HD_SAFE_BYTES[asset_type]:
+        meta["over_budget"] = True
+        errors.append(f"{asset_type} 实际 {fsize} 字节，超过高清安全预算 {HD_SAFE_BYTES[asset_type]} 字节")
     meta["bytes"] = fsize
     meta["size_kb"] = round(fsize / 1024, 2)
 
@@ -399,11 +405,11 @@ def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
                     missing = missing_pendant_sides(im)
                     if missing:
                         errors.append("封面挂件缺少可见破框：" + "、".join(missing))
-                bad_px = _count_forbidden_violations(im, forb)
+                bad_px = _count_forbidden_violations(im, forb, tolerance=0)
                 meta["forbidden_violation_pixels"] = bad_px
                 if bad_px > 0:
                     errors.append(
-                        f"挂件不可编辑禁区 {forb.box} 内检测到 {bad_px} 个非透明像素 (Alpha > 1)，上传后台将直接报错！"
+                        f"挂件不可编辑禁区 {forb.box} 内检测到 {bad_px} 个非透明像素 (Alpha > 0)，本地交付要求禁区全透明。"
                     )
                 ptype_short: Literal["cover", "bubble"] = "cover" if asset_type == "cover_pendant" else "bubble"
                 contact = meta["contact_check"] = check_pendant_contact(im, ptype_short)
@@ -571,7 +577,7 @@ def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,bit_rate,sample_rate,channels:format=duration,bit_rate",
+                    "stream=codec_type,codec_name,profile,pix_fmt,width,height,r_frame_rate,avg_frame_rate,bit_rate,sample_rate,channels,sample_aspect_ratio,nb_frames,duration:format=duration,bit_rate,format_name",
                     "-of",
                     "json",
                     str(p),
@@ -616,6 +622,32 @@ def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
                                 "has_audio": len(a_streams) > 0,
                             }
                         )
+                        if asset_type in ("cover_video", "story_video"):
+                            if "mp4" not in fmt.get("format_name", "").split(",") or len(v_streams) != 1:
+                                errors.append("高清交付要求 MP4 单视频流")
+                            if not (0 < dur <= spec["max_duration"]):
+                                errors.append("视频时长无效或超限")
+                            else:
+                                # Check the actual container, not only the rounded stream rate.
+                                measured = max(br_bps, int(st.get("bit_rate") or 0), math.ceil(fsize * 8 / dur))
+                                cap = HD_COVER_SAFE_BPS if asset_type == "cover_video" else 1_580_000
+                                meta["measured_bps"] = measured
+                                if measured > cap:
+                                    meta["over_budget"] = True
+                                    errors.append(f"视频总码率 {measured} bit/s 超过高清安全预算 {cap} bit/s")
+                            if require_hd and asset_type == "cover_video":
+                                if (w, h) != HD_COVER_SIZE or st.get("sample_aspect_ratio", "1:1") != "1:1":
+                                    errors.append("高清主封面须为 1440×1920 方形像素")
+                                if any(Fraction(st.get(key, "0")) != HD_COVER_FPS
+                                       for key in ("avg_frame_rate", "r_frame_rate")):
+                                    errors.append("高清主封面须为 30fps")
+                                frames = int(st.get("nb_frames", 0))
+                                video_duration = float(st.get("duration", 0))
+                                if not (30 <= frames <= 90 and abs(video_duration - frames / HD_COVER_FPS) < 0.001
+                                        and abs(dur - video_duration) < 0.001):
+                                    errors.append("高清主封面帧数与视频或封装时长不符")
+                                if a_streams:
+                                    errors.append("高清主封面须移除音轨")
                         if w > 0 and h > 0:
                             aspect = w / h
                             meta["aspect_ratio"] = round(aspect, 4)
@@ -632,7 +664,7 @@ def _validate_asset(file_path: Path | str, asset_type: AssetType, *,
                         if asset_type == "cover_video":
                             if not (spec["min_duration"] <= dur <= spec["max_duration"]):
                                 errors.append(f"动态封面时长应在 1~3 秒之间，当前: {dur:.2f}s")
-                            if fps <= 0 or fps > spec["max_fps"]:
+                            if fps <= 0 or Fraction(fps_str) > spec["max_fps"] or Fraction(st.get("avg_frame_rate", fps_str)) > spec["max_fps"]:
                                 errors.append(f"动态封面帧率需 ≤30fps，当前: {fps}fps")
                             if w >= 2160 or h >= 3840:
                                 errors.append(f"动态封面分辨率需低于 4K (2160x3840)，当前: {w}x{h}")
@@ -803,6 +835,7 @@ def validate_directory(
     require_bubble_pair: bool = False,
     exact_assets: Optional[list[str]] = None,
     story_audio: Optional[str] = None,
+    require_hd: bool = False,
 ) -> dict:
     """Auto-detect and validate all standard red packet cover files inside a directory."""
     bdir = Path(bundle_dir)
@@ -864,7 +897,11 @@ def validate_directory(
                 continue
             seen.add(p)
             results.append(validate_asset(p, atype, require_three_sides=require_three_sides,
-                                          require_bubble_pair=require_bubble_pair))
+                                          require_bubble_pair=require_bubble_pair, require_hd=require_hd))
+
+    if require_hd and exact_assets is not None and "cover_video" not in exact_assets:
+        results.append({"passed": False, "errors": ["缺少高清主封面视频"], "warnings": [],
+                        "meta": {"file": "高清主封面", "asset_type": "delivery"}})
 
     if require_bubble_pair and not any(r["meta"]["asset_type"] == "bubble_pendant" for r in results):
         results.append({"passed": False, "errors": ["缺少上下独立气泡挂件"], "warnings": [],
@@ -946,6 +983,8 @@ def validate_directory(
             }
         )
 
+    if require_hd and exact_assets is None:
+        exact_assets = ["cover_video"]
     if exact_assets is not None:
         errors = _check_delivery(results, exact_assets, story_audio)
         if "cover_video" in exact_assets:
@@ -1143,13 +1182,14 @@ def package_submission_kit(
     require_bubble_pair: bool = False,
     exact_assets: bool = False,
     story_audio: Optional[str] = None,
+    require_hd: bool = False,
 ) -> dict:
     """
     Gate-enforced packager: validates source_dir (plus optional proof_files), copies ONLY
     directly uploadable files (up to 6 WeChat slots, dynamic-over-static deduplicated by default)
     into out_dir (`dist/`), and writes 提审操作清单.md outside `dist/` so dist/ stays 100% upload-only.
     """
-    report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc,
+    report = validate_directory(source_dir, short_name=account_name, story_desc=story_desc, require_hd=require_hd,
                                 require_three_sides=require_three_sides,
                                 require_bubble_pair=require_bubble_pair,
                                 exact_assets=(required_assets or []) if exact_assets else None,
@@ -1162,16 +1202,23 @@ def package_submission_kit(
         pf_path = Path(pf)
         if pf_path.exists() and pf_path.resolve() in seen_resolved:
             continue
-        extra_res = validate_asset(pf_path, "proof")
+        extra_res = validate_asset(pf_path, "proof", require_hd=require_hd)
         extra_proof_results.append(extra_res)
         if pf_path.exists():
             seen_resolved.add(pf_path.resolve())
 
     failed = [r for r in (report["results"] + extra_proof_results) if not r["passed"]]
-    if (not report["all_passed"] or failed) and not force:
+    if require_hd and force:
+        raise ValueError("高清提审包禁止 --force 跳过校验")
+    if not report["all_passed"] or failed:
         raise ValueError("提审前硬体检未通过，已阻断打包：\n" + json.dumps(failed, ensure_ascii=False, indent=2))
 
     dst_root = Path(out_dir)
+    checklist_path = Path(checklist_out) if checklist_out else (dst_root.parent / "提审操作清单.md")
+    if dst_root.is_symlink() or checklist_path.is_symlink():
+        raise ValueError("提审目录和清单不能使用符号链接")
+    if dst_root.resolve() in checklist_path.resolve().parents or checklist_path.suffix.lower() != ".md":
+        raise ValueError("请将 Markdown 清单放在提审目录外")
     dst_root.mkdir(parents=True, exist_ok=True)
     title_label = (work_title or account_name).strip()
 
@@ -1200,7 +1247,12 @@ def package_submission_kit(
         for item in selected_results
     ):
         raise ValueError("上传包缺少合格的三面封面挂件")
-    if require_cover_video and not any(
+    if not selected_results:
+        raise ValueError("没有可提审的文件")
+    proofs = [r["meta"]["bytes"] for r in selected_results if r["meta"]["asset_type"] == "proof"]
+    if len(proofs) > 10 or sum(proofs) > 297_000_000:
+        raise ValueError("高清提审证明材料超过 10 件或总计 297 MB 安全预算")
+    if (require_cover_video or require_hd) and not any(
         item["meta"]["asset_type"] == "cover_video" and item["passed"] for item in selected_results
     ):
         raise ValueError("动态任务缺少通过校验的主封面 MP4，不能用静态图、挂件或故事视频替代。")
@@ -1211,22 +1263,17 @@ def package_submission_kit(
     if missing:
         raise ValueError("缺少蓝图要求的合格挂件：" + "、".join(sorted(missing)))
 
-    # Clear previously packaged managed files inside dst_root when source != dst so stale
-    # static files never linger next to newly generated dynamic files.
-    src_root_resolved = Path(source_dir).resolve()
-    dst_root_resolved = dst_root.resolve()
-    if dst_root.is_dir() and src_root_resolved != dst_root_resolved:
-        for existing in dst_root.iterdir():
-            if (
-                not existing.is_symlink()
-                and existing.is_file()
-                and (
-                    existing.name.startswith(MANAGED_DIST_PREFIXES)
-                    or existing.name == "提审操作清单.md"
-                )
-            ):
-                existing.unlink()
-
+    if dst_root.resolve() == Path(source_dir).resolve():
+        raise ValueError("提审包须与源目录分离")
+    for old in dst_root.iterdir():
+        if old.name.startswith("."):
+            continue
+        if old.is_symlink() and not exact_assets:
+            continue
+        if old.is_symlink() or not old.is_file() or not (
+                old.name.startswith(MANAGED_DIST_PREFIXES) or old.name == "提审操作清单.md"):
+            raise ValueError(f"提审目录含其他文件，请换用空目录，已保留 {old.name}")
+    # Verify the exact copied bytes before replacing any existing delivery.
     label_map = {
         "cover": ("01_主封面_957x1278", "封面图（静态）"),
         "cover_video": ("01_主封面视频_MP4", "封面图（动态视频）"),
@@ -1249,44 +1296,62 @@ def package_submission_kit(
     used_dst_names: set[str] = set()
     copied: list[tuple[str, str]] = []
 
-    for r in selected_results:
-        atype = r["meta"]["asset_type"]
-        src_p = Path(r["meta"]["file"])
-        ext = src_p.suffix.lower()
-        prefix, cn_label = label_map.get(atype, (src_p.stem, atype))
-        type_counters[atype] = type_counters.get(atype, 0) + 1
-        idx = type_counters[atype]
-        total = type_totals[atype]
+    with tempfile.TemporaryDirectory(prefix=".submission-", dir=dst_root.parent) as work:
+        stage = Path(work)
+        for r in selected_results:
+            atype = r["meta"]["asset_type"]
+            src_p = Path(r["meta"]["file"])
+            ext = src_p.suffix.lower()
+            prefix, cn_label = label_map.get(atype, (src_p.stem, atype))
+            type_counters[atype] = type_counters.get(atype, 0) + 1
+            idx = type_counters[atype]
+            total = type_totals[atype]
 
-        if atype == "proof":
-            stem = src_p.stem
-            if stem.startswith("06_证明材料_"):
-                stem = stem[len("06_证明材料_") :]
-            base_name = f"06_证明材料_{stem}" if stem else "06_证明材料"
-            dst_name = f"{base_name}{ext}"
-        elif atype == "story_image" and total > 1:
-            dst_name = f"04_封面故事_{idx:02d}_750x1250{ext}"
-        elif atype == "story_video" and total > 1:
-            dst_name = f"04_封面故事视频_{idx:02d}_MP4{ext}"
-        elif total > 1:
-            dst_name = f"{prefix}_{idx:02d}{ext}"
-        else:
-            dst_name = f"{prefix}{ext}"
+            if atype == "proof":
+                stem = src_p.stem
+                if stem.startswith("06_证明材料_"):
+                    stem = stem[len("06_证明材料_") :]
+                base_name = f"06_证明材料_{stem}" if stem else "06_证明材料"
+                dst_name = f"{base_name}{ext}"
+            elif atype == "story_image" and total > 1:
+                dst_name = f"04_封面故事_{idx:02d}_750x1250{ext}"
+            elif atype == "story_video" and total > 1:
+                dst_name = f"04_封面故事视频_{idx:02d}_MP4{ext}"
+            elif total > 1:
+                dst_name = f"{prefix}_{idx:02d}{ext}"
+            else:
+                dst_name = f"{prefix}{ext}"
 
-        if dst_name in used_dst_names:
-            stem_part = Path(dst_name).stem
-            n = 2
-            while f"{stem_part}_{n:02d}{ext}" in used_dst_names:
-                n += 1
-            dst_name = f"{stem_part}_{n:02d}{ext}"
+            if dst_name in used_dst_names:
+                stem_part = Path(dst_name).stem
+                n = 2
+                while f"{stem_part}_{n:02d}{ext}" in used_dst_names:
+                    n += 1
+                dst_name = f"{stem_part}_{n:02d}{ext}"
 
-        used_dst_names.add(dst_name)
-        dst_p = dst_root / dst_name
-        if src_p.resolve() != dst_p.resolve():
-            shutil.copy2(src_p, dst_p)
-        copied.append((cn_label, dst_name))
+            used_dst_names.add(dst_name)
+            dst_p = stage / dst_name
+            if src_p.resolve() != dst_p.resolve():
+                shutil.copy2(src_p, dst_p)
+            checked = validate_asset(dst_p, atype, require_hd=require_hd,
+                                     require_three_sides=require_three_sides, require_bubble_pair=require_bubble_pair)
+            if not checked["passed"]:
+                raise ValueError("提审副本未通过复检 " + dst_name + " " + "；".join(checked["errors"]))
+            copied.append((cn_label, dst_name))
 
-    checklist_path = Path(checklist_out) if checklist_out else (dst_root.parent / "提审操作清单.md")
+        if any((dst_root / name).is_symlink() for _, name in copied):
+            raise ValueError("拒绝覆盖符号链接")
+        # Keep previous deliveries outside the upload directory, including on failure.
+        backup = None
+        for existing in dst_root.iterdir():
+            if (not existing.is_symlink() and existing.is_file() and
+                    (existing.name.startswith(MANAGED_DIST_PREFIXES) or existing.name == "提审操作清单.md")):
+                if backup is None:
+                    backup = Path(tempfile.mkdtemp(prefix=".previous-", dir=dst_root.parent))
+                existing.rename(backup / existing.name)
+        for _, name in copied:
+            (stage / name).rename(dst_root / name)
+
     checklist_path.parent.mkdir(parents=True, exist_ok=True)
 
     checklist = [
@@ -1337,7 +1402,7 @@ def package_submission_kit(
             "2. **严禁引流触点与商品实物硬广**：全套素材**无**二维码、小程序码、条形码、口令、微信号/手机号/网址，**无**商品实物实拍图或服务实景、促销价及违反《广告法》的夸大宣传。",
             "3. **文案与命名合规**：封面简称（`≤ 8` 字）仅限主体字号或注册商标；故事描述（`≤ 40` 字）客观简洁无诱导词；主封面无多余广告字；含外文或少数民族文字须附完整中文翻译。",
             "4. **证明材料齐全与格式兼容**：",
-            "   - **原创证明（PSD 与网页格式兼容）**：个人定制留存完整分层与线稿 **PSD 源文件**（个人定制已实测通过，付费定制测试中）；因开放平台**部分网页上传入口不直接接收 `.psd` 原文件（仅支持 JPG/PNG/PDF）**，请同步导出「含完整图层面板、创建日期与线稿过程的软件截图（JPG/PNG）或合并 PDF 证明材料包」。",
+            "   - **原创证明（PSD 与网页格式兼容）**：个人定制留存完整分层与线稿 **PSD 源文件**；因开放平台**部分网页上传入口不直接接收 `.psd` 原文件（仅支持 JPG/PNG/PDF）**，请同步导出「含完整图层面板、创建日期与线稿过程的软件截图（JPG/PNG）或合并 PDF 证明材料包」。",
             "   - **提审账号名与实名不一致（版权自证三件套）**：若公众号/视频号昵称与身份证实名不同，请备齐：① **官方版权授权书（本人授本人）**——授权方填身份证实名、被授权方填提审账号名，写明作品名并勾全授权范围，有效期覆盖提审后 `≥ 6` 个月且亲笔签名；② **个人原创声明**（含作品名、简述创作过程与手写签名）；③ **防伪水印身份证正反面**（加斜向水印：「仅供微信红包封面开放平台版权审核使用，他用无效」）。",
             "   - **其他权利材料**：《作品登记证书》/《商标注册证》、真人肖像身份证+授权书、第三方 IP/配乐授权书（有效期覆盖提审后 `≥ 6` 个月）及宗教/民族特殊元素说明。",
             "5. **平台生命周期提醒**：**审核通过即锁定，不可直接在线修改**封面、故事或跳转链接（修改须重提审）；常规审核 `1~3` 工作日；官方定价 `1 元/个` 且严禁向用户收费售卖；购买后 6 个月内须发放完毕，用户领取后 3 个月有效。",
@@ -1366,5 +1431,6 @@ def package_submission_kit(
         "uploaded_files": [f for _, f in copied],
         "skipped_superseded_files": [item["file"] for item in skipped],
         "checklist": str(checklist_path),
+        "previous_dir": str(backup) if backup else None,
         "prefer": prefer,
     }

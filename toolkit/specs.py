@@ -133,6 +133,17 @@ COVER_VIDEO_SPEC = {
     "audio_allowed": False,  # 拆红包页强制静音，保持纯无音轨 MP4 最稳妥
 }
 
+# Decimal units, including container overhead. Leave room under the platform caps.
+HD_COVER_SIZE = (1440, 1920)
+HD_COVER_FPS = 30
+HD_COVER_TARGET_KBPS = 2900
+HD_COVER_SAFE_BPS = 2_950_000
+HD_SAFE_BYTES = {
+    "cover_video": 19_000_000, "cover_seq": 49_000_000, "cover": 495_000,
+    "cover_pendant_seq": 19_000_000, "cover_pendant": 297_000, "bubble_pendant": 297_000,
+    "story_image": 297_000, "story_video": 9_900_000, "logo": 99_000, "proof": 99_000_000,
+}
+
 STORY_IMAGE_SIZE = (750, 1250)
 STORY_IMAGE_MAX_BYTES = 300 * 1024
 STORY_IMAGE_SAFE_BYTES = 295_000

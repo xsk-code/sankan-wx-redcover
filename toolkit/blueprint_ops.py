@@ -15,7 +15,7 @@ from typing import Any, Optional
 from . import __version__
 from .art_direction import cover_extension
 
-from .audio_ops import AUDIO_STYLE_CHOICES
+from .audio_ops import AUDIO_STYLE_CHOICES, build_commission_spec_template, infer_audio_style_from_text
 from .motion_ops import (
     LIVING_LIGHTING_CHOICES,
     LIVING_MOTION_CHOICES,
@@ -219,8 +219,8 @@ MOTION_TIER_CATALOG: dict[str, dict[str, str]] = {
 
 AUDIO_MODE_CATALOG: dict[str, dict[str, str]] = {
     "auto_synth": {
-        "label": "零版权原创自动配乐 + 卡点音效",
-        "summary": "仅在封面故事视频中发声（主封面拆红包强制静音），内置纯 NumPy 合成，44.1kHz AAC-LC -14 LUFS",
+        "label": "按本次设计自主编配专属配乐 + 卡点音效",
+        "summary": "仅在封面故事视频中发声（主封面拆红包强制静音），依 references/audio-spec.md 按本次主题与故事画面编写 story_music_spec.json 合成，44.1kHz AAC-LC -14 LUFS",
     },
     "custom_audio": {
         "label": "自带无版权外部配乐混流",
@@ -432,7 +432,7 @@ def infer_prompt_style(
 
 
 def infer_default_audio_style(aesthetic: str, craft: str) -> str:
-    """Pick the best zero-copyright soundtrack preset matching the visual style."""
+    """Legacy preset mapping used only when an explicit orthogonal aesthetic preset is requested."""
     if aesthetic == "guofeng":
         return "guochao_drum" if craft == "render_3d" else "guofeng_lucky"
     if aesthetic == "minimal_elegant":
@@ -445,7 +445,7 @@ def infer_default_audio_style(aesthetic: str, craft: str) -> str:
         return "cinematic_chime"
     if aesthetic == "playful_creative":
         return "festive_pop"
-    return "cinematic_chime"
+    return "custom_spec"
 
 
 def _infer_default_cover_preset(
@@ -607,6 +607,8 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
     audio_mode = eff["audio_mode"]
     cover_engine = eff["cover_motion_engine"]
 
+    motion_source = (build_dir + "/my_relay_master.png" if pendant_layout in ("top_relay", "full_wrap_relay")
+                     else raw_dir + "/cover.png")
     # Stage 3.1: Cover & Cover Pendant
     if pendant_layout in ("top_relay", "full_wrap_relay"):
         relay_flag = "top_relay" if pendant_layout == "top_relay" else "full_wrap"
@@ -722,13 +724,13 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                 {
                     "step": "Stage 3.4b",
                     "title": "生成烟花受光无缝循环动态主封面 MP4（无音轨）",
-                    "command": f"uv run scripts/hb.py quick-video {_q(build_dir + '/my_cover.jpg')} {_q(build_dir + '/my_cover_video.mp4')} --preset firework_blast --duration 2.0",
+                    "command": f"uv run scripts/hb.py quick-video {_q(motion_source)} {_q(build_dir + '/my_cover_video.mp4')} --preset firework_blast --duration 2.0",
                     "note": "底图主体锁定不颤动，顶部白字区自动柔化保护。",
                 }
             )
         elif cover_engine == "living_cover":
             relay = pendant_layout in ("top_relay", "full_wrap_relay")
-            bg = build_dir + "/my_cover.jpg" if relay else raw_dir + "/cover_bg.png"
+            bg = motion_source if relay else raw_dir + "/cover_bg.png"
             subject = raw_dir + ("/subject_3d.png" if eff["craft"] == "render_3d" else "/subject.png")
             flags = " --no-ribbons --no-stardust" if eff["living_lighting"] == "none" else ""
             if relay:
@@ -771,16 +773,16 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
             commands.append(
                 {
                     "step": "Stage 3.4",
-                    "title": f"主封面与挂件 24fps 同频同相位联动（{eff['cover_preset']} + {eff['pendant_motion']}）",
+                    "title": f"主封面与挂件 30/24fps 同周期联动（{eff['cover_preset']} + {eff['pendant_motion']}）",
                     "command": (
                         f"uv run scripts/hb.py sync-motion "
-                        f"--cover {_q(build_dir + '/my_cover.jpg')} "
+                        f"--cover {_q(motion_source)} "
                         f"--pendant {_q(build_dir + '/my_cover_pendant.png')} "
                         f"--cover-video-out {_q(build_dir + '/my_cover_video.mp4')} "
                         f"--pendant-zip-out {_q(build_dir + '/my_pendant_seq.zip')} "
                         f"--cover-preset {_q(eff['cover_preset'])} --pendant-motion {_q(eff['pendant_motion'])} --duration 2.0"
                     ),
-                    "note": "同一 24fps 周期同步生成，循环零脱节且严格遵守防撕裂矩阵。",
+                    "note": "按 30/24fps 同周期同步生成，循环零脱节且严格遵守防撕裂矩阵。",
                 }
             )
         else:
@@ -789,7 +791,7 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                     "step": "Stage 3.4",
                     "title": f"生成无缝循环动态主封面 MP4（{eff['cover_preset']}）",
                     "command": (
-                        f"uv run scripts/hb.py quick-video {_q(build_dir + '/my_cover.jpg')} "
+                        f"uv run scripts/hb.py quick-video {_q(motion_source)} "
                         f"{_q(build_dir + '/my_cover_video.mp4')} --preset {_q(eff['cover_preset'])} --duration 2.5"
                     ),
                     "note": "拆红包页强制静音，保持纯无音轨 MP4。",
@@ -882,7 +884,7 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
                     "step": "Stage 3.3b",
                     "title": "生成封面故事动态视频 MP4（或转码可灵/即梦故事视频）",
                     "command": (
-                        f"uv run scripts/hb.py quick-video {_q(build_dir + '/my_story.jpg')} {_q(build_dir + '/my_story_video.mp4')} "
+                        f"uv run scripts/hb.py quick-video {_q(raw_dir + '/story.png')} {_q(build_dir + '/my_story_video.mp4')} "
                         f"--mode story --preset {_q(eff['cover_preset'] or 'ambient_light')} --duration 3.0"
                     ),
                     "note": "若有外部 AI 生成的 3:5 故事视频，可改用 `transcode-video <原视频.mp4> ... --mode story`。",
@@ -891,19 +893,35 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
 
     # Stage 3.5: Story Audio
     if audio_mode == "auto_synth" and story_mode in ("dual_scene_video", "brand_story_video"):
-        commands.append(
-            {
-                "step": "Stage 3.5",
-                "title": f"合成故事配乐 + 自动卡点并混入故事 MP4（{eff['audio_style']}）",
-                "command": (
-                    f"uv run scripts/hb.py story-audio "
-                    f"{_q(build_dir + '/my_story_video.mp4')} {_q(build_dir + '/my_story_video.mp4')} "
-                    f"--style {_q(eff['audio_style'])} --auto-cues "
-                    f"--audio-out {_q(preview_dir + '/story_audio_preview.m4a')}"
-                ),
-                "note": "默认 EBU R128 -14 LUFS 标准化并编码 44.1kHz AAC-LC <=1600kbps。",
-            }
-        )
+        spec_file = f"{build_dir}/story_music_spec.json"
+        if eff["audio_style"] == "custom_spec":
+            commands.append(
+                {
+                    "step": "Stage 3.5",
+                    "title": "按本次主题、画风与故事画面编配专属音频规格并混流（story_music_spec.json）",
+                    "command": (
+                        f"uv run scripts/hb.py story-audio "
+                        f"{_q(build_dir + '/my_story_video.mp4')} {_q(build_dir + '/my_story_video.mp4')} "
+                        f"--spec {_q(spec_file)} --auto-cues "
+                        f"--audio-out {_q(preview_dir + '/story_audio_preview.m4a')}"
+                    ),
+                    "note": "先依 references/audio-spec.md 结合本次表现手法与故事动作定制 story_music_spec.json（调式、四轨乐器、16步鼓点与旋律），不套固定模板；自动 -14 LUFS 与 <=1600kbps 混流。",
+                }
+            )
+        else:
+            commands.append(
+                {
+                    "step": "Stage 3.5",
+                    "title": f"合成故事配乐 + 自动卡点并混入故事 MP4（{eff['audio_style']}）",
+                    "command": (
+                        f"uv run scripts/hb.py story-audio "
+                        f"{_q(build_dir + '/my_story_video.mp4')} {_q(build_dir + '/my_story_video.mp4')} "
+                        f"--style {_q(eff['audio_style'])} --auto-cues "
+                        f"--audio-out {_q(preview_dir + '/story_audio_preview.m4a')}"
+                    ),
+                    "note": "默认 EBU R128 -14 LUFS 标准化并编码 44.1kHz AAC-LC <=1600kbps。",
+                }
+            )
     elif audio_mode == "custom_audio" and story_mode in ("dual_scene_video", "brand_story_video"):
         custom_path = meta.get("custom_audio") or f"{raw_dir}/custom_bgm.wav"
         commands.append(
@@ -965,6 +983,8 @@ def _build_pipeline_commands(bp: dict[str, Any]) -> list[dict[str, str]]:
     if not meta["short_name"] or bp["compliance_errors"]:
         return commands
     requirements = side_flag + " --exact-assets" + "".join(f" --require-asset {kind}" for kind in required_assets)
+    if dynamic:
+        requirements += " --hd"
     if bubble_layout == "wrap_pair":
         requirements += " --require-bubble-pair"
     if video_story:
@@ -1169,8 +1189,19 @@ def resolve_blueprint(
         cover_motion_engine = "quick_video"
         eff_cover_preset = eff_cover_preset or _infer_default_cover_preset(aesthetic, craft, motion_tier, pendant_layout)
 
+    music_spec_template: Optional[dict[str, Any]] = None
     if eff_audio_mode == "auto_synth" and motion_tier != "static_pure":
         eff_audio_style = audio_style or infer_default_audio_style(aesthetic, craft)
+        if eff_story_mode in ("dual_scene_video", "brand_story_video"):
+            music_spec_template = build_commission_spec_template(
+                theme=theme,
+                mascot=mascot,
+                style_brief=style_brief,
+                emotion=emotion,
+                color_palette=color_palette or "",
+                story_beat=story_beat if eff_story_mode != "none" else "",
+                movement=movement,
+            )
     elif eff_audio_mode == "custom_audio":
         eff_audio_style = None
 
@@ -1256,6 +1287,7 @@ def resolve_blueprint(
             "story_desc": clean_story_desc,
             "entity_type": entity_type,
             "color_palette": resolved_colors,
+            "raw_color_palette": (color_palette or "").strip(),
             "reference_images": refs,
             "custom_audio": custom_audio,
         },
@@ -1301,7 +1333,7 @@ def resolve_blueprint(
         "a1_anchor_gate": {
             "required": True,
             "forced_by_reference": bool(refs),
-            "rule": "先独立看拆红包页的焦点与情绪，再核对同图气泡。只合成已选模块，动态先播放预览。按用户约定确认后继续。",
+            "rule": "先保留 3:4 长边至少 3840 的母稿或更高原稿，插值与授权重建分开标注。先独立看拆红包页的焦点与情绪，再核对同图气泡。只合成已选模块，动态先播放预览。按用户约定确认后继续。",
             "detail": detail.strip(),
         },
         "auto_adjustments": auto_adjustments,
@@ -1310,6 +1342,7 @@ def resolve_blueprint(
         "compliance_warnings": compliance_warnings,
         "synergy_notes": synergy_notes,
         "entity_notes": entity_notes,
+        "music_spec_template": music_spec_template,
     }
     blueprint["pipeline_commands"] = _build_pipeline_commands(blueprint)
     return blueprint
@@ -1375,7 +1408,11 @@ def render_blueprint_markdown(bp: dict[str, Any]) -> str:
             else ""
         ),
         f"- **声音方案**：{audio_info['label']}（`{eff['audio_mode']}`）"
-        + (f" — 配乐曲风 `{eff['audio_style']}`" if eff["audio_style"] else ""),
+        + (
+            " — 按 `build/story_music_spec.json` 开放规格为本次设计定制"
+            if eff["audio_style"] == "custom_spec"
+            else (f" — 配乐曲风 `{eff['audio_style']}`" if eff["audio_style"] else "")
+        ),
         "> **声音铁律**：微信拆红包主封面强制静音；声音仅存在于下拉全屏播放的封面故事视频。",
         "",
     ]
